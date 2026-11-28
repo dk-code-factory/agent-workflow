@@ -5,6 +5,7 @@ package clirunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,6 +80,10 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	queued, err := manager.Send(t.Context(), run.ID, worker.ID, "queued-before-unknown", "must remain queued without another allowance")
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := workflows.SessionRequest{AgentRequest: workflows.AgentRequest{RunID: run.ID, ParentWorkerID: worker.ID, InvocationID: message.ID, AgentID: "empty"}}
 	state, err := providerStateDir(root, "codex", req)
 	if err != nil {
@@ -100,24 +105,24 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(messages) == 1 && messages[0].Status != workflows.RunStatusQueued && messages[0].Status != workflows.RunStatusRunning {
+		if len(messages) == 2 && messages[0].ID == message.ID && messages[0].Status != workflows.RunStatusQueued && messages[0].Status != workflows.RunStatusRunning {
 			failed = messages[0]
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if failed.Status != workflows.RunStatusFailed || requests.Load() != 1 {
+	if failed.ID != message.ID || failed.Status != workflows.RunStatusFailed || failed.UnsafeFailureClass != "integrity" || requests.Load() != 1 {
 		t.Fatalf("unknown first attempt did not hold: %+v APIs=%d", failed, requests.Load())
 	}
 	current, err := manager.Get(ctx, run.ID, worker.ID)
 	if err != nil || current.Remaining != 0 || current.Status != workflows.RunStatusNeedsAttention {
 		t.Fatal(current, err)
 	}
-	if err = manager.Resume(ctx, run.ID, worker.ID); err == nil {
-		t.Fatal("public mailbox acknowledgement discarded unknown first attempt")
+	if err = manager.Resume(ctx, run.ID, worker.ID); !errors.Is(err, workflows.ErrActionIntegrity) {
+		t.Fatal("public mailbox acknowledgement discarded unknown first attempt", err)
 	}
-	if _, err = manager.Send(ctx, run.ID, worker.ID, "queued-later", "must remain queued without another allowance"); err != nil {
-		t.Fatal(err)
+	if _, err = manager.Send(ctx, run.ID, worker.ID, "rejected-after-unknown", "must not gain new mailbox authority"); !errors.Is(err, workflows.ErrActionIntegrity) {
+		t.Fatal("unknown original accepted new mailbox work", err)
 	}
 	report, err := store.Usage(ctx, run.ID)
 	if err != nil || report.Summary.Complete || report.Summary.InputTokens != nil || report.Summary.OutputTokens != nil {
@@ -156,8 +161,8 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	if err = manager.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err = manager.Resume(ctx, run.ID, worker.ID); err == nil {
-		t.Fatal("restart acknowledged unknown first attempt")
+	if err = manager.Resume(ctx, run.ID, worker.ID); !errors.Is(err, workflows.ErrActionIntegrity) {
+		t.Fatal("restart acknowledged unknown first attempt", err)
 	}
 	secondCtx, stopSecond := context.WithCancel(ctx)
 	secondDone := make(chan struct{})
@@ -172,7 +177,7 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	messages, err := manager.Messages(ctx, run.ID, worker.ID)
-	if err != nil || len(messages) != 2 || messages[0].ID != message.ID || messages[1].Status != workflows.RunStatusQueued || requests.Load() != 1 {
+	if err != nil || len(messages) != 2 || messages[0].ID != message.ID || !messages[0].StartedAt.Equal(failed.StartedAt) || messages[0].FailureAcknowledgement != nil || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || requests.Load() != 1 {
 		t.Fatal("unknown attempt gained fresh work", messages, requests.Load(), err)
 	}
 	current, err = manager.Get(ctx, run.ID, worker.ID)

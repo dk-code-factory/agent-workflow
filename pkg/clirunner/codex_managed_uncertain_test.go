@@ -5,6 +5,7 @@ package clirunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,6 +110,15 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var queued workflows.WorkerMessage
+	expectedMessages := 1
+	if !knownDenied {
+		expectedMessages = 2
+		queued, err = manager.Send(t.Context(), run.ID, worker.ID, "queued-before-uncertainty", "must not consume another allowance")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	serveCtx, stop := context.WithCancel(ctx)
@@ -121,7 +131,7 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(messages) == 1 && messages[0].Status != workflows.RunStatusQueued && messages[0].Status != workflows.RunStatusRunning {
+		if len(messages) == expectedMessages && messages[0].ID == original.ID && messages[0].Status != workflows.RunStatusQueued && messages[0].Status != workflows.RunStatusRunning {
 			message = messages[0]
 			break
 		}
@@ -143,15 +153,14 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 			t.Fatal("known denial performed an effect", err)
 		}
 	} else {
-		if message.Status != workflows.RunStatusFailed || requests.Load() != 1 || effects.Load() != 1 || records[0].Status != "uncertain" || report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 11 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 3 {
+		if message.ID != original.ID || message.Status != workflows.RunStatusFailed || message.UnsafeFailureClass != "integrity" || requests.Load() != 1 || effects.Load() != 1 || records[0].Status != "uncertain" || report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 11 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 3 {
 			t.Fatal("uncertainty became ordinary success:false or lost usage", message, requests.Load(), effects.Load(), records, report)
 		}
-		if err = manager.Resume(ctx, run.ID, worker.ID); err == nil {
-			t.Fatal("uncertain effect was acknowledged into new authority")
+		if err = manager.Resume(ctx, run.ID, worker.ID); !errors.Is(err, workflows.ErrActionIntegrity) {
+			t.Fatal("uncertain effect was acknowledged into new authority", err)
 		}
-		queued, err := manager.Send(ctx, run.ID, worker.ID, "later-message", "must not consume another allowance")
-		if err != nil {
-			t.Fatal(err)
+		if _, err = manager.Send(ctx, run.ID, worker.ID, "rejected-after-uncertainty", "must not gain new mailbox authority"); !errors.Is(err, workflows.ErrActionIntegrity) {
+			t.Fatal("uncertain original accepted new mailbox work", err)
 		}
 		select {
 		case <-time.After(1100 * time.Millisecond):
@@ -159,7 +168,7 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 			t.Fatal(ctx.Err())
 		}
 		messages, err := manager.Messages(ctx, run.ID, worker.ID)
-		if err != nil || len(messages) != 2 || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || requests.Load() != 1 || effects.Load() != 1 {
+		if err != nil || len(messages) != 2 || messages[0].ID != original.ID || !messages[0].StartedAt.Equal(message.StartedAt) || messages[0].FailureAcknowledgement != nil || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || requests.Load() != 1 || effects.Load() != 1 {
 			t.Fatal("uncertainty admitted later work", messages, requests.Load(), effects.Load(), err)
 		}
 	}
