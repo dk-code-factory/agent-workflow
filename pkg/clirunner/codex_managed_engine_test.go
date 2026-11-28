@@ -165,10 +165,18 @@ func TestManagedCodexProductionEngineCapacityOne(t *testing.T) {
 			if len(body.Tools) != 2 {
 				t.Errorf("exact managed catalog differs: %s", raw)
 			}
+			expectedTools := map[string]struct{}{spawnName: {}, waitName: {}}
 			for _, tool := range body.Tools {
-				if tool["name"] != spawnName && tool["name"] != waitName {
+				name, isString := tool["name"].(string)
+				_, expected := expectedTools[name]
+				if !isString || !expected {
 					t.Errorf("native/ungranted tool escaped: %+v", tool)
+					continue
 				}
+				delete(expectedTools, name)
+			}
+			if len(expectedTools) != 0 {
+				t.Errorf("managed catalog tools missing: %v", expectedTools)
 			}
 			call("spawn-a", spawnName, map[string]any{"role": "child", "turns": 1, "prompt": "a"})
 			call("spawn-b", spawnName, map[string]any{"role": "child", "turns": 1, "prompt": "b"})
