@@ -337,8 +337,8 @@ providers, profiles and nonempty native-tool grants are not admitted. Production
 policy admission and provider enforcement remain separate from this synthetic
 boundary. Ordinary definitions keep the existing native option validation.
 
-Every read-only native turn must script its controller receipt separately from
-the model's `result`, for example:
+A successful read-only native turn must script its controller receipt separately
+from the model's `result`, for example:
 
 ```yaml
 runtime: claude-sdk
@@ -360,12 +360,15 @@ foreign receipts. The engine adds the durable task-attempt ID; an optional
 literal `task-attempt-id` can test a foreign attempt. The grant and
 `formatting-tool` flag are explicit assertions: `true` is required when the task
 has an output schema, and `false` otherwise. Read-only output contracts still
-require `repair-attempts: 0`. Missing receipts, changed grants and inconsistent
-identities fail through the engine's existing receipt checks. Model output named
-`tool_policy` cannot substitute for this receipt. Native transcripts include the
-invocation and admitted grant, while workflow `tool_policy` outputs hold the
-engine-verified receipt. Reopening the store retains the synthetic profile and
-original session; changing current runtime configuration cannot widen them.
+require `repair-attempts: 0`. A successful turn without a receipt fails the
+engine's existing checks. A failed scripted turn may omit its receipt; the engine
+retains the original error without fabricating a verified `tool_policy` output.
+Every provided receipt must still match the admitted grant, original identities
+and formatting flag. Model output named `tool_policy` cannot substitute for this
+receipt. Native transcripts include the invocation and admitted grant, while
+workflow `tool_policy` outputs hold the engine-verified receipt. Reopening the
+store retains the synthetic profile and original session; changing current
+runtime configuration cannot widen them.
 These receipts establish deterministic contract and recovery behavior, not live
 provider policy enforcement.
 
