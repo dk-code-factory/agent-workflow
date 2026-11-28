@@ -339,6 +339,7 @@ await import(%q);`, trace, "file://"+bridge)
 			t.Fatal(receipts, err)
 		}
 		originalReceipts := make(map[string][]byte, 2)
+		originalResults := make(map[string][]byte, 2)
 		for _, r := range receipts {
 			if r.Status != "completed" || r.RunID != run.ID || r.Generation != run.Generation || r.InvocationID != original.ID || r.Server != "engine" || r.Tool != "worker_spawn" || (r.CallID != "spawn-a" && r.CallID != "spawn-b") || r.ArgumentFingerprint == "" || len(r.Result) == 0 || originalReceipts[r.CallID] != nil {
 				t.Fatal(r)
@@ -348,6 +349,7 @@ await import(%q);`, trace, "file://"+bridge)
 				t.Fatal(err)
 			}
 			originalReceipts[r.CallID] = raw
+			originalResults[r.CallID] = append([]byte(nil), r.Result...)
 		}
 		oldOwner, oldGen := run.Owner, run.Generation
 		if err = store.Close(); err != nil {
@@ -371,9 +373,13 @@ await import(%q);`, trace, "file://"+bridge)
 			if err != nil || !ok || !bytes.Equal(before, after) {
 				t.Fatalf("original SDK receipt changed during recovery: call=%s before_sha256=%x after_sha256=%x err=%v", receipt.CallID, sha256.Sum256(before), sha256.Sum256(after), err)
 			}
+			if !bytes.Equal(originalResults[receipt.CallID], receipt.Result) {
+				t.Fatalf("original SDK raw result changed during recovery: call=%s before_sha256=%x after_sha256=%x", receipt.CallID, sha256.Sum256(originalResults[receipt.CallID]), sha256.Sum256(receipt.Result))
+			}
+			delete(originalResults, receipt.CallID)
 			delete(originalReceipts, receipt.CallID)
 		}
-		if len(originalReceipts) != 0 {
+		if len(originalReceipts) != 0 || len(originalResults) != 0 {
 			t.Fatal("original SDK receipt missing after recovery", originalReceipts)
 		}
 		resumed, e := store.QueueResume(t.Context(), run.ID, "same-original-sdk-unknown", true, 1)
