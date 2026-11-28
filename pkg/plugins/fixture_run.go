@@ -112,7 +112,9 @@ func (f *fixtureEngine) start(ctx context.Context) error {
 		if role != runner.NativeTaskRole() {
 			return nil, nil, nil, f.ports.fail(fmt.Errorf("fixture worker runtime role changed"))
 		}
-		return runner, nil, nil, nil
+		// Preserve the admitted ceiling's nil/empty shape. A native read-only
+		// worker retains an explicit empty grant; nil would change its hash.
+		return runner, tools, nil, nil
 	}
 	if err = m.Init(ctx); err != nil {
 		store.Close()

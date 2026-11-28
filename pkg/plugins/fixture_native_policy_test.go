@@ -24,6 +24,50 @@ func TestPluginFixtureNativePolicyReportRedactsAddedFields(t *testing.T) {
 	}
 }
 
+func TestPluginFixtureNativePolicyFactoryPreservesToolCeiling(t *testing.T) {
+	e, _, ports := boundaryExecutor(t, "jobs: {main: {steps: [{argv: [must-not-execute]}]}}\n")
+	e.Agents = &fixtureNative{ports: ports, config: fixtureConfig("claude-sdk"), policyProfile: fixtureReadOnlyProfile}
+	e.Slots = make(chan struct{}, 1)
+	e.Capacity = &workflows.Capacity{Slots: e.Slots}
+	engine := &fixtureEngine{dir: t.TempDir(), executor: e, ports: ports}
+	if err := engine.start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := engine.close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	run, err := e.Prepare(t.Context(), workflows.RunRequest{Ref: "workflows/main.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name  string
+		tools []string
+	}{
+		{"ordinary-nil", nil},
+		{"admitted-empty", []string{}},
+		{"broader", []string{"Read"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner, tools, _, err := e.Workers.Factory(t.Context(), run.ID, "claude", test.tools)
+			if len(test.tools) > 0 {
+				if err == nil || !strings.Contains(err.Error(), "cannot grant tools") {
+					t.Fatal("fixture factory accepted a broader ceiling", tools, err)
+				}
+				return
+			}
+			if err != nil || runner == nil || !reflect.DeepEqual(tools, test.tools) {
+				t.Fatal("fixture factory changed the original tool ceiling", tools, test.tools, err)
+			}
+		})
+	}
+	if ports.count() != 0 {
+		t.Fatal("factory checks dispatched workflow work", ports.count())
+	}
+}
+
 const fixturePolicyReceipt = `task-policy:
           grant: {mode: read-only, provider: claude-sdk, profile: fixture-local-claude-read-only-v1, native-tools: []}
           agent: current
@@ -94,7 +138,7 @@ jobs:
         with: {agent: agents/task.yaml, prompt: before, turns: 3, output: `+fixturePolicyOutput+`}
       - id: approval
         uses: input/wait
-        with: {prompt: Approve?, evidence-id: policy-evidence}
+        with: {prompt: "Approve?", evidence-id: policy-evidence}
       - id: after
         uses: agent/run
         with: {agent: '${{ steps.before.outputs.agent }}', prompt: after, output: `+fixturePolicyOutput+`}
@@ -165,9 +209,13 @@ cases:
       - uses: agent/run
         result: {text: '{"verdict":"pass"}', tool_policy: {grant: {mode: read-only}}}
         `+receipt+`
-    expect: {state: failed, error: native task grant, invocation-count: 1}
+    expect: {state: needs_attention, error: native task grant, invocation-count: 1}
 `)
-			fixtureReport(t, root)
+			r := fixtureReport(t, root)
+			calls := r.Cases[0].Invocations
+			if len(calls) != 1 || calls[0].NativePolicy == nil || calls[0].Worker == "" || calls[0].Invocation == "" || calls[0].Session == "" {
+				t.Fatal("receipt rejection did not reach the original admitted turn", r)
+			}
 		})
 	}
 }
@@ -185,7 +233,7 @@ func TestPluginFixtureNativePolicyPlainReceiptAndMissingOperation(t *testing.T) 
 			expect := "{state: succeeded, invocation-count: 1}"
 			if variant == "formatting" {
 				operations = strings.Replace(operations, "formatting-tool: false", "formatting-tool: true", 1)
-				expect = "{state: failed, error: native task grant, invocation-count: 1}"
+				expect = "{state: needs_attention, error: native task grant, invocation-count: 1}"
 			}
 			if variant == "unconfigured" {
 				operations = ""
