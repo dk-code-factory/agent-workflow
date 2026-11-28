@@ -312,11 +312,13 @@ admission and reusable-workflow secret forwarding, and supplies them again after
 reopen/resume. Durable snapshots retain required names, not secret literals.
 No environment variable, credential store, login or service supplies a missing
 binding. Missing parent or forwarded child secrets fail through normal engine
-validation before their effects execute. Engine outputs/errors and returned
-fixture diagnostics and invocation transcripts redact the supplied values;
-assertions still run before the final report redaction. Expect `[REDACTED]` where
-the engine has already redacted an output or error. Synthetic bindings establish
-deterministic control flow only, without credential or publication access proof.
+validation before their effects execute. YAML parser/type diagnostics omit
+offending source values and alias names, retaining safe error categories and
+available line numbers even when parsing fails before secret collection. Other
+fixture diagnostics and invocation transcripts redact supplied values after
+assertions. Expect `[REDACTED]` where the engine has already redacted an output
+or error. Synthetic bindings establish deterministic control flow only, without
+credential or publication access proof.
 
 Runtime selection accepts `codex-app-server` (the default) or `claude-sdk`. These
 are synthetic, credential-free configurations with real native definition and

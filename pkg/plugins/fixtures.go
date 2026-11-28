@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -255,8 +256,9 @@ func readFixtures(root string, captured *CapturedPackage) (_ []fixtureSource, er
 		}
 		var suite FixtureSuite
 		if err := strictYAML(data, &suite, func(document *yaml.Node) error {
-			// Collect authored string values before strict decoding so validation
-			// diagnostics cannot echo them through another malformed field.
+			// Collect complete values for authored validation diagnostics. YAML
+			// parser/type errors are normalized separately: they can truncate a
+			// value or fail before this callback runs.
 			collectFixtureSecrets(document, secretValues)
 			return fixtureSchemaNodes(document)
 		}); err != nil {
@@ -265,7 +267,7 @@ func readFixtures(root string, captured *CapturedPackage) (_ []fixtureSource, er
 			if errors.As(err, &invalid) {
 				caseName = invalid.Case
 			}
-			return nil, invalidFixture(file, caseName, fmt.Errorf("%s: %w", file, err))
+			return nil, invalidFixture(file, caseName, fmt.Errorf("%s: %w", file, fixtureYAMLDiagnostic(err)))
 		}
 		if suite.SchemaVersion != 1 || len(suite.Cases) == 0 {
 			return nil, invalidFixture(file, "", fmt.Errorf("%s: schema-version 1 and nonempty cases are required; author behavior for imported workflows", file))
@@ -290,6 +292,42 @@ func readFixtures(root string, captured *CapturedPackage) (_ []fixtureSource, er
 		}
 	}
 	return out, nil
+}
+
+var fixtureYAMLLine = regexp.MustCompile(`^(?:yaml: )?line ([0-9]+):`)
+
+// yaml.v3 can quote or truncate an offending value, and its first node decode
+// can fail before secret collection. Never return its authored source text.
+func fixtureYAMLDiagnostic(err error) error {
+	location := func(detail, category string) string {
+		if match := fixtureYAMLLine.FindStringSubmatch(detail); match != nil {
+			return category + " at line " + match[1]
+		}
+		return category
+	}
+	var typed *yaml.TypeError
+	if errors.As(err, &typed) {
+		messages := make([]string, 0, len(typed.Errors))
+		for _, detail := range typed.Errors {
+			category := "YAML type mismatch"
+			body := strings.TrimSpace(fixtureYAMLLine.ReplaceAllString(detail, ""))
+			if strings.HasPrefix(body, "field ") && strings.Contains(body, " not found in type ") {
+				category = "unknown YAML field"
+			} else if strings.HasPrefix(body, "mapping key ") && strings.Contains(body, " already defined at line ") {
+				category = "duplicate YAML field"
+			}
+			messages = append(messages, location(detail, category))
+		}
+		return errors.New(strings.Join(messages, "; "))
+	}
+	if detail := err.Error(); strings.HasPrefix(detail, "yaml:") {
+		category := "invalid YAML syntax"
+		if strings.HasPrefix(detail, "yaml: unknown anchor ") {
+			category = "undefined YAML alias"
+		}
+		return errors.New(location(detail, category))
+	}
+	return err
 }
 func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 	if err := fixtureUTF8(reflect.ValueOf(c), "case"); err != nil {

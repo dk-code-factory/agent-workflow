@@ -195,8 +195,51 @@ cases:
 `)
 	report := Test(t.Context(), root)
 	raw, _ := json.Marshal(report)
-	if report.Passed || strings.Contains(string(raw), "private-validation-token") || !strings.Contains(string(raw), "[REDACTED]") {
+	if report.Passed || strings.Contains(string(raw), "private-validation-token") || !strings.Contains(report.Diagnostics[0].Reason, "unknown YAML field at line 6") {
 		t.Fatalf("strict decoder diagnostic leaked a secret: %s", raw)
+	}
+}
+
+func TestPluginFixtureSecretsOmitParserAndTypeErrorValues(t *testing.T) {
+	for _, test := range []struct {
+		name, secret, field, expected string
+	}{
+		{"unknown-alias", "private-validation-token", "inputs: {value: *private-validation-token}", "undefined YAML alias"},
+		{"alias-not-a-location", "line123-secret-token", "inputs: {value: *line123-secret-token}", "undefined YAML alias"},
+		{"typed-retry", "private-validation-token", "controls: [{action: resume, retry: %s}]", "YAML type mismatch at line 6"},
+		{"typed-multiline", "private-line\nsecond-line", "controls: [{action: resume, retry: %s}]", "YAML type mismatch at line 6"},
+		{"typed-quoted", "private-quote\"-slash\\-token", "controls: [{action: resume, retry: %s}]", "YAML type mismatch at line 6"},
+		{"syntax-location", "private-validation-token", "inputs: [unclosed", "invalid YAML syntax at line 5"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			quoted, _ := json.Marshal(test.secret)
+			field := test.field
+			if strings.Contains(field, "%s") {
+				field = fmt.Sprintf(field, quoted)
+			}
+			root := fixtureProject(t, "", fmt.Sprintf(`schema-version: 1
+cases:
+  - name: invalid-diagnostic
+    skill: sample
+    secrets: {token: %s}
+    %s
+    expect: {error: unused, invocation-count: 0}
+`, quoted, field))
+			report := Test(t.Context(), root)
+			raw, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Passed || len(report.Cases) != 0 || len(report.Diagnostics) != 1 || report.Diagnostics[0].Code != "fixture.invalid" || report.Diagnostics[0].File != "fixtures/example.yaml" {
+				t.Fatalf("invalid YAML reached execution or lost its location: %s", raw)
+			}
+			if report.Diagnostics[0].Reason != "fixtures/example.yaml: "+test.expected {
+				t.Fatalf("lost safe YAML category/location: %s", raw)
+			}
+			if strings.Contains(string(raw), test.secret) || strings.Contains(string(raw), test.secret[:7]) {
+				t.Fatalf("YAML diagnostic leaked the full or truncated binding: %s", raw)
+			}
+		})
 	}
 }
 
