@@ -15,9 +15,15 @@ Credential values belong outside this request; configuration uses symbolic
 credential references. Unsafe credential-bearing endpoint declarations fail
 without source echoes or hashes. Diagnostics are fixed codes.
 
-The report separates structural support, prerequisites verified from captured
-SDK/bridge metadata, local runtime availability (`not_checked`) and live
-conformance (`not_checked`). Configured roles are independent candidates; each
+The report describes structural support independently of runtime availability.
+Role prerequisites remain `unverified`; captured bridge bytes or a matching SDK
+package version do not verify an installed runtime or available credentials.
+`runtime_profile` identifies the engine's pinned structural adapter, not an
+installation. Local runtime availability and live conformance remain
+`not_checked`. Missing runtime captures do not reject an otherwise supported
+structural profile. Execution retains its ordinary SDK, executable and credential
+checks. Configuration declarations and unsupported role controls still fail
+structural validation. Configured roles are independent candidates; each
 actual native occurrence follows the configuration's existing `agent-runtime`
 selector, defaulting to `codex`. A selected read-only task reports its exact
 native-tool intersection and empty broker grant. Development/unrecorded or dirty engine builds have unverified engine identity

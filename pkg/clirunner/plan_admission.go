@@ -226,13 +226,6 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		}
 		if _, reason, err := checkNativeTaskRole(cfg, id); err != nil {
 			evidence.Structural, evidence.Reason = "unsupported", reason
-		} else if role.Provider == "claude-sdk" && role.Execution.Mode != "container" && role.Execution.NetworkRuntime == "" {
-			bridge := planSourceReference(request, role.Bridge)
-			metadata := path.Join(path.Dir(bridge), "node_modules/@anthropic-ai/claude-agent-sdk/package.json")
-			_, bridgeCaptured := files[bridge]
-			if data, ok := files[metadata]; ok && bridgeCaptured && verifySDKBridgeMetadata(data) == nil {
-				evidence.Prerequisites = "verified_from_capture"
-			}
 		}
 		report.Roles = append(report.Roles, evidence)
 		if evidence.Selected {
@@ -263,9 +256,6 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 					}
 				}
 				evidence = inspectNativeOccurrence(evidence, role, task)
-				if evidence.Status == "admitted" && selected.Prerequisites != "verified_from_capture" {
-					evidence.Status, evidence.Reason = "unadmitted", "runtime_prerequisites_unverified"
-				}
 			}
 		}
 		if evidence.Status == "admitted" && report.EngineIdentity == "unverified" {

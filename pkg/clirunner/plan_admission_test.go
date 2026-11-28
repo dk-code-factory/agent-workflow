@@ -172,6 +172,13 @@ func TestInspectPlanKeepsUnsupportedOccurrencesUnadmitted(t *testing.T) {
 				}
 			}
 			report := inspectTestPlan(t, request)
+			if variant == "sdk-version" {
+				assertPlanRuntimeUnverified(t, report)
+				if report.Identity == inspectTestPlan(t, nativePlanFixture()).Identity {
+					t.Fatal("changed captured SDK bytes retained the old identity", report)
+				}
+				return
+			}
 			if report.Admitted || report.Identity != "" || len(report.Diagnostics)+len(report.Occurrences) == 0 {
 				t.Fatal("unhandled occurrence obtained a successful whole-plan binding", variant, report)
 			}
@@ -206,9 +213,7 @@ func TestInspectPlanDoesNotStartConfiguredCommandsOrProbeState(t *testing.T) {
 			replacePlanSource(&request, "bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json", func(s string) string { return "{}" })
 		}
 		report := inspectTestPlan(t, request)
-		if report.Admitted != (variant == "success") {
-			t.Fatal("unexpected structural/prerequisite result", variant, report)
-		}
+		assertPlanRuntimeUnverified(t, report)
 		encoded, _ := json.Marshal(report)
 		if calls.Load() != 0 || strings.Contains(string(encoded), "ENV_SECRET_CANARY_191") {
 			t.Fatal("inspection queried a provider or read a credential", calls.Load(), string(encoded))
@@ -415,6 +420,21 @@ func TestInspectPlanExplainsUnsupportedRoleWithoutBorrowingSupport(t *testing.T)
 			}
 		} else if role.Structural != "supported" || role.Reason != "" {
 			t.Fatal("unsupported role contaminated a supported candidate", role)
+		}
+	}
+}
+
+func assertPlanRuntimeUnverified(t *testing.T, report PlanAdmissionReport) {
+	t.Helper()
+	if !report.Admitted || report.Identity == "" || len(report.Occurrences) != 1 || report.Occurrences[0].Status != "admitted" {
+		t.Fatal("runtime availability erased supported structural evidence", report)
+	}
+	if report.ExecutionAuthority != "none" || report.LocalRuntime != "not_checked" || report.LiveConformance != "not_checked" {
+		t.Fatal("structural evidence claimed execution or runtime verification", report)
+	}
+	for _, role := range report.Roles {
+		if role.Prerequisites != "unverified" {
+			t.Fatal("captured metadata verified runtime prerequisites", role)
 		}
 	}
 }
