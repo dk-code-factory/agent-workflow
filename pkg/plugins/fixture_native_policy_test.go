@@ -105,11 +105,11 @@ cases:
     native-policy-profile: fixture-local-claude-read-only-v1
     operations:
       - uses: agent/run
-        prompt: before
+        call: 1
         result: {text: '{"verdict":"first"}', tool_policy: {grant: {mode: MODEL_FORGED}}}
         `+fixturePolicyReceipt+`
       - uses: agent/run
-        prompt: after
+        call: 2
         result: {text: '{"verdict":"second"}'}
         `+fixturePolicyReceipt+`
     controls:
@@ -148,6 +148,14 @@ jobs:
 	if r.Evidence != "fixture-control-flow" || len(result.Invocations) != 2 {
 		t.Fatal("wrong evidence scope or duplicate execution", r)
 	}
+	var output map[string]any
+	if err := strictYAML([]byte(fixturePolicyOutput), &output); err != nil {
+		t.Fatal(err)
+	}
+	contract, err := workflows.ParseAgentOutputContract(output)
+	if err != nil || contract == nil {
+		t.Fatal("missing fixture output contract", err)
+	}
 	var receipts [2]workflows.NativeTaskPolicyEvidence
 	for i, name := range []string{"first", "second"} {
 		raw, err := json.Marshal(result.Outputs[name])
@@ -155,6 +163,9 @@ jobs:
 			t.Fatalf("missing controller receipt %s: %s, %v", name, raw, err)
 		}
 		q, receipt := result.Invocations[i], receipts[i]
+		if q.Call != i+1 || q.Prompt != []string{"before", "after"}[i]+"\n\n"+contract.Instruction() {
+			t.Fatal("scripted turn lost its exact prompt or schema instructions", q)
+		}
 		if q.Runtime != "claude-sdk" || q.NativePolicy == nil || !reflect.DeepEqual(receipt.Grant, *q.NativePolicy) || receipt.Grant.Profile != fixtureReadOnlyProfile || len(receipt.Grant.NativeTools) != 0 || receipt.Grant.NativeTools == nil {
 			t.Fatal("admitted empty grant or retained runtime changed", q, receipt)
 		}
