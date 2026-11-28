@@ -123,6 +123,11 @@ func killOwnedManagedFixture(t *testing.T, identity *ManagedCodexBuildIdentity, 
 		if err != nil {
 			t.Fatal(err)
 		}
+		guardianPin, err := sdkCancelPin(guardian, os.Getpid())
+		if err != nil {
+			continue
+		}
+		defer unix.Close(guardianPin.fd)
 		children, err := managedGuardianChildren(guardian)
 		if err != nil {
 			continue
@@ -132,20 +137,20 @@ func killOwnedManagedFixture(t *testing.T, identity *ManagedCodexBuildIdentity, 
 			if err != nil {
 				continue
 			}
+			childPin, err := sdkCancelPin(pid, guardian)
+			if err != nil {
+				continue
+			}
+			defer unix.Close(childPin.fd)
 			path := fmt.Sprintf("/proc/%d/exe", pid)
 			actual, err := os.Stat(path)
 			if err != nil || !os.SameFile(expected, actual) {
 				continue
 			}
 			env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-			if err != nil || !strings.Contains(string(env), "CODEX_HOME="+state+"\x00") {
+			if err != nil || !strings.Contains("\x00"+string(env), "\x00CODEX_HOME="+state+"\x00") {
 				continue
 			}
-			fd, err := unix.PidfdOpen(pid, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer unix.Close(fd)
 			file, err := os.Open(path)
 			if err != nil {
 				t.Fatal(err)
@@ -155,7 +160,15 @@ func killOwnedManagedFixture(t *testing.T, identity *ManagedCodexBuildIdentity, 
 			if err != nil || digest != identity.BinarySHA256 {
 				t.Fatal("owned native image mismatch", digest, err)
 			}
-			if err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
+			parent, start, processState, err := sdkCancelStat(pid)
+			if err != nil || parent != guardian || start != childPin.start || strings.ContainsAny(processState, "ZXx") {
+				t.Fatal("pinned native identity changed before signal", pid, err)
+			}
+			parent, start, processState, err = sdkCancelStat(guardian)
+			if err != nil || parent != os.Getpid() || start != guardianPin.start || strings.ContainsAny(processState, "ZXx") {
+				t.Fatal("pinned guardian identity changed before signal", guardian, err)
+			}
+			if err = childPin.signal(unix.SIGKILL); err != nil {
 				t.Fatal(err)
 			}
 			return pid
@@ -163,6 +176,63 @@ func killOwnedManagedFixture(t *testing.T, identity *ManagedCodexBuildIdentity, 
 	}
 	t.Fatal("verified current owned managed native process not found")
 	return 0
+}
+
+func managedOriginalEffectResults(input []map[string]any) error {
+	expected := map[string]string{"original-a": "a", "original-b": "b"}
+	for _, item := range input {
+		if item["type"] != "function_call_output" {
+			continue
+		}
+		id, isID := item["call_id"].(string)
+		want, exists := expected[id]
+		text, isText := item["output"].(string)
+		var result struct {
+			OriginalReceipt string `json:"original-receipt"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.DisallowUnknownFields()
+		if !isID || !exists || !isText || decoder.Decode(&result) != nil || decoder.Decode(&struct{}{}) != io.EOF || result.OriginalReceipt != want {
+			return fmt.Errorf("original call %q lost its exact semantic result", id)
+		}
+		delete(expected, id)
+	}
+	if len(expected) != 0 {
+		return fmt.Errorf("original output list missing results: %v", expected)
+	}
+	return nil
+}
+
+func TestManagedOriginalEffectResults(t *testing.T) {
+	output := func(id string, value any) map[string]any {
+		return map[string]any{"type": "function_call_output", "call_id": id, "output": value}
+	}
+	a := output("original-a", `{"original-receipt":"a"}`)
+	b := output("original-b", `{"original-receipt":"b"}`)
+	for _, tc := range []struct {
+		name  string
+		input []map[string]any
+		valid bool
+	}{
+		{"exact", []map[string]any{a, b}, true},
+		{"reversed-order", []map[string]any{b, a}, true},
+		{"swapped-values", []map[string]any{output("original-a", `{"original-receipt":"b"}`), output("original-b", `{"original-receipt":"a"}`)}, false},
+		{"missing-call", []map[string]any{a}, false},
+		{"extra-call", []map[string]any{a, b, output("original-c", `{"original-receipt":"c"}`)}, false},
+		{"duplicate-call", []map[string]any{a, b, a}, false},
+		{"missing-value", []map[string]any{output("original-a", `{}`), b}, false},
+		{"extra-field", []map[string]any{output("original-a", `{"original-receipt":"a","extra":true}`), b}, false},
+		{"wrong-type", []map[string]any{output("original-a", `{"original-receipt":1}`), b}, false},
+		{"non-text", []map[string]any{output("original-a", map[string]string{"original-receipt": "a"}), b}, false},
+		{"malformed", []map[string]any{output("original-a", `{"original-receipt":`), b}, false},
+		{"trailing-json", []map[string]any{output("original-a", `{"original-receipt":"a"} {}`), b}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := managedOriginalEffectResults(tc.input); (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, got error %v", tc.valid, err)
+			}
+		})
+	}
 }
 
 func TestManagedCodexOriginalMessageSQLiteAndNativeRestart(t *testing.T) {
@@ -237,19 +307,8 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 				send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "function_call", "id": "fc-" + d.Name, "call_id": "original-" + d.Name, "name": workflows.ToolWireName(d), "arguments": string(args)}})
 			}
 		} else {
-			counts := map[string]int{}
-			for _, item := range body.Input {
-				if item["type"] == "function_call_output" {
-					id, _ := item["call_id"].(string)
-					counts[id]++
-					text, _ := item["output"].(string)
-					if !strings.Contains(text, "original-receipt") || strings.Contains(text, "aborted") {
-						t.Error("recovery input lost real semantic result", item)
-					}
-				}
-			}
-			if len(counts) != 2 || counts["original-a"] != 1 || counts["original-b"] != 1 {
-				t.Error("original output list differs", counts)
+			if err := managedOriginalEffectResults(body.Input); err != nil {
+				t.Error("recovery input lost real semantic result", err)
 			}
 			send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": "recovered-final", "content": []any{map[string]any{"type": "output_text", "text": "ORIGINAL_EFFECTS_RECOVERED"}}}})
 		}
