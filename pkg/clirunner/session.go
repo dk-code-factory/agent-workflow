@@ -51,6 +51,10 @@ func (r *Runner) ValidateConversationOutput(id string, schema map[string]any) er
 	if !ok {
 		return fmt.Errorf("unknown agent %s", id)
 	}
+	return validateConversationOutput(id, agent, schema)
+}
+
+func validateConversationOutput(id string, agent Agent, schema map[string]any) error {
 	if agent.Provider != "claude-sdk" {
 		return nil
 	}
@@ -622,9 +626,13 @@ func (r *Runner) WithWorkerWorkspace(role, workspace string) (workflows.SessionR
 func (r *Runner) NativeTaskRole() string { return r.Config.NativeRole() }
 
 func (r *Runner) nativeTaskRuntime() (Agent, error) {
-	role, ok := r.Config.Agents[r.NativeTaskRole()]
+	return nativeTaskRole(r.Config, r.NativeTaskRole())
+}
+
+func nativeTaskRole(cfg Config, id string) (Agent, error) {
+	role, ok := cfg.Agents[id]
 	if !ok {
-		return Agent{}, fmt.Errorf("agent/run references unconfigured runtime role %q", r.NativeTaskRole())
+		return Agent{}, fmt.Errorf("agent/run references unconfigured runtime role %q", id)
 	}
 	if role.Provider != "codex-app-server" && role.Provider != "claude-sdk" {
 		return Agent{}, fmt.Errorf("agent/run requires runtime provider codex-app-server or claude-sdk")
@@ -648,11 +656,31 @@ func (r *Runner) AdmitNativeTask(definition *workflows.AgentDefinition) (*workfl
 	if err != nil {
 		return nil, err
 	}
+	if err := validateNativeTaskDefinition(role, definition); err != nil {
+		return nil, err
+	}
+	if err := verifyNativePolicyPrerequisites(role, definition); err != nil {
+		return nil, err
+	}
+	return admitNativeTaskControls(role, definition)
+}
+
+func validateNativeTaskDefinition(role Agent, definition *workflows.AgentDefinition) error {
 	if role.Provider == "claude-sdk" && definition.ReasoningEffort != "" {
-		return nil, fmt.Errorf("Claude SDK native tasks do not support definition reasoning-effort")
+		return fmt.Errorf("Claude SDK native tasks do not support definition reasoning-effort")
+	}
+	return nil
+}
+
+// admitNativeTaskControls shares definition/model/grant resolution without
+// inspecting runtime files, credentials or the current workspace.
+func admitNativeTaskControls(role Agent, definition *workflows.AgentDefinition) (*workflows.AgentDefinition, error) {
+	if err := validateNativeTaskDefinition(role, definition); err != nil {
+		return nil, err
 	}
 	result := *definition
-	result.NativePolicy, err = admitNativePolicy(role, definition)
+	var err error
+	result.NativePolicy, err = admitNativePolicyControls(role, definition)
 	if err != nil {
 		return nil, err
 	}
@@ -669,13 +697,17 @@ func (r *Runner) AdmitNativeOutput(contract *workflows.AgentOutputContract) erro
 	if err != nil {
 		return err
 	}
+	return admitNativeOutputControls(r.NativeTaskRole(), role, contract)
+}
+
+func admitNativeOutputControls(id string, role Agent, contract *workflows.AgentOutputContract) error {
 	if contract == nil {
 		return nil
 	}
 	if role.Provider == "codex-app-server" && role.ManagedBuild == nil && contract.RepairAttempts > 0 {
 		return fmt.Errorf("Codex tool-free output repair is not certified; set repair-attempts: 0")
 	}
-	return r.ValidateConversationOutput(r.NativeTaskRole(), contract.Schema)
+	return validateConversationOutput(id, role, contract.Schema)
 }
 
 // ValidateNativeOutput applies the policy retained at fresh admission after

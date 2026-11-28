@@ -10,18 +10,39 @@ import (
 
 const claudeNativeReadOnlyProfile = "claude-sdk@0.3.322/native-task-read-only-v1"
 
-func admitNativePolicy(role Agent, definition *workflows.AgentDefinition) (*workflows.NativeTaskPolicy, error) {
+// validateNativePolicyDeclaration checks the controls that execution rejects
+// before inspecting local SDK prerequisites.
+func validateNativePolicyDeclaration(role Agent, definition *workflows.AgentDefinition) error {
 	if definition.ToolPolicy == "" {
 		if definition.NativePolicy != nil {
-			return nil, fmt.Errorf("native task policy lacks its declaration")
+			return fmt.Errorf("native task policy lacks its declaration")
 		}
-		return nil, nil
+		return nil
 	}
 	if definition.ToolPolicy != "read-only" || role.Provider != "claude-sdk" || role.Execution.Mode == "container" || ClaudeSDKVersion != "0.3.322" {
-		return nil, fmt.Errorf("native task read-only policy requires the pinned local Claude SDK runtime")
+		return fmt.Errorf("native task read-only policy requires the pinned local Claude SDK runtime")
 	}
-	if err := verifySDKBridge(role); err != nil {
+	return nil
+}
+
+func verifyNativePolicyPrerequisites(role Agent, definition *workflows.AgentDefinition) error {
+	if err := validateNativePolicyDeclaration(role, definition); err != nil {
+		return err
+	}
+	if definition.ToolPolicy != "" {
+		return verifySDKBridge(role)
+	}
+	return nil
+}
+
+// admitNativePolicyControls resolves the exact grant without reading runtime
+// files. Execution retains its prerequisite check before retained-grant checks.
+func admitNativePolicyControls(role Agent, definition *workflows.AgentDefinition) (*workflows.NativeTaskPolicy, error) {
+	if err := validateNativePolicyDeclaration(role, definition); err != nil {
 		return nil, err
+	}
+	if definition.ToolPolicy == "" {
+		return nil, nil
 	}
 	tools := []string{}
 	seen := map[string]bool{}

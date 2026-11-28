@@ -172,7 +172,24 @@ func describeAssetInputs(ctx context.Context, origin string, inputs []AssetInput
 	if len(origin) != 32 || !hexID(origin) || len(inputs) > MaxHelperFiles {
 		return nil, nil, nil, fmt.Errorf("retained asset capture requires an originating identity and at most 4096 entries")
 	}
-	bundle := &AssetBundle{Version: AssetBundleVersion, OriginID: origin, Entries: make([]AssetEntry, 0, len(inputs))}
+	bundle, data, directories, err := describeAssetSource(ctx, inputs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	bundle.OriginID = origin
+	return bundle, data, directories, nil
+}
+
+// describeAssetSource describes captured bytes independently of a run owner.
+// Storage capture attaches the owner after these shared source checks.
+func describeAssetSource(ctx context.Context, inputs []AssetInput) (*AssetBundle, map[string][]byte, map[string]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+	if len(inputs) > MaxHelperFiles {
+		return nil, nil, nil, fmt.Errorf("retained asset source exceeds 4096 entries")
+	}
+	bundle := &AssetBundle{Version: AssetBundleVersion, Entries: make([]AssetEntry, 0, len(inputs))}
 	data := make(map[string][]byte, len(inputs))
 	var total int64
 	for _, input := range inputs {

@@ -26,24 +26,47 @@ func (r *Runner) AdmitSkillTask(plan *workflows.SkillInvocation) (*workflows.Ski
 	if err != nil {
 		return nil, err
 	}
+	if err := validateSkillTaskControls(role, plan); err != nil {
+		return nil, err
+	}
+	if role.Provider == "claude-sdk" {
+		if err := verifySDKBridge(role); err != nil {
+			return nil, err
+		}
+	}
+	return admitSkillTaskControls(role, plan)
+}
+
+// validateSkillTaskControls checks the controls that execution rejects before
+// inspecting local SDK prerequisites.
+func validateSkillTaskControls(role Agent, plan *workflows.SkillInvocation) error {
+	if role.ManagedBuild != nil {
+		return fmt.Errorf("managed Codex build does not support selected skill bindings")
+	}
 	if plan == nil || plan.Version != workflows.SkillAdmissionVersion || plan.Binding.Version != workflows.SkillAdmissionVersion || plan.Binding.Assets == nil {
-		return nil, fmt.Errorf("invalid admitted skill contract")
+		return fmt.Errorf("invalid admitted skill contract")
 	}
 	if role.Execution.Mode == "container" {
-		return nil, fmt.Errorf("supplied skill container projection is not certified")
+		return fmt.Errorf("supplied skill container projection is not certified")
 	}
 	if plan.Model == "" {
-		return nil, fmt.Errorf("skill tasks require a pinned model")
+		return fmt.Errorf("skill tasks require a pinned model")
 	}
 	if plan.Effort != "" {
-		return nil, fmt.Errorf("skill reasoning-effort honoring is not certified")
+		return fmt.Errorf("skill reasoning-effort honoring is not certified")
+	}
+	return nil
+}
+
+// admitSkillTaskControls pins the selected role's exact profile without reading
+// runtime files or starting native control preflight.
+func admitSkillTaskControls(role Agent, plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) {
+	if err := validateSkillTaskControls(role, plan); err != nil {
+		return nil, err
 	}
 	copy := *plan
 	switch role.Provider {
 	case "claude-sdk":
-		if err := verifySDKBridge(role); err != nil {
-			return nil, err
-		}
 		if len(role.MCPGrants) != 0 {
 			return nil, fmt.Errorf("selected skill broker authority is not certified")
 		}
