@@ -168,8 +168,8 @@ func (e *Executor) validateNativeTaskPolicies(all map[string]*Workflow) error {
 					if err != nil {
 						return err
 					}
-					if contract != nil && contract.RepairAttempts > 0 {
-						return fmt.Errorf("native read-only tasks require output.repair-attempts: 0")
+					if err := ValidateNativePlanOutput(definition, contract); err != nil {
+						return err
 					}
 					runner, ok := e.Agents.(NativeTaskRunner)
 					if !ok {
@@ -185,6 +185,15 @@ func (e *Executor) validateNativeTaskPolicies(all map[string]*Workflow) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateNativePlanOutput shares the read-only task/output restriction used by
+// execution admission. It neither inspects runtime availability nor runs repair.
+func ValidateNativePlanOutput(definition *AgentDefinition, contract *AgentOutputContract) error {
+	if definition != nil && definition.ToolPolicy != "" && contract != nil && contract.RepairAttempts > 0 {
+		return fmt.Errorf("native read-only tasks require output.repair-attempts: 0")
 	}
 	return nil
 }

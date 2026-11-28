@@ -94,51 +94,17 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if len(data) > 1<<20 {
-		return Config{}, fmt.Errorf("config exceeds 1 MiB")
-	}
-	d := yaml.NewDecoder(bytes.NewReader(data))
-	d.KnownFields(true)
-	var cfg Config
-	if err := d.Decode(&cfg); err != nil {
+	cfg, err := decodeConfig(data)
+	if err != nil {
 		return cfg, err
-	}
-	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
-		return cfg, fmt.Errorf("expected one config document")
 	}
 	if cfg.Controller.TempDirectory != "" && !filepath.IsAbs(cfg.Controller.TempDirectory) {
 		cfg.Controller.TempDirectory = filepath.Join(filepath.Dir(path), cfg.Controller.TempDirectory)
 	}
 	for id, agent := range cfg.Agents {
-		if agent.Execution.Mode == "" && agent.Execution.Image == "" && agent.Execution.Runtime == "" && !agent.Execution.Writable && agent.Execution.UID == nil && agent.Execution.GID == nil {
-			cleanup := agent.Execution.Cleanup
-			networkMode := agent.Execution.NetworkMode
-			selected, ref := agent.Execution.NetworkRuntime, agent.Execution.Network
-			agent.Execution = cfg.Execution
-			if networkMode != "" {
-				agent.Execution.NetworkMode = networkMode
-			}
-			if selected != "" {
-				agent.Execution.NetworkRuntime = selected
-				agent.Execution.Network = ref
-			}
-			if cleanup != "" {
-				agent.Execution.Cleanup = cleanup
-			}
-		}
-		if cfg.Execution.NetworkRuntime != "" {
-			if agent.Execution.NetworkRuntime != "" && agent.Execution.NetworkRuntime != cfg.Execution.NetworkRuntime {
-				return cfg, fmt.Errorf("agent %s cannot override global network-runtime", id)
-			}
-			agent.Execution.NetworkRuntime = cfg.Execution.NetworkRuntime
-			agent.Execution.Network = cfg.Execution.Network
-		}
-		if cfg.Execution.Cleanup == "strict" {
-			if agent.Execution.Cleanup != "" && agent.Execution.Cleanup != "strict" {
-				return cfg, fmt.Errorf("agent %s cannot weaken global strict cleanup", id)
-			}
-			agent.Execution.Cleanup = "strict"
+		agent, err = inheritRoleExecution(cfg, id, agent)
+		if err != nil {
+			return cfg, err
 		}
 
 		for _, resource := range agent.Instructions {
@@ -149,10 +115,10 @@ func LoadConfig(path string) (Config, error) {
 			if err != nil {
 				return cfg, fmt.Errorf("agent %s instructions: %w", id, err)
 			}
-			if len(b) > 1<<20 {
-				return cfg, fmt.Errorf("instruction resource exceeds 1 MiB")
+			agent, err = applyRoleInstruction(agent, b)
+			if err != nil {
+				return cfg, err
 			}
-			agent.InstructionText += string(b) + "\n"
 		}
 		if agent.ManagedBuild != nil {
 			if !filepath.IsAbs(agent.ManagedBuild.Manifest) {
@@ -181,6 +147,66 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 	return cfg, cfg.Validate()
+}
+
+// decodeConfig performs only bounded, strict document decoding. Source readers
+// and instruction/managed-build capture remain in LoadConfig.
+func decodeConfig(data []byte) (Config, error) {
+	if len(data) > 1<<20 {
+		return Config{}, fmt.Errorf("config exceeds 1 MiB")
+	}
+	d := yaml.NewDecoder(bytes.NewReader(data))
+	d.KnownFields(true)
+	var cfg Config
+	if err := d.Decode(&cfg); err != nil {
+		return cfg, err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return cfg, fmt.Errorf("expected one config document")
+	}
+	return cfg, nil
+}
+
+func inheritRoleExecution(cfg Config, id string, agent Agent) (Agent, error) {
+	if agent.Execution.Mode == "" && agent.Execution.Image == "" && agent.Execution.Runtime == "" && !agent.Execution.Writable && agent.Execution.UID == nil && agent.Execution.GID == nil {
+		cleanup := agent.Execution.Cleanup
+		networkMode := agent.Execution.NetworkMode
+		selected, ref := agent.Execution.NetworkRuntime, agent.Execution.Network
+		agent.Execution = cfg.Execution
+		if networkMode != "" {
+			agent.Execution.NetworkMode = networkMode
+		}
+		if selected != "" {
+			agent.Execution.NetworkRuntime = selected
+			agent.Execution.Network = ref
+		}
+		if cleanup != "" {
+			agent.Execution.Cleanup = cleanup
+		}
+	}
+	if cfg.Execution.NetworkRuntime != "" {
+		if agent.Execution.NetworkRuntime != "" && agent.Execution.NetworkRuntime != cfg.Execution.NetworkRuntime {
+			return agent, fmt.Errorf("agent %s cannot override global network-runtime", id)
+		}
+		agent.Execution.NetworkRuntime = cfg.Execution.NetworkRuntime
+		agent.Execution.Network = cfg.Execution.Network
+	}
+	if cfg.Execution.Cleanup == "strict" {
+		if agent.Execution.Cleanup != "" && agent.Execution.Cleanup != "strict" {
+			return agent, fmt.Errorf("agent %s cannot weaken global strict cleanup", id)
+		}
+		agent.Execution.Cleanup = "strict"
+	}
+	return agent, nil
+}
+
+func applyRoleInstruction(agent Agent, data []byte) (Agent, error) {
+	if len(data) > 1<<20 {
+		return agent, fmt.Errorf("instruction resource exceeds 1 MiB")
+	}
+	agent.InstructionText += string(data) + "\n"
+	return agent, nil
 }
 
 // NativeRole defaults legacy configurations and retained snapshots to Codex.
