@@ -79,6 +79,11 @@ type fixtureEngine struct {
 	ports    *fixturePorts
 }
 
+type fixtureRoleSnapshot struct {
+	Config              clirunner.Config `json:"config"`
+	NativePolicyProfile string           `json:"native-policy-profile"`
+}
+
 func (f *fixtureEngine) start(ctx context.Context) error {
 	store, err := workflows.OpenSQLite(filepath.Join(f.dir, "state"))
 	if err != nil {
@@ -107,7 +112,9 @@ func (f *fixtureEngine) start(ctx context.Context) error {
 		if role != runner.NativeTaskRole() {
 			return nil, nil, nil, f.ports.fail(fmt.Errorf("fixture worker runtime role changed"))
 		}
-		return runner, nil, nil, nil
+		// Preserve the admitted ceiling's nil/empty shape. A native read-only
+		// worker retains an explicit empty grant; nil would change its hash.
+		return runner, tools, nil, nil
 	}
 	if err = m.Init(ctx); err != nil {
 		store.Close()
@@ -123,7 +130,23 @@ func (f *fixtureEngine) start(ctx context.Context) error {
 }
 func (f *fixtureEngine) restore(raw json.RawMessage) (*fixtureNative, error) {
 	var cfg clirunner.Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, err
+	}
+	profile := ""
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if _, ok := envelope["config"]; ok {
+		var snapshot fixtureRoleSnapshot
+		if err := decoder.Decode(&snapshot); err != nil {
+			return nil, err
+		}
+		cfg, profile = snapshot.Config, snapshot.NativePolicyProfile
+		if profile != fixtureReadOnlyProfile {
+			return nil, f.ports.fail(fmt.Errorf("unsupported retained synthetic native-policy-profile"))
+		}
+	} else if err := decoder.Decode(&cfg); err != nil {
 		return nil, err
 	}
 	// Only the runner's own synthetic snapshots are accepted. No current host or
@@ -137,7 +160,7 @@ func (f *fixtureEngine) restore(raw json.RawMessage) (*fixtureNative, error) {
 	if !bytes.Equal(actual, expected) {
 		return nil, f.ports.fail(fmt.Errorf("retained fixture runtime configuration changed"))
 	}
-	return &fixtureNative{ports: f.ports, config: cfg}, nil
+	return &fixtureNative{ports: f.ports, config: cfg, policyProfile: profile}, nil
 }
 func (f *fixtureEngine) close() error {
 	if f.stop != nil {
@@ -185,7 +208,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 	if err != nil {
 		return result, err
 	}
-	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime)}, Actions: ports, ApplicationActions: registry, Boundary: ports}
+	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime), policyProfile: test.NativePolicyProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports}
 	e.Capacity = &workflows.Capacity{Slots: e.Slots}
 	engine := &fixtureEngine{dir: dir, executor: e, ports: ports}
 	e.RoleRunner = func(raw json.RawMessage) (workflows.AgentRunner, error) { return engine.restore(raw) }
@@ -261,7 +284,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 				run, _, controlErr = engine.store.Load(ctx, id)
 			}
 		case "configure-runtime":
-			e.Agents = &fixtureNative{ports: ports, config: fixtureConfig(control.Runtime)}
+			e.Agents = &fixtureNative{ports: ports, config: fixtureConfig(control.Runtime), policyProfile: test.NativePolicyProfile}
 		}
 		if err := checkFixtureControl(i, control, run, runErr, controlErr, ports.count()); err != nil {
 			return result, err
@@ -333,8 +356,16 @@ func redactFixtureResult(result FixtureResult, err error, secrets map[string]str
 	result.State = workflows.Redact(result.State, secrets)
 	result.Outputs, _ = workflows.RedactValue(result.Outputs, secrets).(map[string]any)
 	for i, invocation := range result.Invocations {
-		for _, value := range []*string{&invocation.Uses, &invocation.Phase, &invocation.Job, &invocation.Step, &invocation.Prompt, &invocation.Role, &invocation.Runtime, &invocation.Worker, &invocation.Session, &invocation.RequestedSession} {
+		for _, value := range []*string{&invocation.Uses, &invocation.Phase, &invocation.Job, &invocation.Step, &invocation.Prompt, &invocation.Role, &invocation.Runtime, &invocation.Worker, &invocation.Session, &invocation.RequestedSession, &invocation.Invocation} {
 			*value = workflows.Redact(*value, secrets)
+		}
+		if invocation.NativePolicy != nil {
+			policy := *invocation.NativePolicy
+			policy.Mode = workflows.Redact(policy.Mode, secrets)
+			policy.Provider = workflows.Redact(policy.Provider, secrets)
+			policy.Profile = workflows.Redact(policy.Profile, secrets)
+			policy.NativeTools = redactFixtureStrings(policy.NativeTools, secrets)
+			invocation.NativePolicy = &policy
 		}
 		if len(invocation.Input) > 0 {
 			var redactErr error

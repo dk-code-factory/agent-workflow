@@ -27,20 +27,22 @@ type fixturePorts struct {
 	nextSession int
 }
 type FixtureInvocation struct {
-	Uses             string                    `json:"uses"`
-	Phase            string                    `json:"phase"`
-	Call             int                       `json:"call"`
-	Job              string                    `json:"job,omitempty"`
-	Step             string                    `json:"step,omitempty"`
-	Prompt           string                    `json:"prompt,omitempty"`
-	Role             string                    `json:"role,omitempty"`
-	Runtime          string                    `json:"runtime,omitempty"`
-	Worker           string                    `json:"worker,omitempty"`
-	Session          string                    `json:"session,omitempty"`
-	RequestedSession string                    `json:"requested-session,omitempty"`
-	Input            json.RawMessage           `json:"input,omitempty"`
-	Effect           workflows.ActionEffect    `json:"effect,omitempty"`
-	Command          *workflows.CommandRequest `json:"command,omitempty"`
+	Uses             string                      `json:"uses"`
+	Phase            string                      `json:"phase"`
+	Call             int                         `json:"call"`
+	Job              string                      `json:"job,omitempty"`
+	Step             string                      `json:"step,omitempty"`
+	Prompt           string                      `json:"prompt,omitempty"`
+	Role             string                      `json:"role,omitempty"`
+	Runtime          string                      `json:"runtime,omitempty"`
+	Worker           string                      `json:"worker,omitempty"`
+	Session          string                      `json:"session,omitempty"`
+	RequestedSession string                      `json:"requested-session,omitempty"`
+	Invocation       string                      `json:"invocation,omitempty"`
+	NativePolicy     *workflows.NativeTaskPolicy `json:"native-policy,omitempty"`
+	Input            json.RawMessage             `json:"input,omitempty"`
+	Effect           workflows.ActionEffect      `json:"effect,omitempty"`
+	Command          *workflows.CommandRequest   `json:"command,omitempty"`
 }
 
 func newFixturePorts(operations []FixtureOperation) *fixturePorts {
@@ -247,17 +249,21 @@ func fixtureConfig(provider string) clirunner.Config {
 }
 
 type fixtureNative struct {
-	ports  *fixturePorts
-	config clirunner.Config
+	ports         *fixturePorts
+	config        clirunner.Config
+	policyProfile string
 }
 
 func (f *fixtureNative) validator() *clirunner.Runner { return &clirunner.Runner{Config: f.config} }
 func (f *fixtureNative) NativeTaskRole() string       { return f.config.NativeRole() }
 func (f *fixtureNative) PinRoles(context.Context) (json.RawMessage, error) {
+	if f.policyProfile != "" {
+		return json.Marshal(fixtureRoleSnapshot{Config: f.config, NativePolicyProfile: f.policyProfile})
+	}
 	return json.Marshal(f.config)
 }
 func (f *fixtureNative) AdmitNativeTask(d *workflows.AgentDefinition) (*workflows.AgentDefinition, error) {
-	return f.validator().AdmitNativeTask(d)
+	return f.admitNativeTask(d)
 }
 func (f *fixtureNative) AdmitNativeOutput(c *workflows.AgentOutputContract) error {
 	return f.validator().AdmitNativeOutput(c)
@@ -307,14 +313,21 @@ func (f *fixtureNative) RunTurn(ctx context.Context, q workflows.SessionRequest,
 		return workflows.SessionResult{}, sessionErr
 	}
 	role := f.NativeTaskRole()
-	op, err := f.ports.take(FixtureInvocation{Uses: "agent/run", Phase: "execute", Prompt: q.Prompt, Role: q.AgentID, Runtime: f.config.Agents[role].Provider, Worker: q.ParentWorkerID, Session: session, RequestedSession: q.SessionID})
+	var policy *workflows.NativeTaskPolicy
+	if q.Definition != nil {
+		policy = q.Definition.NativePolicy
+	}
+	op, err := f.ports.take(FixtureInvocation{Uses: "agent/run", Phase: "execute", Prompt: q.Prompt, Role: q.AgentID, Runtime: f.config.Agents[role].Provider, Worker: q.ParentWorkerID, Session: session, RequestedSession: q.SessionID, Invocation: q.InvocationID, NativePolicy: policy})
+	if op.TaskPolicy != nil && policy == nil {
+		return workflows.SessionResult{}, f.ports.fail(fmt.Errorf("fixture task-policy receipt has no admitted native policy"))
+	}
 	emit(workflows.ProviderEvent{Type: "session", SessionID: session})
 	status := workflows.RunStatusSucceeded
 	if err != nil {
 		status = workflows.RunStatusFailed
 		err = fmt.Errorf("%w: %v", workflows.ErrProviderFailure, err)
 	}
-	return workflows.SessionResult{SessionID: session, Status: status, Outputs: op.Result}, err
+	return workflows.SessionResult{SessionID: session, Status: status, Outputs: op.Result, TaskPolicy: op.TaskPolicy.evidence(q, session)}, err
 }
 func (p *fixturePorts) registry(contracts map[string]string) (*workflows.ActionRegistry, error) {
 	p.contracts = contracts

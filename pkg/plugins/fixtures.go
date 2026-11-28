@@ -41,29 +41,49 @@ type FixtureSuite struct {
 	Cases         []FixtureCase  `yaml:"cases"`
 }
 type FixtureCase struct {
-	Name       string             `yaml:"name"`
-	Skill      string             `yaml:"skill"`
-	Runtime    string             `yaml:"runtime,omitempty"`
-	Inputs     map[string]any     `yaml:"inputs,omitempty"`
-	Secrets    map[string]string  `yaml:"secrets,omitempty"`
-	Actions    map[string]string  `yaml:"actions,omitempty"`
-	Operations []FixtureOperation `yaml:"operations,omitempty"`
-	Controls   []FixtureControl   `yaml:"controls,omitempty"`
-	Expect     FixtureExpect      `yaml:"expect"`
+	Name                string             `yaml:"name"`
+	Skill               string             `yaml:"skill"`
+	Runtime             string             `yaml:"runtime,omitempty"`
+	NativePolicyProfile string             `yaml:"native-policy-profile,omitempty"`
+	Inputs              map[string]any     `yaml:"inputs,omitempty"`
+	Secrets             map[string]string  `yaml:"secrets,omitempty"`
+	Actions             map[string]string  `yaml:"actions,omitempty"`
+	Operations          []FixtureOperation `yaml:"operations,omitempty"`
+	Controls            []FixtureControl   `yaml:"controls,omitempty"`
+	Expect              FixtureExpect      `yaml:"expect"`
 }
 type FixtureOperation struct {
-	Uses     string         `yaml:"uses"`
-	Phase    string         `yaml:"phase,omitempty"`
-	Call     fixtureInteger `yaml:"call,omitempty"`
-	Job      string         `yaml:"job,omitempty"`
-	Step     string         `yaml:"step,omitempty"`
-	Prompt   string         `yaml:"prompt,omitempty"`
-	Role     string         `yaml:"role,omitempty"`
-	Result   map[string]any `yaml:"result,omitempty"`
-	Error    string         `yaml:"error,omitempty"`
-	Evidence map[string]any `yaml:"evidence,omitempty"`
-	Receipt  map[string]any `yaml:"receipt,omitempty"`
-	Outcome  string         `yaml:"outcome,omitempty"`
+	Uses       string                    `yaml:"uses"`
+	Phase      string                    `yaml:"phase,omitempty"`
+	Call       fixtureInteger            `yaml:"call,omitempty"`
+	Job        string                    `yaml:"job,omitempty"`
+	Step       string                    `yaml:"step,omitempty"`
+	Prompt     string                    `yaml:"prompt,omitempty"`
+	Role       string                    `yaml:"role,omitempty"`
+	Result     map[string]any            `yaml:"result,omitempty"`
+	Error      string                    `yaml:"error,omitempty"`
+	Evidence   map[string]any            `yaml:"evidence,omitempty"`
+	Receipt    map[string]any            `yaml:"receipt,omitempty"`
+	Outcome    string                    `yaml:"outcome,omitempty"`
+	TaskPolicy *FixtureTaskPolicyReceipt `yaml:"task-policy,omitempty"`
+}
+
+// FixtureTaskPolicyReceipt is separate from model result data. Identity fields
+// use "current" to bind the scripted grant to the controller's original turn;
+// literal identities allow fixtures to exercise rejected foreign receipts.
+type FixtureTaskPolicyReceipt struct {
+	Grant          FixtureTaskPolicyGrant `yaml:"grant"`
+	Agent          string                 `yaml:"agent"`
+	InvocationID   string                 `yaml:"invocation-id"`
+	TaskAttemptID  string                 `yaml:"task-attempt-id,omitempty"`
+	Session        string                 `yaml:"session"`
+	FormattingTool *bool                  `yaml:"formatting-tool"`
+}
+type FixtureTaskPolicyGrant struct {
+	Mode        string   `yaml:"mode"`
+	Provider    string   `yaml:"provider"`
+	Profile     string   `yaml:"profile"`
+	NativeTools []string `yaml:"native-tools"`
 }
 type FixtureControl struct {
 	Action          string          `yaml:"action"`
@@ -171,6 +191,9 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 				}
 			}
 		}
+		if profile := field(test, "native-policy-profile"); profile != nil && (profile.Kind != yaml.ScalarNode || profile.Tag != "!!str") {
+			return fmt.Errorf("cases[%d].native-policy-profile requires a YAML string", i)
+		}
 		for _, group := range []struct{ name, number string }{{"operations", "call"}, {"controls", "invocation-count"}} {
 			entries := field(test, group.name)
 			if entries == nil {
@@ -185,6 +208,11 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 				}
 				if err := integer(field(entry, group.number), fmt.Sprintf("cases[%d].%s[%d].%s", i, group.name, j, group.number)); err != nil {
 					return err
+				}
+				if group.name == "operations" {
+					if err := fixtureTaskPolicyNodes(field(entry, "task-policy")); err != nil {
+						return fmt.Errorf("cases[%d].operations[%d].task-policy: %w", i, j, err)
+					}
 				}
 			}
 		}
@@ -368,6 +396,9 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 			return fmt.Errorf("secrets requires nonempty string names and values")
 		}
 	}
+	if c.NativePolicyProfile != "" && c.NativePolicyProfile != fixtureReadOnlyProfile {
+		return fmt.Errorf("unsupported synthetic native-policy-profile")
+	}
 	if c.Expect.State != "" && !fixtureState(c.Expect.State) {
 		return fmt.Errorf("expect.state must use an engine state, such as succeeded; got %q", c.Expect.State)
 	}
@@ -394,6 +425,15 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 		}
 	}
 	for _, op := range c.Operations {
+		if op.TaskPolicy != nil {
+			p := op.TaskPolicy
+			if op.Uses != "agent/run" || c.NativePolicyProfile == "" {
+				return fmt.Errorf("task-policy receipts require agent/run and an explicit native-policy-profile")
+			}
+			if p.Grant.Mode == "" || p.Grant.Provider == "" || p.Grant.Profile == "" || p.Grant.NativeTools == nil || p.Agent == "" || p.InvocationID == "" || p.Session == "" || p.FormattingTool == nil {
+				return fmt.Errorf("task-policy requires a complete grant, agent, invocation-id, session and formatting-tool")
+			}
+		}
 		application := strings.HasPrefix(op.Uses, "action/")
 		helper := op.Uses == workflows.ContainerActionV1 || strings.HasPrefix(op.Uses, "docker://")
 		structured := application || helper

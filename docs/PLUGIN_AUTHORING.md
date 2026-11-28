@@ -328,6 +328,50 @@ fail with conversion guidance. Existing offline converter and retained-snapshot
 engine tests remain distinct from fixture control-flow assertions. Runtime
 fixtures cannot establish SDK/host acceptance or full managed feature parity.
 
+Read-only native definitions require an explicit synthetic policy profile. A
+case with `runtime: claude-sdk` may set
+`native-policy-profile: fixture-local-claude-read-only-v1`. This fixture-only
+profile models the local Claude runtime with an exact empty native-tool ceiling;
+it never loads an SDK, executable, host configuration or credential. Other
+providers, profiles and nonempty native-tool grants are not admitted. Production
+policy admission and provider enforcement remain separate from this synthetic
+boundary. Ordinary definitions keep the existing native option validation.
+
+A successful read-only native turn must script its controller receipt separately
+from the model's `result`, for example:
+
+```yaml
+runtime: claude-sdk
+native-policy-profile: fixture-local-claude-read-only-v1
+operations:
+  - uses: agent/run
+    result: {text: '{"verdict":"pass"}'}
+    task-policy:
+      grant: {mode: read-only, provider: claude-sdk, profile: fixture-local-claude-read-only-v1, native-tools: []}
+      agent: current
+      invocation-id: current
+      session: current
+      formatting-tool: true
+```
+
+`current` binds those three identity fields to the original controller worker,
+invocation and returned session. Literal identities allow rejection tests for
+foreign receipts. The engine adds the durable task-attempt ID; an optional
+literal `task-attempt-id` can test a foreign attempt. The grant and
+`formatting-tool` flag are explicit assertions: `true` is required when the task
+has an output schema, and `false` otherwise. Read-only output contracts still
+require `repair-attempts: 0`. A successful turn without a receipt fails the
+engine's existing checks. A failed scripted turn may omit its receipt; the engine
+retains the original error without fabricating a verified `tool_policy` output.
+Every provided receipt must still match the admitted grant, original identities
+and formatting flag. Model output named `tool_policy` cannot substitute for this
+receipt. Native transcripts include the invocation and admitted grant, while
+workflow `tool_policy` outputs hold the engine-verified receipt. Reopening the
+store retains the synthetic profile and original session; changing current
+runtime configuration cannot widen them.
+These receipts establish deterministic contract and recovery behavior, not live
+provider policy enforcement.
+
 Supported operation ports are `agent/run`, `command/run`, the controller effects
 (`workspace/create`, `workspace/snapshot`, `workspace/integrate`, `git/commit`,
 `github/pr`), explicitly declared registered actions, `action-v1` helpers and
