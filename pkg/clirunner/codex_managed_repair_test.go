@@ -22,12 +22,24 @@ import (
 
 func TestManagedCodexFreshRepairAndOriginalContinuation(t *testing.T) {
 	for _, forcedTool := range []bool{false, true} {
-		t.Run(fmt.Sprint("forced-native-tool-", forcedTool), func(t *testing.T) { managedCodexRepairFixture(t, forcedTool) })
+		t.Run(fmt.Sprint("forced-native-tool-", forcedTool), func(t *testing.T) { managedNativeRepairFixture(t, "codex-app-server", forcedTool) })
 	}
 }
-func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
-	identity := managedNativeFixtureIdentity(t)
+func TestManagedSDKFreshRepairAndOriginalContinuation(t *testing.T) {
+	if os.Getenv("AGENT_WORKFLOW_SDK_TEST") != "1" {
+		t.Skip("locked SDK/local fake gateway only")
+	}
+	for _, forced := range []bool{false, true} {
+		t.Run(fmt.Sprint("forced-native-tool-", forced), func(t *testing.T) { managedNativeRepairFixture(t, "claude-sdk", forced) })
+	}
+}
+func managedNativeRepairFixture(t *testing.T, provider string, forcedTool bool) {
+	var identity *ManagedCodexBuildIdentity
+	if provider == "codex-app-server" {
+		identity = managedNativeFixtureIdentity(t)
+	}
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	stateRoot := filepath.Join(root, "state")
 	store, err := workflows.OpenSQLite(stateRoot)
 	if err != nil {
@@ -51,9 +63,21 @@ func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(root, "repair-must-not-write")
+	commandMarker := marker
+	if os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" {
+		commandMarker = "/state/repair-must-not-write"
+	}
 	var requests, callbacks atomic.Int32
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/responses") {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiPath := "/responses"
+		if provider == "claude-sdk" {
+			apiPath = "/messages"
+		}
+		if !strings.HasSuffix(r.URL.Path, apiPath) {
+			if provider == "claude-sdk" {
+				fmt.Fprint(w, `{"input_tokens":16,"data":[],"has_more":false}`)
+				return
+			}
 			t.Error("unexpected fake API path", r.URL.Path)
 			w.WriteHeader(404)
 			return
@@ -94,6 +118,22 @@ func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
 				t.Error("original continuation imported isolated repair")
 			}
 		}
+		if provider == "claude-sdk" {
+			var request map[string]any
+			if err := json.Unmarshal(raw, &request); err != nil {
+				t.Error(err)
+				return
+			}
+			model, _ := request["model"].(string)
+			response := skillChildSDKWriter{ResponseWriter: w, id: fmt.Sprint("repair-sdk-", number)}
+			if number == 2 && forcedTool {
+				writeSDKMessage(response, model, []map[string]any{{"type": "tool_use", "id": "repair-denied-native", "name": "Bash", "input": map[string]any{"command": "touch " + commandMarker}}}, "tool_use")
+			} else {
+				text := []string{"original-non-JSON-output", `{"fixed":true}`, "ORIGINAL_SESSION_CONTINUED"}[number-1]
+				writeSDKMessage(response, model, []map[string]any{{"type": "text", "text": text}}, "end_turn")
+			}
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		send := func(value map[string]any) {
 			data, _ := json.Marshal(value)
@@ -102,17 +142,29 @@ func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
 		response := fmt.Sprint("repair-fixture-response-", number)
 		send(map[string]any{"type": "response.created", "response": map[string]any{"id": response}})
 		if number == 2 && forcedTool {
-			args, _ := json.Marshal(map[string]any{"cmd": "touch " + marker, "yield_time_ms": 1000})
+			args, _ := json.Marshal(map[string]any{"cmd": "touch " + commandMarker, "yield_time_ms": 1000})
 			send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "function_call", "id": "fc-denied", "call_id": "repair-denied-native", "name": "exec_command", "arguments": string(args)}})
 		} else {
 			text := []string{"original-non-JSON-output", `{"fixed":true}`, "ORIGINAL_SESSION_CONTINUED"}[number-1]
 			send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": fmt.Sprint("repair-message-", number), "content": []any{map[string]any{"type": "output_text", "text": text}}}})
 		}
 		send(map[string]any{"type": "response.completed", "response": map[string]any{"id": response, "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
-	}))
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	t.Setenv("MANAGED_REPAIR_FIXTURE_KEY", "synthetic-no-provider-key")
-	runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"effects": {Provider: "codex-app-server", Model: "gpt-5.4", InstructionText: originalInstructions, Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_REPAIR_FIXTURE_KEY"}}}}}
+	runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"effects": {Provider: "codex-app-server", Model: "gpt-5.4", InstructionText: originalInstructions, Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_REPAIR_FIXTURE_KEY"}}}}})
+	if provider == "claude-sdk" {
+		a := runner.Config.Agents["effects"]
+		a.Provider = provider
+		a.Model = "claude-sonnet-4-6"
+		a.Bridge, err = filepath.Abs("../../bridge/claude/bridge.mjs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Authentication = Authentication{Mode: "gateway", Endpoint: gateway.URL, CredentialEnv: "MANAGED_REPAIR_FIXTURE_KEY"}
+		runner.Config.Agents["effects"] = a
+	}
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 4}
 	fixture := &managedEngineFixture{runner: runner, identity: identity, pool: pool, gatewayURL: gateway.URL}
 	manager := &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(context.Context, string, string, []string) (workflows.SessionRunner, []string, map[string]string, error) {
@@ -166,33 +218,52 @@ func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
 		}
 		return message
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
+	joinBudget := managedFixtureJoinBudget()
 	execute := func(message workflows.WorkerMessage) workflows.WorkerMessage {
-		turnCtx, stop := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() { manager.Serve(turnCtx); close(done) }()
-		defer func() { stop(); awaitManagedServe(t, done) }()
-		for ctx.Err() == nil {
+		evidence.observe("repair-before-"+message.RequestID, store, run.ID)
+		saved, err := managedRepairExecute(t.Context(), 45*time.Second, joinBudget, manager.Serve, func(ctx context.Context) (workflows.WorkerMessage, bool, error) {
 			messages, err := manager.Messages(ctx, run.ID, worker.ID)
 			if err != nil {
-				t.Fatal(err)
+				return workflows.WorkerMessage{}, false, err
 			}
 			for _, saved := range messages {
 				if saved.ID == message.ID && saved.Status != workflows.RunStatusQueued && saved.Status != workflows.RunStatusRunning {
-					return saved
+					return saved, true, nil
 				}
 			}
-			time.Sleep(10 * time.Millisecond)
+			return workflows.WorkerMessage{}, false, nil
+		}, func(err error) { t.Error(err) })
+		evidence.observe("repair-after-"+message.RequestID, store, run.ID)
+		if err != nil {
+			// Execute has canceled and actually joined Serve before any fatal
+			// error can unwind the diagnostic, gateway, store or temp directory.
+			t.Fatal("owned repair fixture execute", err)
 		}
-		t.Fatal("owned repair fixture deadline", ctx.Err())
-		return workflows.WorkerMessage{}
+		return saved
 	}
 	first := execute(enqueue("original-task", originalPrompt, false))
 	if first.Status != workflows.RunStatusSucceeded || first.Result.SessionID == "" {
 		t.Fatal(first)
 	}
 	repair := execute(enqueue("fresh-repair", "Format only this repair data: "+repairData, true))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" {
+		stateProvider := "codex"
+		if provider == "claude-sdk" {
+			stateProvider = "claude"
+		}
+		repairState, err := providerStateDir(root, stateProvider, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{RunID: run.ID, ParentWorkerID: worker.ID, InvocationID: repair.ID, RepairOnly: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Prove the denied command targets the original writable /state mount.
+		probe := filepath.Join(repairState, "writable-control")
+		if err := os.WriteFile(probe, []byte("owned control"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		marker = filepath.Join(repairState, "repair-must-not-write")
+	}
 	current, err := manager.Get(ctx, run.ID, worker.ID)
 	if err != nil || current.SessionID != first.Result.SessionID {
 		t.Fatal("repair replaced original continuation session", current, err)
@@ -214,7 +285,10 @@ func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
 		if repair.Status != workflows.RunStatusSucceeded || repair.Result.Outputs["text"] != `{"fixed":true}` {
 			t.Fatal(repair)
 		}
+		cancel()
 		continuation := execute(enqueue("original-continuation", "Continue the original session", false))
+		ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
 		if continuation.Status != workflows.RunStatusSucceeded || continuation.Result.SessionID != first.Result.SessionID || continuation.Result.Outputs["text"] != "ORIGINAL_SESSION_CONTINUED" || requests.Load() != 3 {
 			t.Fatal("original continuation lost its history/binding", continuation, requests.Load())
 		}
@@ -223,12 +297,24 @@ func managedCodexRepairFixture(t *testing.T, forcedTool bool) {
 			t.Fatal("repair reset original allowance", current, err)
 		}
 		report, err := store.Usage(ctx, run.ID)
-		if err != nil || !report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 33 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 9 {
+		if err == nil {
+			evidence.usage(run.ID, report)
+		}
+		input, output := int64(33), int64(9)
+		if provider == "claude-sdk" {
+			input, output = 48, 15
+		}
+		if err != nil || !report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != input || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != output {
 			t.Fatal("fresh repair accounting skipped/doubled a response", report, err)
 		}
 	}
 	if err = store.CheckInvocationCleanup(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("binary=%s forced-native=%v original-session=%s repair-session=%s requests=%d callbacks=0 marker-absent=true original-allowance-remaining=0", identity.BinarySHA256, forcedTool, first.Result.SessionID, repair.Result.SessionID, requests.Load())
+	evidence.observe("repair-final", store, run.ID)
+	binary := "locked-SDK-0.3.322"
+	if identity != nil {
+		binary = identity.BinarySHA256
+	}
+	t.Logf("binary=%s forced-native=%v original-session=%s repair-session=%s requests=%d callbacks=0 marker-absent=true original-allowance-remaining=0", binary, forcedTool, first.Result.SessionID, repair.Result.SessionID, requests.Load())
 }

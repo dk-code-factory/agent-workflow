@@ -243,6 +243,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		identity = managedNativeFixtureIdentity(t)
 	}
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	if err := os.Mkdir(filepath.Join(root, "workflows"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +258,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		t.Fatal(err)
 	}
 	var originalRunID atomic.Value
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/messages"
 		if provider == "codex-app-server" {
 			path = "/responses"
@@ -343,7 +344,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 			send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": fmt.Sprint("m-", n), "content": []any{map[string]any{"type": "output_text", "text": "TURN_DONE"}}}})
 		}
 		send(map[string]any{"type": "response.completed", "response": map[string]any{"id": fmt.Sprint("conversation-native-", n), "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
-	}))
+	})))
 	defer gateway.Close()
 	defer store.Close()
 	bridge, err := filepath.Abs("../../bridge/claude/bridge.mjs")
@@ -357,13 +358,14 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		agent.Authentication = Authentication{Mode: "api-key", CredentialEnv: "SDK_CONVERSATION_NATIVE_KEY"}
 		agent.ManagedBuild = &ManagedBuild{Manifest: os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST"), Identity: identity}
 	}
-	runner := &Runner{Workspace: root, Config: Config{AgentRuntime: "builder", NativeTaskAdmission: 2, Agents: map[string]Agent{"builder": agent, "reviewer": agent}}}
-	var agents workflows.AgentRunner = runner
+	runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{AgentRuntime: "builder", NativeTaskAdmission: 2, Agents: map[string]Agent{"builder": agent, "reviewer": agent}}})
+	var agents workflows.AgentRunner = &nativeEvidenceRunner{runner}
 	var fixture *managedConversationFixture
-	if identity != nil {
+	if identity != nil || os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" {
 		fixture = &managedConversationFixture{managedEngineFixture: &managedEngineFixture{runner: runner, identity: identity, pool: pool, gatewayURL: gateway.URL}, sessions: map[string][]string{}}
 		agents = fixture
 	}
+	defer evidence.finish(gateway.Close)
 	executor := &workflows.Executor{WorkspaceDir: root, Agents: agents, Store: store, Capacity: pool, Slots: pool.Slots}
 	var delegatedEffects atomic.Int32
 	if denial {
@@ -383,10 +385,21 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		expectedAPIs++
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	evidence.checkpoint("conversation-before-run")
+	executionBudget := 120 * time.Second // Existing finite three-turn conversation deadline.
+	if unknown {
+		executionBudget = 45 * time.Second // One original invocation; Resume must remain native-free.
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), executionBudget)
 	defer cancel()
 	executor.RoleRunner = func(json.RawMessage) (workflows.AgentRunner, error) { return agents, nil }
 	run, err := executor.Run(ctx, workflows.RunRequest{Ref: "workflows/main.yml"})
+	if err := ctx.Err(); err != nil {
+		t.Fatal("conversation execution deadline", err)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	if unknown {
 		if err == nil || requests.Load() != 1 {
 			t.Fatalf("unknown attempt was retried: run=%+v API=%d err=%v", run, requests.Load(), err)
@@ -408,6 +421,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		if originalErr != nil || original.Calls != 1 || original.Active == nil {
 			t.Fatal("original active allowance lost", original)
 		}
+		evidence.observe("conversation-unknown-before-resume", store, run.ID)
 		_, resumeErr := executor.Resume(ctx, run.ID, nil, true)
 		if resumeErr == nil || !errors.Is(resumeErr, workflows.ErrActionIntegrity) || requests.Load() != 1 {
 			t.Fatalf("unknown conversation resumed provider: API=%d err=%v", requests.Load(), resumeErr)
@@ -420,6 +434,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		if retainedErr != nil || retained.Calls != original.Calls || !retained.Deadline.Equal(original.Deadline) || retained.Active == nil {
 			t.Fatal("original allowance/deadline reset", retained, retainedErr)
 		}
+		evidence.observe("conversation-unknown-after-resume", store, run.ID)
 		t.Logf("%s actual first API lost before Completed: public retry remains original-attempt HOLD/API1/no new attempt/Calls1/same original deadline", provider)
 		return
 	}
@@ -444,6 +459,8 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 	if conversation == nil || !conversation.Finished || conversation.Calls != 3 || conversation.Turns != 3 || len(conversation.Receipts) != 3 || len(conversation.Sessions) != 2 || turns != 3 || requests.Load() != expectedAPIs {
 		t.Fatalf("original conversation=%+v turns=%d APIs=%d", conversation, turns, requests.Load())
 	}
+	evidence.observe("conversation-complete", store, run.ID)
+	evidence.conversation(conversation)
 	if fixture != nil {
 		builder := fixture.sessions["builder"]
 		if len(builder) != 2 || builder[0] == "" || builder[0] != builder[1] {
@@ -457,6 +474,9 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		}
 	}
 	usage, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, usage)
+	}
 	if err != nil || !usage.Summary.Complete || len(usage.Invocations) != 3 {
 		t.Fatal("original task accounting incomplete", usage, err)
 	}
@@ -487,6 +507,7 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 				identity = managedNativeFixtureIdentity(t)
 			}
 			root := t.TempDir()
+			evidence := newManagedNativeEvidence(t, root)
 			if err := os.Mkdir(filepath.Join(root, "workflows"), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -506,7 +527,7 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 				}
 			}
 			var requests atomic.Int32
-			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path := "/messages"
 				if provider == "codex-app-server" {
 					path = "/responses"
@@ -533,7 +554,7 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 				send := func(value any) { raw, _ := json.Marshal(value); fmt.Fprintf(w, "data: %s\n\n", raw) }
 				send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": fmt.Sprint("m-", n), "content": []any{map[string]any{"type": "output_text", "text": "ORIGINAL_TASK"}}}})
 				send(map[string]any{"type": "response.completed", "response": map[string]any{"id": fmt.Sprint("public-task-", n), "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
-			}))
+			})))
 			defer gateway.Close()
 			bridge, err := filepath.Abs("../../bridge/claude/bridge.mjs")
 			if err != nil {
@@ -546,10 +567,10 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 				agent.Authentication = Authentication{Mode: "api-key", CredentialEnv: "MANAGED_PUBLIC_TASK_KEY"}
 				agent.ManagedBuild = &ManagedBuild{Manifest: os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST"), Identity: identity}
 			}
-			runner := &Runner{Workspace: root, Config: Config{AgentRuntime: "builder", NativeTaskAdmission: 2, Agents: map[string]Agent{"builder": agent}}}
-			var agents workflows.AgentRunner = runner
-			var sessions workflows.SessionRunner = runner
-			if identity != nil {
+			runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{AgentRuntime: "builder", NativeTaskAdmission: 2, Agents: map[string]Agent{"builder": agent}}})
+			var agents workflows.AgentRunner = &nativeEvidenceRunner{runner}
+			var sessions workflows.SessionRunner = &nativeEvidenceRunner{runner}
+			if identity != nil || os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" {
 				fixture := &managedConversationFixture{managedEngineFixture: &managedEngineFixture{runner: runner, identity: identity, gatewayURL: gateway.URL}, sessions: map[string][]string{}}
 				agents = fixture
 				sessions = fixture
@@ -559,6 +580,7 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
+			defer evidence.finish(gateway.Close)
 			slots := make(chan struct{}, 1)
 			manager := &workflows.WorkerManager{Store: store, Slots: slots, Factory: func(context.Context, string, string, []string) (workflows.SessionRunner, []string, map[string]string, error) {
 				return sessions, []string{}, nil, nil
@@ -566,16 +588,28 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 			if err = manager.Init(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			evidence.checkpoint("public-task-before-run")
+			ctx, cancel := context.WithTimeout(t.Context(), 2*45*time.Second)
 			defer cancel()
+			serveCtx, stop := context.WithCancel(t.Context())
 			done := make(chan struct{})
-			go func() { defer close(done); manager.Serve(ctx) }()
-			defer func() { cancel(); awaitManagedServe(t, done) }()
+			go func() { defer close(done); manager.Serve(serveCtx) }()
+			defer func() { stop(); awaitManagedServe(t, done) }()
 			executor := &workflows.Executor{WorkspaceDir: root, Agents: agents, Store: store, Workers: manager, Slots: slots, BeforeFinalize: manager.StopRun}
 			run, err := executor.Run(ctx, workflows.RunRequest{Ref: "workflows/main.yml"})
 			if err != nil || run.Status != workflows.RunStatusSucceeded || requests.Load() != 2 {
 				t.Fatalf("public task=%+v API=%d err=%v", run, requests.Load(), err)
 			}
+			observationErr := ctx.Err()
+			cancel()
+			stop()
+			awaitManagedServe(t, done)
+			evidence.observe("public-task-complete", store, run.ID)
+			if observationErr != nil {
+				t.Fatal("public two-step execution deadline", observationErr)
+			}
+			ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
 			workers, err := manager.List(ctx, run.ID)
 			if err != nil || len(workers) != 1 || workers[0].SessionID == "" {
 				t.Fatal("original task worker/session lost", workers, err)
@@ -590,6 +624,9 @@ func TestManagedPublicAgentTaskNativeContinuation(t *testing.T) {
 				}
 			}
 			usage, err := store.Usage(ctx, run.ID)
+			if err == nil {
+				evidence.usage(run.ID, usage)
+			}
 			if err != nil || !usage.Summary.Complete || len(usage.Invocations) != 2 {
 				t.Fatal("public task accounting", usage, err)
 			}

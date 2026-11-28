@@ -37,7 +37,7 @@ func (f *managedEngineFixture) UsageProvider(role, model string) (string, string
 	if role == "child" {
 		return "fixture", model
 	}
-	return "codex-app-server", model
+	return f.runner.UsageProvider(role, model)
 }
 func (f *managedEngineFixture) ToolPolicy(role string) ([]workflows.ToolGrant, []workflows.ToolDefinition) {
 	if role == "child" || role == "empty" {
@@ -67,7 +67,7 @@ func (f *managedEngineFixture) RunTurn(ctx context.Context, req workflows.Sessio
 	}
 	// Exactly the production transport, including owner/admission checks, held
 	// executable verification, native protocol, batch controller and accounting.
-	if f.gatewayURL != "" {
+	if f.gatewayURL != "" && f.runner.Config.Agents[req.AgentID].Provider == "codex-app-server" {
 		state, err := providerStateDir(f.runner.Workspace, "codex", req)
 		if err != nil {
 			return workflows.SessionResult{}, err
@@ -83,10 +83,12 @@ func (f *managedEngineFixture) RunTurn(ctx context.Context, req workflows.Sessio
 		cfg.Agents[key] = value
 	}
 	agent := cfg.Agents[req.AgentID]
-	agent.ManagedBuild = &ManagedBuild{Manifest: os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST"), Identity: f.identity}
+	if agent.Provider == "codex-app-server" {
+		agent.ManagedBuild = &ManagedBuild{Manifest: os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST"), Identity: f.identity}
+	}
 	cfg.Agents[req.AgentID] = agent
 	cfg.NativeTaskAdmission = 2
-	return (&Runner{Workspace: f.runner.Workspace, Config: cfg}).RunTurn(ctx, req, emit)
+	return managedFixtureRunTurn(ctx, &Runner{Workspace: f.runner.Workspace, Config: cfg}, req, emit)
 }
 func managedNativeFixtureIdentity(t *testing.T) *ManagedCodexBuildIdentity {
 	t.Helper()
@@ -109,6 +111,7 @@ func managedNativeFixtureIdentity(t *testing.T) *ManagedCodexBuildIdentity {
 func TestManagedCodexProductionEngineCapacityOne(t *testing.T) {
 	identity := managedNativeFixtureIdentity(t)
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +128,7 @@ func TestManagedCodexProductionEngineCapacityOne(t *testing.T) {
 	var requests atomic.Int32
 	spawnName := workflows.ToolWireName(workflows.ToolDefinition{Server: "engine", Name: "worker_spawn"})
 	waitName := workflows.ToolWireName(workflows.ToolDefinition{Server: "engine", Name: "worker_wait"})
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/responses") {
 			t.Errorf("unexpected API path %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -221,14 +224,18 @@ func TestManagedCodexProductionEngineCapacityOne(t *testing.T) {
 			t.Errorf("unexpected replacement API request %d", number)
 		}
 		send(map[string]any{"type": "response.completed", "response": map[string]any{"id": fmt.Sprint("engine-response-", number), "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
-	}))
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 8}
 	t.Setenv("MANAGED_FIXTURE_KEY", "synthetic-no-provider-key")
-	fixture := &managedEngineFixture{identity: identity, pool: pool, runner: &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"parent": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_FIXTURE_KEY"}}}}}}
+	fixture := &managedEngineFixture{identity: identity, pool: pool, runner: managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"parent": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_FIXTURE_KEY"}}}}})}
 	manager := &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(ctx context.Context, _, role string, _ []string) (workflows.SessionRunner, []string, map[string]string, error) {
 		if role == "child" {
 			report, err := store.Usage(ctx, run.ID)
+			if err == nil {
+				evidence.usage(run.ID, report)
+			}
 			if err != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens < 11 {
 				return nil, nil, nil, fmt.Errorf("effect preceded durable original usage: %+v %v", report, err)
 			}
@@ -318,6 +325,9 @@ func TestManagedCodexProductionEngineCapacityOne(t *testing.T) {
 		t.Fatal("original receipt calls missing", originalCalls)
 	}
 	report, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,7 @@ func (f *sdkManagedEngineFixture) RunTurn(ctx context.Context, req workflows.Ses
 		}
 		return workflows.SessionResult{Status: workflows.RunStatusSucceeded, SessionID: sid, Outputs: map[string]any{"text": "CHILD_JOINED", "usage": map[string]any{"input_tokens": 1, "output_tokens": 1}}}, nil
 	}
-	return f.runner.RunTurn(ctx, req, emit)
+	return managedFixtureRunTurn(ctx, f.runner, req, emit)
 }
 func TestSDKManagedProductionEngineModelSelectors(t *testing.T) {
 	for _, selector := range []string{"sonnet", "opus", "haiku", ""} {
@@ -69,6 +69,7 @@ func testSDKManagedEngine(t *testing.T, mode string) {
 		t.Skip("locked SDK/local fake gateway only")
 	}
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +88,7 @@ func testSDKManagedEngine(t *testing.T, mode string) {
 	var requests atomic.Int32
 	var manager *workflows.WorkerManager
 	var initialDispatch, childrenReady atomic.Bool
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/messages") {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"input_tokens":16,"data":[],"has_more":false}`)
@@ -184,8 +185,9 @@ func testSDKManagedEngine(t *testing.T, mode string) {
 			t.Errorf("unplanned SDK model attempt %d", stage)
 			w.WriteHeader(400)
 		}
-	}))
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	bridge, e := filepath.Abs("../../bridge/claude/bridge.mjs")
 	if e != nil {
 		t.Fatal(e)
@@ -214,10 +216,13 @@ await import(%q);`, trace, "file://"+bridge)
 	if strings.HasPrefix(mode, "model:") {
 		selector = strings.TrimPrefix(mode, "model:")
 	}
-	fixture := &sdkManagedEngineFixture{pool: pool, runner: &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"parent": {Provider: "claude-sdk", Bridge: bridge, Model: selector, Authentication: Authentication{Mode: "gateway", Endpoint: gateway.URL, CredentialEnv: "SDK_ENGINE_FIXTURE_KEY"}}}}}}
+	fixture := &sdkManagedEngineFixture{pool: pool, runner: managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"parent": {Provider: "claude-sdk", Bridge: bridge, Model: selector, Authentication: Authentication{Mode: "gateway", Endpoint: gateway.URL, CredentialEnv: "SDK_ENGINE_FIXTURE_KEY"}}}}})}
 	manager = &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(ctx context.Context, _, role string, _ []string) (workflows.SessionRunner, []string, map[string]string, error) {
 		if role == "child" {
 			report, e := store.Usage(ctx, run.ID)
+			if e == nil {
+				evidence.usage(run.ID, report)
+			}
 			if e != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens < 16 {
 				return nil, nil, nil, fmt.Errorf("SDK effect preceded durable usage: %+v %v", report, e)
 			}
@@ -254,14 +259,16 @@ await import(%q);`, trace, "file://"+bridge)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	executionBudget := 30 * time.Second // Preserve the local single-lifecycle policy.
+	if os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" || strings.HasPrefix(mode, "known-denial") {
+		executionBudget = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), executionBudget)
 	defer cancel()
+	serveCtx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { manager.Serve(ctx); close(done) }()
-	defer func() {
-		cancel()
-		awaitManagedServe(t, done)
-	}()
+	go func() { manager.Serve(serveCtx); close(done) }()
+	defer func() { stop(); awaitManagedServe(t, done) }()
 	var completed workflows.WorkerMessage
 	for ctx.Err() == nil {
 		if mode == "capacity" && !childrenReady.Load() {
@@ -288,11 +295,27 @@ await import(%q);`, trace, "file://"+bridge)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if err := ctx.Err(); err != nil {
+		t.Fatal("SDK original observation deadline", err)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	if strings.HasPrefix(mode, "known-denial") {
 		if completed.Status != workflows.RunStatusSucceeded || requests.Load() != 2 || fixture.children.Load() != 0 {
 			t.Fatalf("known schema denial failed to settle: %+v API%d", completed, requests.Load())
 		}
+		// No active original remains: actually join before the baseline snapshot.
+		stop()
+		awaitManagedServe(t, done)
+		evidence.observe("known-denial-before-continuation", store, run.ID)
 		firstSession := completed.Result.SessionID
+		cancel()
+		ctx, cancel = context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		serveCtx, stop = context.WithCancel(t.Context())
+		done = make(chan struct{})
+		go func(ctx context.Context, joined chan struct{}) { manager.Serve(ctx); close(joined) }(serveCtx, done)
 		next, err := manager.Send(ctx, run.ID, parent.ID, "continued-original", "Continue the same retained session")
 		if err != nil {
 			t.Fatal(err)
@@ -313,6 +336,16 @@ await import(%q);`, trace, "file://"+bridge)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		observationErr := ctx.Err()
+		cancel()
+		stop()
+		awaitManagedServe(t, done)
+		evidence.observe("known-denial-after-continuation", store, run.ID)
+		if observationErr != nil {
+			t.Fatal("SDK continuation observation deadline", observationErr)
+		}
+		ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
 		receipts, err := store.ToolCalls(ctx, run.ID, false)
 		if err != nil || len(receipts) != 1 || receipts[0].Status != "denied" {
 			t.Fatal("known denial receipt lost", receipts, err)
@@ -322,6 +355,9 @@ await import(%q);`, trace, "file://"+bridge)
 			t.Fatalf("normal retained continuation failed: %+v %+v %v API%d", continued, worker, err, requests.Load())
 		}
 		report, err := store.Usage(ctx, run.ID)
+		if err == nil {
+			evidence.usage(run.ID, report)
+		}
 		if err != nil || !report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 48 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 15 {
 			t.Fatal("known-denial continuation accounting", report, err)
 		}
@@ -332,9 +368,12 @@ await import(%q);`, trace, "file://"+bridge)
 		if completed.Status == workflows.RunStatusSucceeded || requests.Load() != 2 || completed.UnsafeFailureClass != "integrity" {
 			t.Fatalf("unknown original response escaped hold: %+v API%d", completed, requests.Load())
 		}
-		cancel()
+		stop()
 		awaitManagedServe(t, done)
-		receipts, err := store.ToolCalls(t.Context(), run.ID, false)
+		cancel()
+		ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		receipts, err := store.ToolCalls(ctx, run.ID, false)
 		if err != nil || len(receipts) != 2 {
 			t.Fatal(receipts, err)
 		}
@@ -352,6 +391,7 @@ await import(%q);`, trace, "file://"+bridge)
 			originalResults[r.CallID] = append([]byte(nil), r.Result...)
 		}
 		oldOwner, oldGen := run.Owner, run.Generation
+		evidence.observe("joined-before-reopen", store, run.ID)
 		if err = store.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -360,7 +400,8 @@ await import(%q);`, trace, "file://"+bridge)
 			t.Fatal(err)
 		}
 		defer store.Close()
-		if err = store.Recover(t.Context()); err != nil {
+		defer evidence.finish(gateway.Close)
+		if err = store.Recover(ctx); err != nil {
 			t.Fatal(err)
 		}
 		recoveredReceipts, err := store.ToolCalls(t.Context(), run.ID, false)
@@ -382,42 +423,51 @@ await import(%q);`, trace, "file://"+bridge)
 		if len(originalReceipts) != 0 || len(originalResults) != 0 {
 			t.Fatal("original SDK receipt missing after recovery", originalReceipts)
 		}
-		resumed, e := store.QueueResume(t.Context(), run.ID, "same-original-sdk-unknown", true, 1)
+		resumed, e := store.QueueResume(ctx, run.ID, "same-original-sdk-unknown", true, 1)
 		if e != nil {
 			t.Fatal(e)
 		}
 		resumed.Status = workflows.RunStatusRunning
-		if err = store.Claim(t.Context(), resumed, workflows.RunStatusQueued); err != nil {
+		if err = store.Claim(ctx, resumed, workflows.RunStatusQueued); err != nil {
 			t.Fatal(err)
 		}
 		if resumed.Owner == oldOwner || resumed.Generation != oldGen+1 {
 			t.Fatal("SDK owner fence did not advance", resumed)
 		}
 		recovered := &workflows.WorkerManager{Store: store, Capacity: &workflows.Capacity{Slots: make(chan struct{}, 1)}, Factory: manager.Factory}
-		if err = recovered.Init(t.Context()); err != nil {
+		if err = recovered.Init(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err = recovered.Resume(t.Context(), run.ID, parent.ID); err == nil {
+		if err = recovered.Resume(ctx, run.ID, parent.ID); err == nil {
 			t.Fatal("new owner public Resume discarded unknown original SDK attempt")
 		}
-		if _, err = recovered.Send(t.Context(), run.ID, parent.ID, "new-after-loss", "must not run"); err == nil {
+		if _, err = recovered.Send(ctx, run.ID, parent.ID, "new-after-loss", "must not run"); err == nil {
 			t.Fatal("new owner granted replacement SDK work")
 		}
-		messages, err := recovered.Messages(t.Context(), run.ID, parent.ID)
+		messages, err := recovered.Messages(ctx, run.ID, parent.ID)
 		if err != nil || len(messages) != 1 || messages[0].ID != original.ID || !messages[0].StartedAt.Equal(completed.StartedAt) {
 			t.Fatal(messages, err)
 		}
-		current, err := recovered.Get(t.Context(), run.ID, parent.ID)
+		current, err := recovered.Get(ctx, run.ID, parent.ID)
 		if err != nil || current.Remaining != 0 {
 			t.Fatal(current, err)
 		}
-		report, err := store.Usage(t.Context(), run.ID)
+		report, err := store.Usage(ctx, run.ID)
+		if err == nil {
+			evidence.usage(run.ID, report)
+		}
 		if err != nil || report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens < 16 {
 			t.Fatal("known original charge lost on unknown response restart", report, err)
 		}
+		evidence.observe("unknown-final", store, run.ID)
 		t.Logf("native unknown response after2 completed original effects;API2/no newAPI;SQLite reopen/newobjects/owner gen%d->%d/sameStartedAt/Remaining0", oldGen, resumed.Generation)
 		return
 	}
+	stop()
+	awaitManagedServe(t, done)
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	if mode == "capacity" && !childrenReady.Load() {
 		t.Fatal("SDK capacity test never observed the pending wait barrier")
 	}
@@ -438,6 +488,9 @@ await import(%q);`, trace, "file://"+bridge)
 		}
 	}
 	report, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

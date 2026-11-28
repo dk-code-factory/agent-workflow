@@ -28,6 +28,7 @@ func TestManagedCodexKnownDenialVersusUncertainEffect(t *testing.T) {
 func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 	identity := managedNativeFixtureIdentity(t)
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +43,7 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 		t.Fatal(err)
 	}
 	var requests, effects atomic.Int32
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/responses") {
 			t.Error("unexpected fake API path", r.URL.Path)
 			w.WriteHeader(404)
@@ -74,10 +75,11 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 			send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": "denied-final", "content": []any{map[string]any{"type": "output_text", "text": "KNOWN_DENIAL_SETTLED"}}}})
 		}
 		send(map[string]any{"type": "response.completed", "response": map[string]any{"id": response, "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
-	}))
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	t.Setenv("MANAGED_RECEIPT_FIXTURE_KEY", "synthetic-no-provider-key")
-	runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"effects": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_RECEIPT_FIXTURE_KEY"}}}}}
+	runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"effects": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_RECEIPT_FIXTURE_KEY"}}}}})
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 4}
 	fixture := &managedEngineFixture{runner: runner, identity: identity, pool: pool, gatewayURL: gateway.URL}
 	manager := &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(context.Context, string, string, []string) (workflows.SessionRunner, []string, map[string]string, error) {
@@ -86,6 +88,9 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 	marker := filepath.Join(root, "owned-effect")
 	broker := &workflows.Broker{Store: store, Workers: manager, External: func(ctx context.Context, _ workflows.ToolDefinition, _ json.RawMessage) (json.RawMessage, error) {
 		report, err := store.Usage(ctx, run.ID)
+		if err == nil {
+			evidence.usage(run.ID, report)
+		}
 		if err != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens < 11 {
 			return nil, fmt.Errorf("effect preceded known durable usage: %v", err)
 		}
@@ -121,7 +126,7 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	serveCtx, stop := context.WithCancel(ctx)
+	serveCtx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { manager.Serve(serveCtx); close(done) }()
 	defer func() { stop(); awaitManagedServe(t, done) }()
@@ -140,11 +145,20 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 	// A terminal mailbox commit can precede active-turn retirement.
 	stop()
 	awaitManagedServe(t, done)
+	if err := ctx.Err(); err != nil {
+		t.Fatal("original denial or uncertainty observation deadline", err)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	records, err := store.ToolCalls(ctx, run.ID, false)
 	if err != nil || len(records) != 1 || records[0].CallID != "original-effect" || records[0].InvocationID != original.ID {
 		t.Fatal(records, err)
 	}
 	report, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,12 +173,16 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 		if message.ID != original.ID || message.Status != workflows.RunStatusFailed || message.UnsafeFailureClass != "integrity" || requests.Load() != 1 || effects.Load() != 1 || records[0].Status != "uncertain" || report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 11 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 3 {
 			t.Fatal("uncertainty became ordinary success:false or lost usage", message, requests.Load(), effects.Load(), records, report)
 		}
+		stop()
+		awaitManagedServe(t, done)
+		evidence.observe("uncertain-before-acknowledgement", store, run.ID)
 		if err = manager.Resume(ctx, run.ID, worker.ID); !errors.Is(err, workflows.ErrActionIntegrity) {
 			t.Fatal("uncertain effect was acknowledged into new authority", err)
 		}
 		if _, err = manager.Send(ctx, run.ID, worker.ID, "rejected-after-uncertainty", "must not gain new mailbox authority"); !errors.Is(err, workflows.ErrActionIntegrity) {
 			t.Fatal("uncertain original accepted new mailbox work", err)
 		}
+		// Preserve the original live scheduler hold observation after the checkpoint.
 		observationCtx, stopObservation := context.WithCancel(ctx)
 		observationDone := make(chan struct{})
 		go func() { manager.Serve(observationCtx); close(observationDone) }()
@@ -181,6 +199,9 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 			t.Fatal("uncertainty admitted later work", messages, requests.Load(), effects.Load(), err)
 		}
 	}
+	stop()
+	awaitManagedServe(t, done)
+	evidence.observe("denial-or-uncertain-final", store, run.ID)
 	current, err := manager.Get(ctx, run.ID, worker.ID)
 	if err != nil || current.Remaining != 1 {
 		t.Fatal("receipt outcome granted or consumed another allowance", current, err)

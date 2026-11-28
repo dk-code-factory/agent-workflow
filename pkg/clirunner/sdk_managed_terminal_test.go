@@ -26,11 +26,20 @@ func TestSDKManagedTerminalCheckpointReconcilesWithoutProvider(t *testing.T) {
 func TestSDKManagedKnownTerminalCostSurvivesCancelledCleanup(t *testing.T) {
 	testSDKManagedTerminal(t, true)
 }
-func testSDKManagedTerminal(t *testing.T, cancelCleanup bool) {
+func TestSDKManagedTerminalRecoveryRetainsContinuationHistory(t *testing.T) {
+	testSDKManagedTerminal(t, false, true)
+}
+func testSDKManagedTerminal(t *testing.T, cancelCleanup bool, continueOriginal ...bool) {
+	continuation := len(continueOriginal) == 1 && continueOriginal[0]
+	remaining := 0
+	if continuation {
+		remaining = 1
+	}
 	if os.Getenv("AGENT_WORKFLOW_SDK_TEST") != "1" {
 		t.Skip("locked SDK/local fake gateway only")
 	}
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	stateRoot := filepath.Join(root, "state")
 	store, err := workflows.OpenSQLite(stateRoot)
 	if err != nil {
@@ -50,7 +59,7 @@ func testSDKManagedTerminal(t *testing.T, cancelCleanup bool) {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/messages") {
 			fmt.Fprint(w, `{"input_tokens":16,"data":[],"has_more":false}`)
 			return
@@ -63,13 +72,25 @@ func testSDKManagedTerminal(t *testing.T, cancelCleanup bool) {
 		if tools, _ := body["tools"].([]any); len(tools) != 0 {
 			t.Errorf("empty SDK catalog exposed tools %+v", tools)
 		}
-		if requests.Add(1) != 1 {
+		stage := requests.Add(1)
+		if stage != 1 && (!continuation || stage != 2) {
 			t.Error("SDK terminal recovery made another provider request")
 		}
+		if stage == 2 {
+			original, _ := json.Marshal(body["messages"])
+			if !strings.Contains(string(original), "ORIGINAL_TERMINAL_RECEIPT") {
+				t.Error("replacement container lost original native conversation history", string(original))
+			}
+		}
 		model, _ := body["model"].(string)
-		writeSDKMessage(w, model, []map[string]any{{"type": "text", "text": "ORIGINAL_TERMINAL_RECEIPT"}}, "end_turn")
-	}))
+		text := "ORIGINAL_TERMINAL_RECEIPT"
+		if stage == 2 {
+			text = "CONTINUED_ORIGINAL_TERMINAL"
+		}
+		writeSDKMessage(skillChildSDKWriter{ResponseWriter: w, id: fmt.Sprint("terminal-history-", stage)}, model, []map[string]any{{"type": "text", "text": text}}, "end_turn")
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	bridge, err := filepath.Abs("../../bridge/claude/bridge.mjs")
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +115,7 @@ await import(%q);
 		bridge = wrapper
 	}
 	t.Setenv("SDK_TERMINAL_FIXTURE_KEY", "fake-only")
-	runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"empty": {Provider: "claude-sdk", Bridge: bridge, Model: "claude-sonnet-4-6", Authentication: Authentication{Mode: "gateway", Endpoint: gateway.URL, CredentialEnv: "SDK_TERMINAL_FIXTURE_KEY"}}}}}
+	runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"empty": {Provider: "claude-sdk", Bridge: bridge, Model: "claude-sonnet-4-6", Authentication: Authentication{Mode: "gateway", Endpoint: gateway.URL, CredentialEnv: "SDK_TERMINAL_FIXTURE_KEY"}}}}})
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 4}
 	fixture := &sdkManagedEngineFixture{runner: runner, pool: pool}
 	factory := func(context.Context, string, string, []string) (workflows.SessionRunner, []string, map[string]string, error) {
@@ -104,7 +125,7 @@ await import(%q);
 	if err = manager.Init(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	worker, err := manager.Spawn(t.Context(), workflows.WorkerSpec{RunID: run.ID, Role: "empty", Turns: 1})
+	worker, err := manager.Spawn(t.Context(), workflows.WorkerSpec{RunID: run.ID, Role: "empty", Turns: 1 + remaining})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +146,7 @@ await import(%q);
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	firstCtx, stopFirst := context.WithCancel(ctx)
+	firstCtx, stopFirst := context.WithCancel(t.Context())
 	firstDone := make(chan struct{})
 	go func() { manager.Serve(firstCtx); close(firstDone) }()
 	defer func() { stopFirst(); awaitManagedServe(t, firstDone) }()
@@ -145,10 +166,16 @@ await import(%q);
 		}
 		stopFirst()
 		awaitManagedServe(t, firstDone)
+		cancel()
+		ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
 		messages, e := manager.Messages(ctx, run.ID, worker.ID)
 		report, usageErr := store.Usage(ctx, run.ID)
+		if usageErr == nil {
+			evidence.usage(run.ID, report)
+		}
 		current, workerErr := manager.Get(ctx, run.ID, worker.ID)
-		if e != nil || usageErr != nil || workerErr != nil || len(messages) != 1 || messages[0].Status == workflows.RunStatusSucceeded || current.Remaining != 0 || report.Summary.Complete || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD != 0.000123 || requests.Load() != 1 {
+		if e != nil || usageErr != nil || workerErr != nil || len(messages) != 1 || messages[0].Status == workflows.RunStatusSucceeded || current.Remaining != remaining || report.Summary.Complete || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD != 0.000123 || requests.Load() != 1 {
 			t.Fatal("cancelled native terminal lost known cost/original hold", messages, current, report, requests.Load(), e, usageErr, workerErr)
 		}
 		var settled, baselines int
@@ -161,6 +188,7 @@ await import(%q);
 		if err = manager.Resume(ctx, run.ID, worker.ID); err == nil {
 			t.Fatal("known charge authorized failed native resume")
 		}
+		evidence.observe("terminal-cancelled-cleanup-held", store, run.ID)
 		t.Logf("actual SDK terminal cost .000123 preserved before cancelled owned wrapper cleanup; API1/Remaining0/incomplete/no baseline/no settled marker; test-only stdout forwarding wrapper")
 		return
 	}
@@ -172,7 +200,10 @@ await import(%q);
 		if err != nil {
 			t.Fatal(err)
 		}
-		if queryErr == nil && terminals == 1 && store.CheckInvocationCleanup(ctx, run.ID) == nil && len(messages) == 1 && messages[0].Status == workflows.RunStatusRunning {
+		// The terminal and runtime cleanup precede the mailbox transaction.
+		// Wait for this empty-catalog turn to release its lease, proving that the
+		// injected completion transaction has returned before cancelling Serve.
+		if queryErr == nil && terminals == 1 && store.CheckInvocationCleanup(ctx, run.ID) == nil && len(pool.Slots) == 0 && len(messages) == 1 && messages[0].Status == workflows.RunStatusRunning {
 			before = messages[0]
 			break
 		}
@@ -181,8 +212,15 @@ await import(%q);
 	if before.ID != message.ID || before.StartedAt.IsZero() || requests.Load() != 1 {
 		t.Fatal("cut was not durable terminal before mailbox acknowledgement", before, requests.Load())
 	}
+	observationErr := ctx.Err()
+	cancel()
 	stopFirst()
 	awaitManagedServe(t, firstDone)
+	if observationErr != nil {
+		t.Fatal("original terminal observation deadline", observationErr)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	var finalRows int
 	if err = diagnostic.QueryRow(`SELECT count(*) FROM usage_observations WHERE invocation_id=? AND observation_key='final' AND (json_extract(CAST(record AS TEXT),'$.complete')=1 OR json_extract(CAST(record AS TEXT),'$.cost_incomplete')!=1)`, message.ID).Scan(&finalRows); err != nil || finalRows != 0 {
 		t.Fatal("failed completion transaction committed settled accounting", finalRows, err)
@@ -201,6 +239,7 @@ await import(%q);
 		t.Fatal(err)
 	}
 	diagnostic.Close()
+	evidence.observe("joined-before-reopen", store, run.ID)
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +265,13 @@ await import(%q);
 	if err = manager.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
-	secondCtx, stopSecond := context.WithCancel(ctx)
+	if err := ctx.Err(); err != nil {
+		t.Fatal("terminal recovery setup deadline", err)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	secondCtx, stopSecond := context.WithCancel(t.Context())
 	secondDone := make(chan struct{})
 	go func() { manager.Serve(secondCtx); close(secondDone) }()
 	defer func() { stopSecond(); awaitManagedServe(t, secondDone) }()
@@ -246,8 +291,18 @@ await import(%q);
 		messages, _ := manager.Messages(context.Background(), run.ID, worker.ID)
 		t.Fatal("terminal acknowledgement recovery lost original receipt", messages, requests.Load())
 	}
+	if err := ctx.Err(); err != nil {
+		t.Fatal("native-free recovery observation deadline", err)
+	}
+	// Join the idle scheduler before retaining a stable reconciliation boundary.
+	stopSecond()
+	awaitManagedServe(t, secondDone)
+	evidence.observe("terminal-after-reconcile", store, run.ID)
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	current, err := manager.Get(ctx, run.ID, worker.ID)
-	if err != nil || current.Remaining != 0 {
+	if err != nil || current.Remaining != remaining {
 		t.Fatal("terminal replay changed consumed allowance", current, err)
 	}
 	runtimeRows, err := store.Invocations(ctx, run.ID, false)
@@ -255,13 +310,67 @@ await import(%q);
 		t.Fatal("terminal readback launched a provider", runtimeRows, err)
 	}
 	report, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 16 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 5 || !report.Summary.Complete {
 		t.Fatal(report, err)
 	}
 	if after.Result.ProviderVersion != "claude-agent-sdk@0.3.322" {
 		t.Fatal("SDK original provider identity changed")
 	}
-	t.Logf("SDK .322 original=%s owner=%s/%d->%s/%d sameStartedAt/Remaining0/API1/runtimecleaned1/usage16-5/completiontxabort/native-free", message.ID, run.Owner, run.Generation, resumed.Owner, resumed.Generation)
+	t.Logf("SDK .322 original=%s owner=%s/%d->%s/%d sameStartedAt/Remaining%d/API1/runtimecleaned1/usage16-5/completiontxabort/native-free", message.ID, run.Owner, run.Generation, resumed.Owner, resumed.Generation, remaining)
+	if continuation {
+		cancel()
+		ctx, cancel = context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		// Restart only the joined scheduler, retaining the same manager/owner/pool.
+		secondCtx, stopSecond = context.WithCancel(t.Context())
+		secondDone = make(chan struct{})
+		go func(ctx context.Context, done chan struct{}) { manager.Serve(ctx); close(done) }(secondCtx, secondDone)
+		next, err := manager.Send(ctx, run.ID, worker.ID, "after-native-free-terminal-recovery", "continue the retained native session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var continued workflows.WorkerMessage
+		for ctx.Err() == nil {
+			messages, err := manager.Messages(ctx, run.ID, worker.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, saved := range messages {
+				if saved.ID == next.ID && saved.Status == workflows.RunStatusSucceeded {
+					continued = saved
+				}
+			}
+			if continued.ID != "" {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		observationErr := ctx.Err()
+		cancel()
+		stopSecond()
+		awaitManagedServe(t, secondDone)
+		evidence.observe("terminal-after-continuation", store, run.ID)
+		if observationErr != nil {
+			t.Fatal("terminal continuation observation deadline", observationErr)
+		}
+		ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		current, err := manager.Get(ctx, run.ID, worker.ID)
+		if err != nil || continued.ID != next.ID || continued.Result.SessionID != after.Result.SessionID || continued.Result.Outputs["text"] != "CONTINUED_ORIGINAL_TERMINAL" || current.Remaining != 0 || requests.Load() != 2 {
+			t.Fatal("post-recovery continuation lost original session/history/allowance", continued, current, requests.Load(), err)
+		}
+		rows, err := store.Invocations(ctx, run.ID, false)
+		if err != nil || len(rows) != 2 || rows[0].State != "cleaned" || rows[1].State != "cleaned" {
+			t.Fatal("post-recovery native container not cleaned", rows, err)
+		}
+		t.Logf("post-known-terminal recovery continuation SAME-SID=%s native-history-verified=true API2/original-allowance0/two distinct runtime invocations cleaned", continued.Result.SessionID)
+	}
 
 }
 
