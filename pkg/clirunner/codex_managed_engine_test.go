@@ -290,10 +290,24 @@ func TestManagedCodexProductionEngineCapacityOne(t *testing.T) {
 	if err != nil || len(calls) != 4 {
 		t.Fatal(calls, err)
 	}
+	originalCalls := map[string]string{
+		"spawn-a":      "worker_spawn",
+		"spawn-b":      "worker_spawn",
+		"wait-spawn-a": "worker_wait",
+		"wait-spawn-b": "worker_wait",
+	}
 	for _, call := range calls {
 		if call.Status != "completed" || call.InvocationID != message.ID {
 			t.Fatal("original receipt identity changed", call)
 		}
+		tool, original := originalCalls[call.CallID]
+		if !original || call.Server != "engine" || call.Tool != tool {
+			t.Fatal("original receipt call changed", call.CallID, call.Server, call.Tool)
+		}
+		delete(originalCalls, call.CallID)
+	}
+	if len(originalCalls) != 0 {
+		t.Fatal("original receipt calls missing", originalCalls)
 	}
 	report, err := store.Usage(ctx, run.ID)
 	if err != nil {
