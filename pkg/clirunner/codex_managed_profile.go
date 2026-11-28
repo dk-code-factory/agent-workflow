@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 
 	codexsource "github.com/dk-code-factory/agent-workflow/patches/codex"
 )
@@ -163,8 +164,8 @@ func validateManagedBuildRole(agent Agent) error {
 	if agent.ManagedBuild == nil {
 		return nil
 	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || agent.Provider != "codex-app-server" || agent.Execution.Mode == "container" || agent.Execution.Network != nil || agent.Execution.NetworkRuntime != "" {
-		return fmt.Errorf("managed Codex build requires its proven local Linux amd64 runtime; container/network transports remain unverified")
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || agent.Provider != "codex-app-server" || agent.Execution.Network != nil || agent.Execution.NetworkRuntime != "" {
+		return fmt.Errorf("managed Codex build requires Linux amd64 local or pinned container execution; network-runtime transports remain unverified")
 	}
 	if len(agent.Args) > 0 || len(agent.Tools) > 0 {
 		return fmt.Errorf("managed broker-only Codex profile cannot admit raw arguments or direct native tool grants")
@@ -180,4 +181,18 @@ func validateManagedBuildRole(agent Agent) error {
 		return fmt.Errorf("managed Codex command differs from its original pinned binary")
 	}
 	return nil
+}
+
+func managedContainerLabels(agent Agent) map[string]string {
+	if agent.ManagedBuild == nil || agent.ManagedBuild.Identity == nil {
+		return nil
+	}
+	i := agent.ManagedBuild.Identity
+	return map[string]string{
+		"agent-workflow.managed-exec-protocol": "1",
+		"agent-workflow.managed-build":         i.BuildID,
+		"agent-workflow.managed-source":        i.SourceSHA256,
+		"agent-workflow.managed-binary":        i.BinarySHA256,
+		"agent-workflow.managed-binary-bytes":  strconv.FormatInt(i.BinaryBytes, 10),
+	}
 }

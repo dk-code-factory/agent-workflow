@@ -21,7 +21,7 @@ cd "$(dirname "$0")"
 case "$1 $2" in
  "info --format") test ! -e fail-info; cat info.json ;;
  "system connection") printf '[]' ;;
- "container inspect") test ! -e fail-inspect; cat inspect.json ;;
+ "container inspect") test ! -e fail-inspect; if test "$3" = --format; then test ! -e fail-state; cat running-state; else cat inspect.json; fi ;;
  "ps --all") test ! -e fail-list; cat listing ;;
  "rm --force") printf '%s\n' "$3" >> removed; test ! -e fail-remove; if test ! -e keep-after-remove; then rm -f inspect.json; : > listing; fi ;;
  *) exit 99 ;;
@@ -123,5 +123,43 @@ func TestUnavailableRetainedRuntimeNeverFallsBackToHost(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "removed")); !os.IsNotExist(err) {
 		t.Fatal("cleanup fell back to host")
+	}
+}
+
+func TestRunningRequiresExactOwnerAndKnownRuntimeState(t *testing.T) {
+	for _, scenario := range []string{"running", "stopped", "malformed", "nonboolean", "api-unavailable", "foreign-owner"} {
+		t.Run(scenario, func(t *testing.T) {
+			owner, dir := ownedFixture(t)
+			value := "true"
+			switch scenario {
+			case "stopped":
+				value = "false"
+			case "malformed":
+				value = "unknown"
+			case "nonboolean":
+				value = "0"
+			case "api-unavailable":
+				if err := os.WriteFile(filepath.Join(dir, "fail-state"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "foreign-owner":
+				owner.Labels["workflow"] = "foreign"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "running-state"), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+			running, err := Running(context.Background(), owner)
+			if scenario == "running" {
+				if err != nil || !running {
+					t.Fatal("live owned container lost", running, err)
+				}
+			} else if scenario == "stopped" {
+				if err != nil || running {
+					t.Fatal("stopped owned container unknown", running, err)
+				}
+			} else if err == nil {
+				t.Fatal("unproven runtime became a stopped-container proof", running)
+			}
+		})
 	}
 }

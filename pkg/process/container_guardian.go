@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"time"
@@ -129,11 +128,15 @@ func runContainerWorkload(ctx context.Context, path, token string, argv []string
 	}
 	turn, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(turn, argv[0], argv[1:]...)
+	cmd, closeImage, descriptors, err := containerWorkloadCommand(turn, argv)
+	if err != nil {
+		return -1, err
+	}
+	defer closeImage()
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	stop, err := Supervise(cmd)
+	stop, err := SuperviseWithOptions(cmd, SupervisionOptions{InheritDescriptors: descriptors})
 	if err != nil {
 		return -1, err
 	}
