@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func Test(ctx context.Context, root string) TestReport {
 		result, err := runFixtureCase(ctx, captured, source)
 		report.Cases = append(report.Cases, result)
 		if err != nil {
-			report.Diagnostics = append(report.Diagnostics, Diagnostic{Code: "fixture.failed", File: source.file, Case: source.test.Name, Reason: err.Error()})
+			report.Diagnostics = append(report.Diagnostics, Diagnostic{Code: "fixture.failed", File: result.File, Case: result.Name, Reason: err.Error()})
 		}
 		if ctx.Err() != nil {
 			break
@@ -158,6 +159,9 @@ func (f *fixtureEngine) close() error {
 func runFixtureCase(parent context.Context, captured *CapturedPackage, source fixtureSource) (result FixtureResult, err error) {
 	test := source.test
 	result = FixtureResult{File: source.file, Name: test.Name, Invocations: []FixtureInvocation{}}
+	defer func() {
+		result, err = redactFixtureResult(result, err, test.Secrets)
+	}()
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "aw-fixture-")
@@ -194,7 +198,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 	if err != nil {
 		return result, err
 	}
-	run, runErr := e.Prepare(ctx, workflows.RunRequest{Ref: admission.Binding.Workflow, Package: admission, Inputs: test.Inputs, RequestID: "fixture:" + test.Name})
+	run, runErr := e.Prepare(ctx, workflows.RunRequest{Ref: admission.Binding.Workflow, Package: admission, Inputs: test.Inputs, Secrets: test.Secrets, RequestID: "fixture:" + test.Name})
 	var snapshot []byte
 	if runErr == nil {
 		_, snap, loadErr := engine.store.Load(ctx, run.ID)
@@ -202,7 +206,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 			return result, loadErr
 		}
 		snapshot, _ = json.Marshal(snap)
-		run, runErr = e.Resume(ctx, run.ID, nil, false)
+		run, runErr = e.Resume(ctx, run.ID, test.Secrets, false)
 	}
 	for i, control := range test.Controls {
 		if run == nil {
@@ -240,7 +244,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 				_, controlErr = engine.store.AcceptInput(ctx, id, gate.ID, workflows.ExternalInputAnswer{AnswerID: answerID, EvidenceID: evidence, Value: value})
 			}
 		case "resume":
-			run, controlErr = e.Resume(ctx, id, nil, control.Retry)
+			run, controlErr = e.Resume(ctx, id, test.Secrets, control.Retry)
 			runErr = controlErr
 			if run == nil {
 				run, _, _ = engine.store.Load(ctx, id)
@@ -315,6 +319,86 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 	}
 	result.Passed = err == nil
 	return result, err
+}
+
+// Assertions run against the engine result first. Only the returned report is
+// redacted; synthetic values remain available to real admission and rendering.
+func redactFixtureResult(result FixtureResult, err error, secrets map[string]string) (FixtureResult, error) {
+	if len(secrets) == 0 {
+		return result, err
+	}
+	secrets = fixtureRedactions(secrets)
+	result.File = workflows.Redact(result.File, secrets)
+	result.Name = workflows.Redact(result.Name, secrets)
+	result.State = workflows.Redact(result.State, secrets)
+	result.Outputs, _ = workflows.RedactValue(result.Outputs, secrets).(map[string]any)
+	for i, invocation := range result.Invocations {
+		for _, value := range []*string{&invocation.Uses, &invocation.Phase, &invocation.Job, &invocation.Step, &invocation.Prompt, &invocation.Role, &invocation.Runtime, &invocation.Worker, &invocation.Session, &invocation.RequestedSession} {
+			*value = workflows.Redact(*value, secrets)
+		}
+		if len(invocation.Input) > 0 {
+			var redactErr error
+			invocation.Input, redactErr = redactFixtureJSON(invocation.Input, secrets)
+			err = errors.Join(err, redactErr)
+		}
+		if invocation.Command != nil {
+			command := *invocation.Command
+			for _, value := range []*string{&command.RunID, &command.JobID, &command.StepID, &command.Uses, &command.Directory} {
+				*value = workflows.Redact(*value, secrets)
+			}
+			command.Argv = redactFixtureStrings(command.Argv, secrets)
+			command.Environment = redactFixtureStrings(command.Environment, secrets)
+			if len(command.Input) > 0 {
+				var redactErr error
+				command.Input, redactErr = redactFixtureJSON(command.Input, secrets)
+				err = errors.Join(err, redactErr)
+			}
+			invocation.Command = &command
+		}
+		result.Invocations[i] = invocation
+	}
+	err = workflows.RedactError(err, secrets)
+	result.Passed = err == nil
+	return result, err
+}
+
+func redactFixtureJSON(raw []byte, secrets map[string]string) ([]byte, error) {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, fmt.Errorf("fixture transcript input is not valid JSON")
+	}
+	safe, err := json.Marshal(workflows.RedactValue(value, secrets))
+	if err == nil && bytes.HasSuffix(raw, []byte("\n")) {
+		safe = append(safe, '\n')
+	}
+	return safe, err
+}
+
+// Validator and assertion errors can quote authored values. Redact both their
+// original spelling and the JSON/Go escaped spellings used by diagnostics.
+func fixtureRedactions(secrets map[string]string) map[string]string {
+	values := map[string]string{}
+	for _, value := range secrets {
+		values[fmt.Sprint(len(values))] = value
+		jsonQuoted, _ := json.Marshal(value) // Strings are always JSON representable.
+		for _, quoted := range []string{strconv.Quote(value), string(jsonQuoted)} {
+			values[fmt.Sprint(len(values))] = quoted[1 : len(quoted)-1]
+		}
+	}
+	return values
+}
+
+func redactFixtureStrings(values []string, secrets map[string]string) []string {
+	if values == nil {
+		return nil
+	}
+	safe := make([]string, len(values))
+	for i, value := range values {
+		safe[i] = workflows.Redact(value, secrets)
+	}
+	return safe
 }
 func checkFixtureControl(i int, control FixtureControl, run *workflows.Run, runErr, controlErr error, invocations int) error {
 	if err := matchFixtureError(controlErr, control.ExpectError); err != nil {
