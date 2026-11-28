@@ -78,7 +78,7 @@ func testSDKManagedTerminal(t *testing.T, cancelCleanup bool) {
 		// Test-only outer Node wrapper: the production bridge and exact native
 		// SDK still produce the original terminal. Retain only the owned wrapper
 		// after forwarding that terminal to cut cancellation while awaiting EOF.
-		// The guardian retains stdout until the whole owned process group joins.
+		// The guardian waits for its wrapper leader and signals the owned group.
 		wrapper := filepath.Join(root, "terminal-wait.mjs")
 		source := fmt.Sprintf(`const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = (chunk, ...args) => {

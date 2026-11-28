@@ -1,7 +1,9 @@
 package clirunner
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -83,6 +85,8 @@ func testSDKManagedEngine(t *testing.T, mode string) {
 	spawn := "mcp__broker__" + workflows.ToolWireName(workflows.ToolDefinition{Server: "engine", Name: "worker_spawn"})
 	wait := "mcp__broker__" + workflows.ToolWireName(workflows.ToolDefinition{Server: "engine", Name: "worker_wait"})
 	var requests atomic.Int32
+	var manager *workflows.WorkerManager
+	var initialDispatch, childrenReady atomic.Bool
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/messages") {
 			w.Header().Set("Content-Type", "application/json")
@@ -161,6 +165,13 @@ func testSDKManagedEngine(t *testing.T, mode string) {
 					t.Errorf("invalid original spawn receipt %s", receipt.Result)
 					return
 				}
+				if mode == "capacity" {
+					messages, err := manager.Messages(r.Context(), run.ID, result.Worker.ID)
+					if err != nil || len(messages) != 1 || messages[0].ID != result.Message.ID || messages[0].Status != workflows.RunStatusQueued {
+						t.Errorf("SDK wait target was not pending: %+v %v", messages, err)
+						return
+					}
+				}
 				blocks = append(blocks, call("wait-"+receipt.CallID, wait, map[string]any{"worker_id": result.Worker.ID, "message_id": result.Message.ID}))
 			}
 			if len(blocks) != 2 {
@@ -204,7 +215,7 @@ await import(%q);`, trace, "file://"+bridge)
 		selector = strings.TrimPrefix(mode, "model:")
 	}
 	fixture := &sdkManagedEngineFixture{pool: pool, runner: &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"parent": {Provider: "claude-sdk", Bridge: bridge, Model: selector, Authentication: Authentication{Mode: "gateway", Endpoint: gateway.URL, CredentialEnv: "SDK_ENGINE_FIXTURE_KEY"}}}}}}
-	manager := &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(ctx context.Context, _, role string, _ []string) (workflows.SessionRunner, []string, map[string]string, error) {
+	manager = &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(ctx context.Context, _, role string, _ []string) (workflows.SessionRunner, []string, map[string]string, error) {
 		if role == "child" {
 			report, e := store.Usage(ctx, run.ID)
 			if e != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens < 16 {
@@ -213,6 +224,16 @@ await import(%q);`, trace, "file://"+bridge)
 		}
 		return fixture, []string{}, nil, nil
 	}}
+	if mode == "capacity" {
+		// Allow the parent dispatch, then keep children queued through spawn.
+		// Only an observed pending wait with released capacity opens the gate.
+		manager.AdmissionReady = func(context.Context) error {
+			if childrenReady.Load() || !initialDispatch.Swap(true) {
+				return nil
+			}
+			return fmt.Errorf("SDK fixture holds child scheduling until pending wait")
+		}
+	}
 	broker := &workflows.Broker{Store: store, Workers: manager}
 	manager.BindTools = func(ctx context.Context, in workflows.ToolInvocation) (workflows.ToolBinding, error) {
 		in.Catalog = workflows.EngineTools()
@@ -243,6 +264,20 @@ await import(%q);`, trace, "file://"+bridge)
 	}()
 	var completed workflows.WorkerMessage
 	for ctx.Err() == nil {
+		if mode == "capacity" && !childrenReady.Load() {
+			receipts, err := store.ToolCalls(ctx, run.ID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, receipt := range receipts {
+				if receipt.InvocationID == original.ID && (receipt.CallID == "wait-spawn-a" || receipt.CallID == "wait-spawn-b") && receipt.Tool == "worker_wait" && receipt.Status == "dispatched" && pool.Suspended() == 1 {
+					if fixture.children.Load() != 0 {
+						t.Fatal("SDK children completed before the pending wait barrier")
+					}
+					childrenReady.Store(true)
+				}
+			}
+		}
 		messages, e := manager.Messages(ctx, run.ID, parent.ID)
 		if e != nil {
 			t.Fatal(e)
@@ -303,10 +338,16 @@ await import(%q);`, trace, "file://"+bridge)
 		if err != nil || len(receipts) != 2 {
 			t.Fatal(receipts, err)
 		}
+		originalReceipts := make(map[string][]byte, 2)
 		for _, r := range receipts {
-			if r.Status != "completed" || r.InvocationID != original.ID {
+			if r.Status != "completed" || r.RunID != run.ID || r.Generation != run.Generation || r.InvocationID != original.ID || r.Server != "engine" || r.Tool != "worker_spawn" || (r.CallID != "spawn-a" && r.CallID != "spawn-b") || r.ArgumentFingerprint == "" || len(r.Result) == 0 || originalReceipts[r.CallID] != nil {
 				t.Fatal(r)
 			}
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			originalReceipts[r.CallID] = raw
 		}
 		oldOwner, oldGen := run.Owner, run.Generation
 		if err = store.Close(); err != nil {
@@ -319,6 +360,21 @@ await import(%q);`, trace, "file://"+bridge)
 		defer store.Close()
 		if err = store.Recover(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		recoveredReceipts, err := store.ToolCalls(t.Context(), run.ID, false)
+		if err != nil || len(recoveredReceipts) != len(originalReceipts) {
+			t.Fatal("original SDK receipts lost during recovery", recoveredReceipts, err)
+		}
+		for _, receipt := range recoveredReceipts {
+			before, ok := originalReceipts[receipt.CallID]
+			after, err := json.Marshal(receipt)
+			if err != nil || !ok || !bytes.Equal(before, after) {
+				t.Fatalf("original SDK receipt changed during recovery: call=%s before_sha256=%x after_sha256=%x err=%v", receipt.CallID, sha256.Sum256(before), sha256.Sum256(after), err)
+			}
+			delete(originalReceipts, receipt.CallID)
+		}
+		if len(originalReceipts) != 0 {
+			t.Fatal("original SDK receipt missing after recovery", originalReceipts)
 		}
 		resumed, e := store.QueueResume(t.Context(), run.ID, "same-original-sdk-unknown", true, 1)
 		if e != nil {
@@ -355,6 +411,9 @@ await import(%q);`, trace, "file://"+bridge)
 		}
 		t.Logf("native unknown response after2 completed original effects;API2/no newAPI;SQLite reopen/newobjects/owner gen%d->%d/sameStartedAt/Remaining0", oldGen, resumed.Generation)
 		return
+	}
+	if mode == "capacity" && !childrenReady.Load() {
+		t.Fatal("SDK capacity test never observed the pending wait barrier")
 	}
 	if completed.Status != workflows.RunStatusSucceeded || completed.Result.Outputs["text"] != "SDK_PARENT_AND_CHILDREN_JOINED" || requests.Load() != 3 || fixture.children.Load() != 2 {
 		t.Fatalf("SDK capacity1 original=%+v APIs=%d children=%d", completed, requests.Load(), fixture.children.Load())
