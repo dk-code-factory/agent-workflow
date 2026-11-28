@@ -44,6 +44,7 @@ type FixtureCase struct {
 	Skill      string             `yaml:"skill"`
 	Runtime    string             `yaml:"runtime,omitempty"`
 	Inputs     map[string]any     `yaml:"inputs,omitempty"`
+	Secrets    map[string]string  `yaml:"secrets,omitempty"`
 	Actions    map[string]string  `yaml:"actions,omitempty"`
 	Operations []FixtureOperation `yaml:"operations,omitempty"`
 	Controls   []FixtureControl   `yaml:"controls,omitempty"`
@@ -158,6 +159,17 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 		if test.Kind != yaml.MappingNode {
 			return fmt.Errorf("cases[%d] requires a fixture case mapping", i)
 		}
+		if secrets := field(test, "secrets"); secrets != nil {
+			if secrets.Kind != yaml.MappingNode {
+				return fmt.Errorf("cases[%d].secrets requires a mapping of nonempty YAML strings", i)
+			}
+			for j := 0; j+1 < len(secrets.Content); j += 2 {
+				key, value := secrets.Content[j], secrets.Content[j+1]
+				if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || strings.TrimSpace(key.Value) == "" || value.Kind != yaml.ScalarNode || value.Tag != "!!str" || strings.TrimSpace(value.Value) == "" {
+					return fmt.Errorf("cases[%d].secrets requires nonempty YAML string names and values", i)
+				}
+			}
+		}
 		for _, group := range []struct{ name, number string }{{"operations", "call"}, {"controls", "invocation-count"}} {
 			entries := field(test, group.name)
 			if entries == nil {
@@ -207,7 +219,19 @@ func fixtureRuntime(value string) bool {
 	return value == "" || value == "codex-app-server" || value == "claude-sdk"
 }
 
-func readFixtures(root string, captured *CapturedPackage) ([]fixtureSource, error) {
+func readFixtures(root string, captured *CapturedPackage) (_ []fixtureSource, err error) {
+	secretValues := map[string]string{}
+	defer func() {
+		var invalid *fixtureValidationError
+		if errors.As(err, &invalid) {
+			secretValues = fixtureRedactions(secretValues)
+			d := invalid.Diagnostic
+			d.File = workflows.Redact(d.File, secretValues)
+			d.Case = workflows.Redact(d.Case, secretValues)
+			d.Reason = workflows.Redact(d.Reason, secretValues)
+			err = &fixtureValidationError{d}
+		}
+	}()
 	c := newCollector(root)
 	if err := c.resource("fixtures"); err != nil {
 		return nil, invalidFixture("fixtures", "", fmt.Errorf("fixtures: %w", err))
@@ -230,7 +254,12 @@ func readFixtures(root string, captured *CapturedPackage) ([]fixtureSource, erro
 			return nil, invalidFixture(file, "", fmt.Errorf("%s: fixture exceeds 1 MiB", file))
 		}
 		var suite FixtureSuite
-		if err := strictYAML(data, &suite, fixtureSchemaNodes); err != nil {
+		if err := strictYAML(data, &suite, func(document *yaml.Node) error {
+			// Collect authored string values before strict decoding so validation
+			// diagnostics cannot echo them through another malformed field.
+			collectFixtureSecrets(document, secretValues)
+			return fixtureSchemaNodes(document)
+		}); err != nil {
 			var invalid *fixtureValidationError
 			caseName := ""
 			if errors.As(err, &invalid) {
@@ -295,6 +324,11 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 	}
 	if !fixtureRuntime(c.Runtime) {
 		return fmt.Errorf("runtime must be codex-app-server or claude-sdk")
+	}
+	for name, value := range c.Secrets {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(value) == "" {
+			return fmt.Errorf("secrets requires nonempty string names and values")
+		}
 	}
 	if c.Expect.State != "" && !fixtureState(c.Expect.State) {
 		return fmt.Errorf("expect.state must use an engine state, such as succeeded; got %q", c.Expect.State)
@@ -392,6 +426,39 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 		}
 	}
 	return nil
+}
+
+func collectFixtureSecrets(document *yaml.Node, values map[string]string) {
+	field := func(node *yaml.Node, key string) *yaml.Node {
+		if node == nil || node.Kind != yaml.MappingNode {
+			return nil
+		}
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == key {
+				return node.Content[i+1]
+			}
+		}
+		return nil
+	}
+	if len(document.Content) != 1 {
+		return
+	}
+	cases := field(document.Content[0], "cases")
+	if cases == nil || cases.Kind != yaml.SequenceNode {
+		return
+	}
+	for _, test := range cases.Content {
+		secrets := field(test, "secrets")
+		if secrets == nil || secrets.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 1; i < len(secrets.Content); i += 2 {
+			value := secrets.Content[i]
+			if value.Kind == yaml.ScalarNode && value.Tag == "!!str" && value.Value != "" {
+				values[fmt.Sprint(len(values))] = value.Value
+			}
+		}
+	}
 }
 
 // JSON replaces invalid UTF-8 strings and keys without returning an error.

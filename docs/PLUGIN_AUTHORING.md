@@ -304,6 +304,20 @@ States use actual engine names: `succeeded`, `failed`, `skipped`, `canceled`,
 missing required input, omit `state` and set `expect.error` to an expected error
 substring. `expect.invocation-count` is always required, including zero.
 
+Cases may supply `secrets: {github_token: synthetic-fixture-token}` for workflows
+with required secrets. Names and values must be nonempty YAML strings; null,
+numeric, boolean and environment-reference objects are rejected. Use fake values
+only. The runner passes these exact fixture-authored bindings through ordinary
+admission and reusable-workflow secret forwarding, and supplies them again after
+reopen/resume. Durable snapshots retain required names, not secret literals.
+No environment variable, credential store, login or service supplies a missing
+binding. Missing parent or forwarded child secrets fail through normal engine
+validation before their effects execute. Engine outputs/errors and returned
+fixture diagnostics and invocation transcripts redact the supplied values;
+assertions still run before the final report redaction. Expect `[REDACTED]` where
+the engine has already redacted an output or error. Synthetic bindings establish
+deterministic control flow only, without credential or publication access proof.
+
 Runtime selection accepts `codex-app-server` (the default) or `claude-sdk`. These
 are synthetic, credential-free configurations with real native definition and
 option validation. They never inspect `agents.yml`, provider executables, login,
