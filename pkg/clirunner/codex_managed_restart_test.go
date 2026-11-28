@@ -438,6 +438,11 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 	if requests.Load() != 1 || effects.Load() != 2 || pool.Suspended() != 1 {
 		t.Fatal("crash cut not sealed original pending batch", requests.Load(), effects.Load(), pool.Suspended())
 	}
+	originalWorker, err := manager.Get(ctx, run.ID, worker.ID)
+	if err != nil || originalWorker.SessionID == "" {
+		t.Fatal("original native session not durably retained", originalWorker, err)
+	}
+	originalSession := originalWorker.SessionID
 	killedPID := 0
 	if mode == "cancel" {
 		if err = manager.Interrupt(ctx, run.ID, worker.ID, false); err != nil {
@@ -651,7 +656,7 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 	}
 	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	if after.Status != workflows.RunStatusSucceeded || after.ID != before.ID || !after.StartedAt.Equal(before.StartedAt) || after.Generation != resumed.Generation || after.Result.SessionID != before.Result.SessionID && before.Result.SessionID != "" {
+	if after.Status != workflows.RunStatusSucceeded || after.ID != before.ID || !after.StartedAt.Equal(before.StartedAt) || after.Generation != resumed.Generation || after.Result.SessionID != originalSession {
 		messages, _ := manager.Messages(context.Background(), run.ID, worker.ID)
 		current, _ := manager.Get(context.Background(), run.ID, worker.ID)
 		t.Fatalf("original recovery failed msg=%+v worker=%+v APIs=%d", messages, current, requests.Load())
@@ -662,6 +667,9 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 	current, err := manager.Get(ctx, run.ID, worker.ID)
 	if err != nil || current.Remaining != 0 {
 		t.Fatal("recovery reset/decremented original allowance", current, err)
+	}
+	if current.SessionID != originalSession {
+		t.Fatal("recovery changed original worker session", current.SessionID, originalSession)
 	}
 	physical, err := os.ReadFile(effectFile)
 	if err != nil || strings.Count(string(physical), "\n") != 2 {
