@@ -137,6 +137,9 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// A terminal mailbox commit can precede active-turn retirement.
+	stop()
+	awaitManagedServe(t, done)
 	records, err := store.ToolCalls(ctx, run.ID, false)
 	if err != nil || len(records) != 1 || records[0].CallID != "original-effect" || records[0].InvocationID != original.ID {
 		t.Fatal(records, err)
@@ -162,11 +165,17 @@ func managedCodexReceiptFixture(t *testing.T, knownDenied bool) {
 		if _, err = manager.Send(ctx, run.ID, worker.ID, "rejected-after-uncertainty", "must not gain new mailbox authority"); !errors.Is(err, workflows.ErrActionIntegrity) {
 			t.Fatal("uncertain original accepted new mailbox work", err)
 		}
+		observationCtx, stopObservation := context.WithCancel(ctx)
+		observationDone := make(chan struct{})
+		go func() { manager.Serve(observationCtx); close(observationDone) }()
+		defer func() { stopObservation(); awaitManagedServe(t, observationDone) }()
 		select {
 		case <-time.After(1100 * time.Millisecond):
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		stopObservation()
+		awaitManagedServe(t, observationDone)
 		messages, err := manager.Messages(ctx, run.ID, worker.ID)
 		if err != nil || len(messages) != 2 || messages[0].ID != original.ID || !messages[0].StartedAt.Equal(message.StartedAt) || messages[0].FailureAcknowledgement != nil || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || requests.Load() != 1 || effects.Load() != 1 {
 			t.Fatal("uncertainty admitted later work", messages, requests.Load(), effects.Load(), err)

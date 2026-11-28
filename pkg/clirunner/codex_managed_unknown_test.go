@@ -114,6 +114,9 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	if failed.ID != message.ID || failed.Status != workflows.RunStatusFailed || failed.UnsafeFailureClass != "integrity" || requests.Load() != 1 {
 		t.Fatalf("unknown first attempt did not hold: %+v APIs=%d", failed, requests.Load())
 	}
+	// A terminal mailbox commit can precede active-turn retirement.
+	stopFirst()
+	awaitManagedServe(t, firstDone)
 	current, err := manager.Get(ctx, run.ID, worker.ID)
 	if err != nil || current.Remaining != 0 || current.Status != workflows.RunStatusNeedsAttention {
 		t.Fatal(current, err)
@@ -134,8 +137,6 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	if err = store.CheckInvocationCleanup(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
-	stopFirst()
-	awaitManagedServe(t, firstDone)
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
 	}
