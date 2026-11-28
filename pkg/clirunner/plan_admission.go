@@ -1,0 +1,347 @@
+package clirunner
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"path"
+	"sort"
+	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
+)
+
+// PlanSource contains an explicit captured artifact. Nonsecret is an input-data
+// classification, never a client assertion of provider capability. Secrets and
+// unclassified artifacts are neither parsed nor hashed into a public report.
+type PlanSource = workflows.NativePlanSource
+
+type PlanAdmissionRequest struct {
+	SchemaVersion           int          `json:"schema_version"`
+	Config                  string       `json:"config"`
+	WorkspaceClassification string       `json:"workspace_classification"`
+	Workspace               string       `json:"workspace"`
+	Workflow                string       `json:"workflow"`
+	Sources                 []PlanSource `json:"sources"`
+}
+
+type PlanRoleEvidence struct {
+	Scope          string                `json:"scope"`
+	Provider       string                `json:"provider"`
+	RuntimeProfile string                `json:"runtime_profile"`
+	Role           string                `json:"role"`
+	Identity       string                `json:"identity"`
+	Selected       bool                  `json:"selected"`
+	Structural     string                `json:"structural"`
+	Reason         string                `json:"reason,omitempty"`
+	Prerequisites  string                `json:"prerequisites"`
+	Model          string                `json:"model"`
+	Workspace      string                `json:"workspace"`
+	Limits         Limits                `json:"limits"`
+	Execution      Execution             `json:"execution"`
+	ToolsSpecified bool                  `json:"native_tools_specified"`
+	NativeTools    []string              `json:"native_tools"`
+	BrokerGrants   []workflows.ToolGrant `json:"broker_grants"`
+}
+
+type PlanOccurrenceEvidence struct {
+	Coordinate       string                      `json:"coordinate"`
+	Role             string                      `json:"role"`
+	RoleIdentity     string                      `json:"role_identity"`
+	Status           string                      `json:"status"`
+	Reason           string                      `json:"reason,omitempty"`
+	Definition       string                      `json:"definition,omitempty"`
+	DefinitionDigest string                      `json:"definition_digest,omitempty"`
+	Model            string                      `json:"model,omitempty"`
+	Effort           string                      `json:"effort,omitempty"`
+	NativePolicy     *workflows.NativeTaskPolicy `json:"native_policy,omitempty"`
+	NativeTools      []string                    `json:"native_tools"`
+	BrokerGrants     []workflows.ToolGrant       `json:"broker_grants"`
+	FormattingTool   bool                        `json:"formatting_tool"`
+	OutputDigest     string                      `json:"output_digest,omitempty"`
+	Workspace        string                      `json:"workspace"`
+	Turns            int                         `json:"turns"`
+	Skill            string                      `json:"skill"`
+}
+
+// PlanAdmissionReport is structural evidence, never permission to execute.
+// Only fully bound supported occurrences receive a whole-plan identity.
+type PlanAdmissionReport struct {
+	SchemaVersion      int                      `json:"schema_version"`
+	Kind               string                   `json:"kind"`
+	PolicyRevision     string                   `json:"policy_revision"`
+	EngineIdentity     string                   `json:"engine_identity"`
+	Build              map[string]string        `json:"build"`
+	ExecutionAuthority string                   `json:"execution_authority"`
+	LocalRuntime       string                   `json:"local_runtime"`
+	LiveConformance    string                   `json:"live_conformance"`
+	Admitted           bool                     `json:"admitted"`
+	Identity           string                   `json:"identity,omitempty"`
+	ConfigDigest       string                   `json:"config_digest,omitempty"`
+	Sources            []workflows.AssetEntry   `json:"sources,omitempty"`
+	Roles              []PlanRoleEvidence       `json:"roles,omitempty"`
+	Occurrences        []PlanOccurrenceEvidence `json:"occurrences,omitempty"`
+	Diagnostics        []string                 `json:"diagnostics,omitempty"`
+}
+
+func planDigest(value any) string {
+	data, err := json.Marshal(value) // Only internal typed values reach this helper.
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(append([]byte("native-plan-structural-v1\x00"), data...))
+	return hex.EncodeToString(sum[:])
+}
+
+// InspectPlan is memory-only: no config loader, resolver, credential lookup,
+// runtime pin/preflight, process, network, store, worker or journal is consulted.
+// Catalogs, supplied skills, reusable calls and dynamic controls are explicitly
+// unadmitted until their occurrence construction is supported by this contract.
+func InspectPlan(ctx context.Context, request PlanAdmissionRequest) PlanAdmissionReport {
+	return inspectPlan(ctx, request, buildinfo.Metadata())
+}
+
+func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[string]string) PlanAdmissionReport {
+	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: "native-plan-structural-v1", EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", LiveConformance: "not_checked"}
+	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
+		report.EngineIdentity = "verified_from_build_metadata"
+	}
+	fail := func(code string) PlanAdmissionReport {
+		report.Admitted, report.Identity = false, ""
+		report.Diagnostics = []string{code}
+		return report
+	}
+	if request.SchemaVersion != 1 {
+		return fail("unsupported_schema")
+	}
+	if ctx.Err() != nil {
+		return fail("canceled")
+	}
+	if request.WorkspaceClassification != "nonsecret" {
+		return fail("workspace_identity_unverified")
+	}
+	if !path.IsAbs(request.Workspace) || path.Clean(request.Workspace) != request.Workspace || strings.ContainsAny(request.Workspace, "\x00\\") {
+		return fail("invalid_workspace_identity")
+	}
+	if len(request.Sources) > workflows.MaxHelperFiles {
+		return fail("source_limit")
+	}
+	var total int64
+	for _, source := range request.Sources {
+		if source.Classification != "nonsecret" {
+			return fail("source_identity_unverified")
+		}
+		if int64(len(source.Input.Data)) > workflows.MaxHelperBytes-total {
+			return fail("source_limit")
+		}
+		total += int64(len(source.Input.Data))
+	}
+	inputs := make([]workflows.NativePlanSource, len(request.Sources))
+	files := map[string][]byte{}
+	for i, source := range request.Sources {
+		inputs[i] = source
+		inputs[i].Input.Data = append([]byte(nil), source.Input.Data...)
+		if !source.Input.Mode.IsDir() {
+			files[source.Input.Path] = inputs[i].Input.Data
+		}
+	}
+	cfg, err := decodeConfig(files[request.Config])
+	if err != nil {
+		return fail("invalid_config")
+	}
+	ids := make([]string, 0, len(cfg.Agents))
+	for id := range cfg.Agents {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	instructionBudget := workflows.MaxHelperBytes
+	for _, id := range ids {
+		agent := cfg.Agents[id]
+		agent, err = inheritRoleExecution(cfg, id, agent)
+		if err != nil {
+			return fail("invalid_execution_inheritance")
+		}
+		endpoint, err := url.Parse(agent.Authentication.Endpoint)
+		if err != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || agent.Authentication.Endpoint != "" && (endpoint.Host == "" || endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return fail("unsafe_credential_endpoint")
+		}
+		missing := false
+		agent, err = loadRoleInstructions(ctx, agent, func(ref string) ([]byte, error) {
+			data, ok := files[planSourceReference(request, ref)]
+			if !ok {
+				missing = true
+				return nil, fmt.Errorf("missing instruction resource")
+			}
+			return data, nil
+		}, &instructionBudget)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fail("canceled")
+			}
+			if missing {
+				return fail("missing_instruction_resource")
+			}
+			return fail("invalid_instruction_resource")
+		}
+		cfg.Agents[id] = agent
+	}
+	if err := cfg.Validate(); err != nil {
+		return fail("invalid_config")
+	}
+	plan, err := workflows.InspectNativePlan(ctx, inputs, request.Workflow)
+	if err != nil {
+		return fail(err.Error()) // InspectNativePlan returns fixed diagnostic codes.
+	}
+	report.Sources = plan.Sources.Entries
+	for _, entry := range report.Sources {
+		if entry.Path == request.Config && entry.Kind == "file" {
+			report.ConfigDigest = entry.SHA256
+		}
+	}
+	if report.ConfigDigest == "" {
+		return fail("missing_config")
+	}
+	var selected PlanRoleEvidence
+	for _, id := range ids {
+		role := cfg.Agents[id]
+		evidence := PlanRoleEvidence{Scope: "configured-role-candidate", Role: id, Provider: role.Provider, Identity: planDigest([]string{report.ConfigDigest, plan.Sources.ID, id, planDigest(build)}), Selected: id == cfg.NativeRole(), Structural: "supported", Prerequisites: "unverified", Model: role.Model, Workspace: role.Workspace, Limits: role.Limits, Execution: role.Execution, ToolsSpecified: role.Tools != nil, NativeTools: append([]string(nil), role.Tools...), BrokerGrants: append([]workflows.ToolGrant(nil), role.MCPGrants...)}
+		if report.EngineIdentity == "unverified" {
+			evidence.Identity = ""
+		}
+		if role.Tools != nil {
+			evidence.NativeTools = append([]string{}, role.Tools...)
+		}
+		if evidence.Execution.Mode == "" {
+			evidence.Execution.Mode = "local"
+		}
+		switch role.Provider {
+		case "claude-sdk":
+			evidence.RuntimeProfile = "claude-sdk@" + ClaudeSDKVersion
+		case "codex-app-server":
+			evidence.RuntimeProfile = "codex-app-server@" + CodexProtocolVersion
+		}
+		if _, reason, err := checkNativeTaskRole(cfg, id); err != nil {
+			evidence.Structural, evidence.Reason = "unsupported", reason
+		} else if role.Provider == "claude-sdk" && role.Execution.Mode != "container" && role.Execution.NetworkRuntime == "" {
+			bridge := planSourceReference(request, role.Bridge)
+			metadata := path.Join(path.Dir(bridge), "node_modules/@anthropic-ai/claude-agent-sdk/package.json")
+			_, bridgeCaptured := files[bridge]
+			if data, ok := files[metadata]; ok && bridgeCaptured && verifySDKBridgeMetadata(data) == nil {
+				evidence.Prerequisites = "verified_from_capture"
+			}
+		}
+		report.Roles = append(report.Roles, evidence)
+		if evidence.Selected {
+			selected = evidence
+		}
+	}
+	report.Admitted = len(plan.Tasks) > 0
+	for _, task := range plan.Tasks {
+		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason}
+		if task.Reason != "" {
+			evidence.Skill = "unverified"
+		}
+		if task.Reason == "" {
+			role, err := nativeTaskRole(cfg, cfg.NativeRole())
+			if err != nil {
+				evidence.Reason = "unsupported_native_role"
+			} else {
+				evidence.Workspace = role.Workspace
+				if evidence.Workspace == "" {
+					evidence.Workspace = request.Workspace
+				} else if !path.IsAbs(evidence.Workspace) {
+					evidence.Workspace = path.Join(request.Workspace, path.Dir(request.Config), evidence.Workspace)
+				}
+				if task.Workspace != "" {
+					evidence.Workspace = task.Workspace
+					if !path.IsAbs(evidence.Workspace) {
+						evidence.Workspace = path.Join(request.Workspace, evidence.Workspace)
+					}
+				}
+				evidence = inspectNativeOccurrence(evidence, role, task)
+				if evidence.Status == "admitted" && selected.Prerequisites != "verified_from_capture" {
+					evidence.Status, evidence.Reason = "unadmitted", "runtime_prerequisites_unverified"
+				}
+			}
+		}
+		if evidence.Status == "admitted" && report.EngineIdentity == "unverified" {
+			evidence.Status, evidence.Reason = "unadmitted", "engine_identity_unverified"
+		}
+		if evidence.Status != "admitted" {
+			report.Admitted = false
+		}
+		report.Occurrences = append(report.Occurrences, evidence)
+	}
+	if ctx.Err() != nil {
+		report.Admitted = false
+		return fail("canceled")
+	}
+	if report.EngineIdentity == "unverified" {
+		report.Diagnostics = append(report.Diagnostics, "engine_identity_unverified")
+	}
+	if report.Admitted {
+		report.Identity = planDigest(report)
+		if report.Identity == "" {
+			return fail("invalid_plan_identity")
+		}
+	}
+	return report
+}
+
+func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflows.NativePlanTask) PlanOccurrenceEvidence {
+	definition, err := admitNativeTaskControls(role, task.Definition)
+	if err != nil {
+		e.Reason = "unsupported_definition_controls"
+		return e
+	}
+	if err := admitNativeOutputControls(e.Role, role, task.Output); err != nil {
+		e.Reason = "unsupported_output_controls"
+		return e
+	}
+	if err := workflows.ValidateNativePlanOutput(definition, task.Output); err != nil {
+		e.Reason = "unsupported_policy_output_controls"
+		return e
+	}
+	if role.Limits.MaxTurns > 0 {
+		if _, err := workflows.ResolveWorkerTurns(task.Turns, role.Limits.MaxTurns); err != nil {
+			e.Reason = "unsupported_turn_controls"
+			return e
+		}
+	}
+	e.Model = definition.Model
+	if task.Model != "" {
+		e.Model = task.Model
+	}
+	if e.Model == "" || strings.Contains(e.Model, "${{") {
+		e.Reason = "unresolved_model"
+		return e
+	}
+	e.NativeTools, e.BrokerGrants = append([]string{}, role.Tools...), append([]workflows.ToolGrant{}, role.MCPGrants...)
+	e.NativePolicy, e.Effort = definition.NativePolicy, definition.ReasoningEffort
+	if definition.NativePolicy != nil {
+		e.NativeTools, e.BrokerGrants = append([]string{}, definition.NativePolicy.NativeTools...), []workflows.ToolGrant{}
+	}
+	if len(e.BrokerGrants) != 0 {
+		e.Reason = "broker_catalog_unverified"
+		return e
+	}
+	e.Status, e.Reason, e.Turns = "admitted", "", task.Turns
+	e.Definition, e.DefinitionDigest = definition.Source, planDigest(definition.Bytes)
+	e.FormattingTool = task.Output != nil && task.Output.Schema != nil
+	e.OutputDigest = planDigest(task.Output)
+	if e.OutputDigest == "" {
+		e.Status, e.Reason = "unadmitted", "invalid_output_identity"
+	}
+	return e
+}
+
+func planSourceReference(request PlanAdmissionRequest, ref string) string {
+	if path.IsAbs(ref) {
+		return strings.TrimPrefix(ref, request.Workspace+"/")
+	}
+	return path.Join(path.Dir(request.Config), ref)
+}
