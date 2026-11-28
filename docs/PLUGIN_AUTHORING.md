@@ -64,6 +64,55 @@ symlinks, path escapes, unsupported definitions and output collisions fail.
 Import copies no undeclared repository files. The project-level `resources` list
 can explicitly declare additional contained files or directories for packaging.
 
+## Host dispatcher declarations (capture only)
+
+The optional skill binding below reserves protocol version 1 for a packaged
+Python host procedure. This is an authoring/capture primitive, not a supported
+execution route. `plugin check` and `plugin build` reject opted-in bindings until
+the dispatcher runtime and its generated invocation route are implemented. No
+direct-workflow fallback is generated; packaged admission also rejects such a
+binding so `plugin run` cannot bypass the host procedure. Ordinary plugins retain
+their existing build and invocation behavior.
+
+```yaml
+skills:
+  - name: example-plugin
+    path: skills/example-plugin/SKILL.md
+    workflow: workflows/main.yml
+    host-dispatcher:
+      protocol-version: 1
+      entrypoint: host/main.py
+      dependencies: [host/library, host/data/settings.json]
+```
+
+The entrypoint names a regular `.py` source file. Dependencies explicitly name
+additional files or directory trees, including data and empty directories. All
+paths must be canonical package-relative paths; no expressions, absolute paths,
+traversal, symlinks, duplicate declarations, or dependency on the generated root
+`plugin.yaml` is accepted. Existing package closure size, entry and portable-name
+limits apply. Compiled Python and native-extension files (`.pyc`, `.pyo`, `.so`,
+`.pyd`, `.dll`, `.dylib`, case-insensitively) in this closure are rejected.
+
+`plugins.Capture` retains the declared source/data bytes without importing or
+executing them. `CapturedPackage.DispatcherManifest(SKILL)` returns their sorted
+path, kind, original mode, size and SHA-256 identities together with the selected
+skill, entrypoint and protocol version; its `Digest()` is the SHA-256 of the
+version-1 JSON struct encoding. The manifest excludes unrelated workflow assets
+and undeclared neighboring modules. Capture and descriptor/binding accessors own
+independent copies. The full package digest also covers these declarations and
+host files. These digests identify content; they do not authenticate its author
+or prove that Python imports are complete or isolated.
+
+Runtime integration must supply isolated Python startup, enforce the immutable
+declared module/data closure, and use the shared verified engine bootstrap with
+a closed typed protocol. Target cwd, `PYTHONPATH`, and host third-party modules
+must not select code. The consumer owns its durable pre-admission journal,
+configuration single writer and uncertain-effect decisions. The protocol must
+retain the original request, source and derived-package identities and query the
+original request before replay; it must not automatically restage, replenish
+budgets, or promise exactly-once external effects. Semantic admission policy
+remains consumer-owned. These runtime requirements remain outstanding in #193.
+
 Developer-owned sources are separate from generated platform output.
 Scaffolds include a portable native-agent example, provider configuration
 examples in `config/` and scripted fixture source data in `fixtures/`. Imports

@@ -67,6 +67,11 @@ func Build(source, output string, targets []string) (*BuildResult, error) {
 
 func distribution(captured *CapturedPackage, targets []string) (map[string]file, *BuildResult, error) {
 	d := captured.Descriptor()
+	for _, skill := range d.Skills {
+		if skill.HostDispatcher != nil {
+			return nil, nil, fmt.Errorf("skill %s: host-dispatcher runtime integration is unavailable; cannot build a supported invocation route", skill.Name)
+		}
+	}
 	targets = append([]string(nil), targets...)
 	sort.Strings(targets)
 	if len(targets) == 0 {

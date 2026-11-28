@@ -98,6 +98,13 @@ func newCapturedPackage(descriptor *Descriptor, captured *collector) (*CapturedP
 	if err := workflows.ValidateAssetEntries(entries); err != nil {
 		return nil, err
 	}
+	for _, skill := range p.descriptor.Skills {
+		if skill.HostDispatcher != nil {
+			if _, err := p.DispatcherManifest(skill.Name); err != nil {
+				return nil, err
+			}
+		}
+	}
 	hash := sha256.Sum256(encoded)
 	p.digest = hex.EncodeToString(hash[:])
 	return p, nil
@@ -106,6 +113,9 @@ func newCapturedPackage(descriptor *Descriptor, captured *collector) (*CapturedP
 func cloneDescriptor(d Descriptor) Descriptor {
 	d.Hosts = slices.Clone(d.Hosts)
 	d.Skills = slices.Clone(d.Skills)
+	for i := range d.Skills {
+		d.Skills[i].HostDispatcher = cloneHostDispatcher(d.Skills[i].HostDispatcher)
+	}
 	d.Resources = slices.Clone(d.Resources)
 	return d
 }
@@ -118,6 +128,7 @@ func (p *CapturedPackage) Descriptor() Descriptor { return cloneDescriptor(p.des
 func (p *CapturedPackage) Binding(name string) (Skill, error) {
 	for _, skill := range p.descriptor.Skills {
 		if skill.Name == name {
+			skill.HostDispatcher = cloneHostDispatcher(skill.HostDispatcher)
 			skill.Path, _ = localPath(skill.Path)
 			skill.Workflow, _ = workflows.CanonicalLocalRef(skill.Workflow)
 			return skill, nil
@@ -143,6 +154,9 @@ func (p *CapturedPackage) Admission(name string) (*workflows.PackageSource, erro
 	skill, err := p.Binding(name)
 	if err != nil {
 		return nil, err
+	}
+	if skill.HostDispatcher != nil {
+		return nil, fmt.Errorf("skill %s: host-dispatcher runtime integration is unavailable; direct workflow admission would bypass the dispatcher", name)
 	}
 	d := p.descriptor
 	out := &workflows.PackageSource{Binding: workflows.PackageBinding{Version: 1, Name: d.Name, PackageVersion: d.Version, EngineVersion: d.EngineVersion, Skill: skill.Name, Workflow: skill.Workflow, Digest: p.digest}}

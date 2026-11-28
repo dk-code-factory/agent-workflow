@@ -29,9 +29,10 @@ type Descriptor struct {
 	Resources     []string `yaml:"resources,omitempty" json:"resources,omitempty"`
 }
 type Skill struct {
-	Name     string `yaml:"name" json:"name"`
-	Path     string `yaml:"path" json:"path"`
-	Workflow string `yaml:"workflow" json:"workflow"`
+	Name           string          `yaml:"name" json:"name"`
+	Path           string          `yaml:"path" json:"path"`
+	Workflow       string          `yaml:"workflow" json:"workflow"`
+	HostDispatcher *HostDispatcher `yaml:"host-dispatcher,omitempty" json:"host-dispatcher,omitempty"`
 }
 type Metadata struct {
 	Name        string `yaml:"name" json:"name"`
@@ -151,6 +152,11 @@ func (d *Descriptor) Validate() error {
 		if paths[skillPath] || bindings[canonical] {
 			return fmt.Errorf("skill %s duplicates a path or workflow binding", s.Name)
 		}
+		if s.HostDispatcher != nil {
+			if err := s.HostDispatcher.validate(); err != nil {
+				return fmt.Errorf("skill %s host-dispatcher: %w", s.Name, err)
+			}
+		}
 		names[s.Name], paths[skillPath], bindings[canonical] = true, true, true
 	}
 	for _, r := range d.Resources {
@@ -217,6 +223,16 @@ func loadCollected(files *collector) (*Descriptor, error) {
 		}
 		if err := files.workflow(s.Workflow, 0); err != nil {
 			return nil, err
+		}
+		if s.HostDispatcher != nil {
+			if _, err := files.read(s.HostDispatcher.Entrypoint); err != nil {
+				return nil, fmt.Errorf("skill %s host-dispatcher: %w", s.Name, err)
+			}
+			for _, dependency := range s.HostDispatcher.Dependencies {
+				if err := files.resource(dependency); err != nil {
+					return nil, fmt.Errorf("skill %s host-dispatcher: %w", s.Name, err)
+				}
+			}
 		}
 	}
 	for _, r := range d.Resources {
