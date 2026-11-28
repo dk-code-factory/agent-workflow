@@ -52,6 +52,172 @@ func (f *managedConversationFixture) RunTurn(ctx context.Context, req workflows.
 	return result, err
 }
 
+func managedConversationDenial(provider string, body map[string]any, expected string) error {
+	if !strings.HasPrefix(expected, "tool arguments violate pinned schema: ") {
+		return fmt.Errorf("original schema denial is missing")
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	var request struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+		Input []struct {
+			Type   string          `json:"type"`
+			CallID string          `json:"call_id"`
+			Output json.RawMessage `json:"output"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return err
+	}
+	results := 0
+	switch provider {
+	case "claude-sdk":
+		for _, message := range request.Messages {
+			if message.Role != "user" {
+				continue
+			}
+			var blocks []struct {
+				Type      string          `json:"type"`
+				ToolUseID string          `json:"tool_use_id"`
+				IsError   bool            `json:"is_error"`
+				Content   json.RawMessage `json:"content"`
+			}
+			var prompt string
+			if json.Unmarshal(message.Content, &prompt) == nil {
+				continue
+			}
+			if err := json.Unmarshal(message.Content, &blocks); err != nil {
+				return err
+			}
+			for _, block := range blocks {
+				if block.Type != "tool_result" {
+					continue
+				}
+				results++
+				var text string
+				if json.Unmarshal(block.Content, &text) != nil {
+					var content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					}
+					if json.Unmarshal(block.Content, &content) != nil || len(content) != 1 || content[0].Type != "text" {
+						return fmt.Errorf("original SDK denial content is not one text result")
+					}
+					text = content[0].Text
+				}
+				if block.ToolUseID != "original-call-1" || !block.IsError || text != expected {
+					return fmt.Errorf("original SDK result lost its schema denial")
+				}
+			}
+		}
+	case "codex-app-server":
+		for _, item := range request.Input {
+			if item.Type != "function_call_output" {
+				continue
+			}
+			results++
+			var text string
+			if item.CallID != "original-call-1" || json.Unmarshal(item.Output, &text) != nil || text != expected {
+				return fmt.Errorf("original Codex result lost its schema denial")
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported conversation provider %q", provider)
+	}
+	if results != 1 {
+		return fmt.Errorf("expected one original denied result, got %d", results)
+	}
+	return nil
+}
+
+func managedOriginalConversation(attempts []workflows.Attempt, id string) (*workflows.ConversationState, error) {
+	var state *workflows.ConversationState
+	matches := 0
+	for _, attempt := range attempts {
+		if attempt.ID == id && id != "" {
+			matches++
+			state = attempt.Conversation
+		}
+	}
+	if matches != 1 || state == nil {
+		return nil, fmt.Errorf("original conversation attempt %q missing, duplicated or empty", id)
+	}
+	return state, nil
+}
+
+func TestManagedConversationDenial(t *testing.T) {
+	const denied = "tool arguments violate pinned schema: query must be a string"
+	for _, provider := range []string{"claude-sdk", "codex-app-server"} {
+		t.Run(provider, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, id       string
+				value          any
+				isError, valid bool
+				copies         int
+			}{
+				{"denied", "original-call-1", denied, true, true, 1},
+				{"success", "original-call-1", "{}", false, false, 1},
+				{"error-flag", "original-call-1", denied, false, false, 1},
+				{"wrong-error", "original-call-1", "unrelated error", true, false, 1},
+				{"foreign", "another-call", denied, true, false, 1},
+				{"missing", "original-call-1", denied, true, false, 0},
+				{"duplicate", "original-call-1", denied, true, false, 2},
+				{"malformed", "original-call-1", map[string]any{"text": denied}, true, false, 1},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					items := []any{}
+					for i := 0; i < tc.copies; i++ {
+						if provider == "claude-sdk" {
+							value := tc.value
+							if tc.name == "denied" {
+								value = []any{map[string]any{"type": "text", "text": denied}}
+							}
+							items = append(items, map[string]any{"type": "tool_result", "tool_use_id": tc.id, "is_error": tc.isError, "content": value})
+						} else {
+							items = append(items, map[string]any{"type": "function_call_output", "call_id": tc.id, "output": tc.value})
+						}
+					}
+					body := map[string]any{"input": items}
+					if provider == "claude-sdk" {
+						body = map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "original-call-1"}}}, map[string]any{"role": "user", "content": items}}}
+					}
+					valid := tc.valid || provider == "codex-app-server" && tc.name == "error-flag"
+					if err := managedConversationDenial(provider, body, denied); (err == nil) != valid {
+						t.Fatalf("valid=%v err=%v", valid, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestManagedOriginalConversation(t *testing.T) {
+	state := &workflows.ConversationState{Calls: 1}
+	for _, tc := range []struct {
+		name     string
+		attempts []workflows.Attempt
+		valid    bool
+	}{
+		{"retained", []workflows.Attempt{{ID: "original", Conversation: state}}, true},
+		{"nil", []workflows.Attempt{{ID: "original"}}, false},
+		{"missing", nil, false},
+		{"foreign", []workflows.Attempt{{ID: "another", Conversation: state}}, false},
+		{"duplicate", []workflows.Attempt{{ID: "original", Conversation: state}, {ID: "original", Conversation: state}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := managedOriginalConversation(tc.attempts, "original")
+			if (err == nil) != tc.valid || tc.valid && got != state {
+				t.Fatalf("state=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestManagedConversationNativeOriginalAttempts(t *testing.T) {
 	for _, provider := range []string{"claude-sdk", "codex-app-server"} {
 		t.Run(provider, func(t *testing.T) { testManagedConversationNative(t, provider, false) })
@@ -86,6 +252,11 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 	}
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 4}
 	var requests atomic.Int32
+	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var originalRunID atomic.Value
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/messages"
 		if provider == "codex-app-server" {
@@ -143,9 +314,12 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 			toolResponse = true
 		}
 		if denial && n == 2 {
-			raw, _ := json.Marshal(body)
-			if !strings.Contains(string(raw), "original-call-1") {
-				t.Error("original denied result missing before continuation")
+			runID, _ := originalRunID.Load().(string)
+			calls, err := store.ToolCalls(r.Context(), runID, false)
+			if err != nil || len(calls) != 1 || calls[0].Status != "denied" || calls[0].CallID != "original-call-1" {
+				t.Error("original durable denial missing before continuation", calls, err)
+			} else if err := managedConversationDenial(provider, body, calls[0].Error); err != nil {
+				t.Error(err)
 			}
 		}
 		model, _ := body["model"].(string)
@@ -171,6 +345,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		send(map[string]any{"type": "response.completed", "response": map[string]any{"id": fmt.Sprint("conversation-native-", n), "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
 	}))
 	defer gateway.Close()
+	defer store.Close()
 	bridge, err := filepath.Abs("../../bridge/claude/bridge.mjs")
 	if err != nil {
 		t.Fatal(err)
@@ -189,11 +364,6 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		fixture = &managedConversationFixture{managedEngineFixture: &managedEngineFixture{runner: runner, identity: identity, pool: pool, gatewayURL: gateway.URL}, sessions: map[string][]string{}}
 		agents = fixture
 	}
-	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
 	executor := &workflows.Executor{WorkspaceDir: root, Agents: agents, Store: store, Capacity: pool, Slots: pool.Slots}
 	var delegatedEffects atomic.Int32
 	if denial {
@@ -202,6 +372,7 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 			return json.RawMessage(`{}`), nil
 		}}
 		executor.BindTools = func(ctx context.Context, in workflows.ToolInvocation) (workflows.ToolBinding, error) {
+			originalRunID.Store(in.RunID)
 			in.Grants = []workflows.ToolGrant{{Server: "external", Tool: "lookup"}}
 			in.Catalog = []workflows.ToolDefinition{{Server: "external", Name: "lookup", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}`)}}
 			return broker.Bind(ctx, in)
@@ -224,13 +395,17 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		if e != nil {
 			t.Fatal(e)
 		}
-		var original *workflows.ConversationState
+		originalID := ""
 		for _, a := range before {
 			if a.Conversation != nil {
-				original = a.Conversation
+				if originalID != "" {
+					t.Fatal("multiple original conversation attempts", before)
+				}
+				originalID = a.ID
 			}
 		}
-		if original == nil || original.Calls != 1 || original.Active == nil {
+		original, originalErr := managedOriginalConversation(before, originalID)
+		if originalErr != nil || original.Calls != 1 || original.Active == nil {
 			t.Fatal("original active allowance lost", original)
 		}
 		_, resumeErr := executor.Resume(ctx, run.ID, nil, true)
@@ -241,10 +416,9 @@ func testManagedConversationNative(t *testing.T, provider string, unknown bool, 
 		if e != nil || len(after) != len(before) {
 			t.Fatal("unknown retry admitted another turn", after, e)
 		}
-		for _, a := range after {
-			if a.Conversation != nil && (a.Conversation.Calls != 1 || !a.Conversation.Deadline.Equal(original.Deadline) || a.Conversation.Active == nil) {
-				t.Fatal("original allowance/deadline reset", a)
-			}
+		retained, retainedErr := managedOriginalConversation(after, originalID)
+		if retainedErr != nil || retained.Calls != original.Calls || !retained.Deadline.Equal(original.Deadline) || retained.Active == nil {
+			t.Fatal("original allowance/deadline reset", retained, retainedErr)
 		}
 		t.Logf("%s actual first API lost before Completed: public retry remains original-attempt HOLD/API1/no new attempt/Calls1/same original deadline", provider)
 		return
