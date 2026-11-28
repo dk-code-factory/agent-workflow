@@ -239,11 +239,7 @@ await import(%q);`, trace, "file://"+bridge)
 	go func() { manager.Serve(ctx); close(done) }()
 	defer func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(6 * time.Second):
-			t.Error("owned SDK engine did not join")
-		}
+		awaitManagedServe(t, done)
 	}()
 	var completed workflows.WorkerMessage
 	for ctx.Err() == nil {
@@ -302,11 +298,7 @@ await import(%q);`, trace, "file://"+bridge)
 			t.Fatalf("unknown original response escaped hold: %+v API%d", completed, requests.Load())
 		}
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(6 * time.Second):
-			t.Fatal("old SDK engine did not join")
-		}
+		awaitManagedServe(t, done)
 		receipts, err := store.ToolCalls(t.Context(), run.ID, false)
 		if err != nil || len(receipts) != 2 {
 			t.Fatal(receipts, err)
