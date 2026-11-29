@@ -80,6 +80,7 @@ func validateNativeProducerEvidence(rows []nativeEvidenceRow) error {
 		}
 		if counter := d.Counter; counter != nil {
 			sdk := counter.Profile != ""
+			genericSession := false
 			for key, actual := range records {
 				if !strings.HasPrefix(key, row.Phase+"/usage-invocation/") || actual.Provider != "claude-sdk" || actual.RunID != row.SourceID || actual.SessionID == "" {
 					continue
@@ -88,13 +89,15 @@ func validateNativeProducerEvidence(rows []nativeEvidenceRow) error {
 				// SDK cost baselines retain a session/profile key even if Profile is lost.
 				generic := "claude-sdk\x00" + actual.Worker + "\x00" + actual.SessionID
 				if counter.Profile == "" && counter.Scope == "session" && (row.Key == generic || counter.CounterBasis != "" && row.Key == generic+"\x00"+counter.CounterBasis) {
+					genericSession = true
 					continue
 				}
 				if strings.HasPrefix(row.Key, "claude-sdk\x00"+actual.SessionID+"\x00") {
 					sdk = true
 				}
 			}
-			if !sdk {
+			// A valid generic/skill match governs this counter across all invocations.
+			if !sdk || genericSession {
 				continue
 			}
 			if row.SourceID == "" || counter.Profile == "" || counter.Session == "" || counter.Model == "" || counter.Invocation == "" || counter.Receipt == "" || counter.TotalUSD == nil || *counter.TotalUSD < 0 || row.Key != "claude-sdk\x00"+counter.Session+"\x00"+counter.Profile {
@@ -389,6 +392,50 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 			}
 			if validateNativeEvidence(bad) == nil {
 				t.Fatal("broken baseline/phase evidence accepted")
+			}
+		})
+	}
+	collision := identity
+	collision.ID, collision.WorkerID, collision.SessionID = "collision-invocation", "other-worker", identity.WorkerID
+	if err := store.BeginUsage(t.Context(), collision); err != nil {
+		t.Fatal(err)
+	}
+	collector.observe("colliding-actual-invocations", store, run.ID)
+	if collector.err != nil {
+		t.Fatal(collector.err)
+	}
+	for _, basis := range []string{"", workflows.ClaudeChildUsageBasis} {
+		name := "profileless-generic-multiple-invocations"
+		if basis != "" {
+			name = "profileless-skill-multiple-invocations"
+		}
+		t.Run(name, func(t *testing.T) {
+			encoded, err := json.Marshal(workflows.UsageObservation{Scope: "session", CounterBasis: basis})
+			if err != nil {
+				t.Fatal(err)
+			}
+			document, err := projectNativeDocument(encoded, "session-counter")
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := identity.Provider + "\x00" + identity.WorkerID + "\x00" + identity.SessionID
+			if basis != "" {
+				key += "\x00" + basis
+			}
+			valid := []nativeEvidenceRow{{Kind: "session-counter", Phase: "colliding-actual-invocations", SourceID: run.ID, Key: key, Document: document}}
+			actual := map[string]*nativeEvidenceDocument{}
+			for _, row := range collector.rows {
+				if row.Kind == "usage-invocation" && row.Phase == "colliding-actual-invocations" {
+					valid = append(valid, row)
+					actual[row.SourceID] = row.Document
+				}
+			}
+			a, b := actual[identity.ID], actual[collision.ID]
+			if len(valid) != 3 || a == nil || b == nil || a.Worker != identity.WorkerID || a.SessionID != identity.SessionID || b.SessionID != a.Worker || b.Worker != collision.WorkerID || a.RunID != run.ID || b.RunID != run.ID || a.Provider != "claude-sdk" || b.Provider != a.Provider {
+				t.Fatal("actual same-phase/origin worker-session collision missing", actual)
+			}
+			if err := validateNativeEvidence(valid); err != nil {
+				t.Fatal("valid highwater rejected by unrelated invocation", err)
 			}
 		})
 	}
