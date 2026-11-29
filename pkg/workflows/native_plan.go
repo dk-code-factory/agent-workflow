@@ -19,13 +19,15 @@ type NativePlanSource struct {
 // NativePlanTask describes one source occurrence, never a dispatched worker.
 // Reason is a fixed diagnostic code; unsupported selections carry no definition.
 type NativePlanTask struct {
-	Coordinate string
-	Definition *AgentDefinition
-	Output     *AgentOutputContract
-	Model      string
-	Workspace  string
-	Turns      int
-	Reason     string
+	Coordinate        string
+	Definition        *AgentDefinition
+	Output            *AgentOutputContract
+	Model             string
+	Workspace         string
+	Turns             int
+	Reason            string
+	Skill             *SkillInvocation
+	SkillDefaultModel bool
 }
 
 // NativePlan is a bounded description of supplied bytes. It has no runtime,
@@ -37,16 +39,31 @@ type NativePlan struct {
 
 // InspectNativePlan only reads supplied memory. Callers must establish that
 // content is nonsecret before exposing its exact source digests. Reusable,
-// catalog, skill and dynamic selections remain explicitly unresolved here.
+// catalog and dynamic selections remain explicitly unresolved here.
 // Output contracts share a request-wide materialization allowance; over-limit
 // occurrences remain present with the fixed output_materialization_limit reason.
-func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref string) (*NativePlan, error) {
+func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref string, options ...NativePlanSelection) (*NativePlan, error) {
+	selection, err := nativePlanSelection(options)
+	if err != nil {
+		return nil, err
+	}
 	if len(sources) > MaxHelperFiles {
 		return nil, fmt.Errorf("invalid_sources")
 	}
 	inputs := make([]AssetInput, len(sources))
+	var total int64
 	for i, source := range sources {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("canceled")
+		}
+		if int64(len(source.Input.Data)) > MaxHelperBytes-total {
+			return nil, fmt.Errorf("invalid_sources")
+		}
+		total += int64(len(source.Input.Data))
 		if source.Classification != "nonsecret" {
+			return nil, fmt.Errorf("source_identity_unverified")
+		}
+		if nativePlanCredentialMaterial([]string{source.Input.Path, string(source.Input.Data)}) {
 			return nil, fmt.Errorf("source_identity_unverified")
 		}
 		inputs[i] = source.Input
@@ -82,8 +99,13 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 		}
 		return nil, fmt.Errorf("invalid_workflow")
 	}
-	if _, err := resolveInputs(w.On.WorkflowCall, nil, nil); err != nil {
+	resolved, err := resolveInputs(w.On.WorkflowCall, selection.Inputs, nil)
+	if err != nil {
 		return nil, fmt.Errorf("unresolved_workflow_inputs")
+	}
+	skills, err := capturedPlanSkills(ctx, w, resolved, sources, selection)
+	if err != nil {
+		return nil, err
 	}
 	result := &NativePlan{Sources: bundle}
 	materialization := newNativePlanMaterialization(ctx)
@@ -127,6 +149,13 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 					if reason == "" {
 						task = nativePlanTask(w, files, ref, step, materialization)
 					}
+					if task.Reason == "" && step.With["skill"] != nil {
+						task.SkillDefaultModel = task.Definition.Model == "" && step.With["model"] == nil
+						task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, resolved, selection.Workspace)
+						if err != nil {
+							task.Reason = err.Error()
+						}
+					}
 					task.Coordinate = position
 					if conditional || step.If != "" {
 						task.Reason = "unresolved_condition"
@@ -154,9 +183,6 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, materialization *nativePlanMaterialization) NativePlanTask {
 	unresolved := func(reason string) NativePlanTask { return NativePlanTask{Reason: reason} }
-	if step.With["skill"] != nil {
-		return unresolved("unresolved_skill_occurrence")
-	}
 	if choices, err := agentDefinitionChoices(step.With["agent"]); err != nil {
 		return unresolved("invalid_definition_selection")
 	} else if choices != nil {
@@ -166,8 +192,12 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	if strings.Contains(name, "${{") {
 		return unresolved("unresolved_definition_selection")
 	}
-	if containsExpression(step.With) {
-		return unresolved("unresolved_parameters")
+	// Inspect values in place: copying With would duplicate unbounded output data
+	// before the request-wide output preflight. Only skill text has input rules.
+	for key, value := range step.With {
+		if key != "skill" && containsExpression(value) {
+			return unresolved("unresolved_parameters")
+		}
 	}
 	if path.IsAbs(name) {
 		return unresolved("invalid_definition_reference")

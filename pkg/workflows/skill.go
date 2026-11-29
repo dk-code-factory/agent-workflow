@@ -521,6 +521,32 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 }
 
 func (e *Executor) captureSkillBinding(ctx context.Context, source *SkillSource, selection *SkillSelection, secrets map[string]string, persist bool) (*SkillBinding, error) {
+	entries, err := projectSkillAssets(source, selection)
+	if err != nil {
+		return nil, err
+	}
+	for _, input := range source.Entries {
+		if secret, err := containsCredential(string(input.Data), e.redactions(secrets)); err != nil || secret {
+			return nil, fmt.Errorf("skill source contains credential material")
+		}
+	}
+	store := invocationStore(e.Store)
+	if store == nil {
+		return nil, fmt.Errorf("skill tasks require durable owned asset storage")
+	}
+	bundle, _, _, err := describeAssetInputs(ctx, e.bundleOrigin, entries)
+	if err == nil && persist {
+		bundle, err = store.CaptureAssetBundle(ctx, e.bundleOrigin, entries)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return skillBinding(source, bundle), nil
+}
+
+// projectSkillAssets is shared by captured inspection and durable admission.
+// Credential checks remain with each caller; inspection never reads runner secrets.
+func projectSkillAssets(source *SkillSource, selection *SkillSelection) ([]AssetInput, error) {
 	if err := validateSkillSource(source); err != nil {
 		return nil, err
 	}
@@ -546,96 +572,25 @@ func (e *Executor) captureSkillBinding(ctx context.Context, source *SkillSource,
 			return nil, fmt.Errorf("%w %q", errSkillResourceUnavailable, resource)
 		}
 	}
-	for _, input := range source.Entries {
-		if secret, err := containsCredential(string(input.Data), e.redactions(secrets)); err != nil || secret {
-			return nil, fmt.Errorf("skill source contains credential material")
-		}
-	}
 	entries := []AssetInput{}
 	for _, input := range source.Entries {
 		if selected[input.Path] {
 			entries = append(entries, input)
 		}
 	}
-	store := invocationStore(e.Store)
-	if store == nil {
-		return nil, fmt.Errorf("skill tasks require durable owned asset storage")
-	}
 	manifest, _ := json.Marshal(map[string]string{"name": "aw-" + source.Name, "version": "1.0.0"})
-	entries = append(entries, AssetInput{Path: ".claude-plugin/plugin.json", Mode: 0644, Data: manifest})
+	return append(entries, AssetInput{Path: ".claude-plugin/plugin.json", Mode: 0644, Data: manifest}), nil
+}
 
-	bundle, _, _, err := describeAssetInputs(ctx, e.bundleOrigin, entries)
-	if err == nil && persist {
-		bundle, err = store.CaptureAssetBundle(ctx, e.bundleOrigin, entries)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &SkillBinding{Version: SkillAdmissionVersion, Name: source.Name, Entry: source.Entry, SourceDigest: source.SourceDigest, Assets: bundle}, nil
+func skillBinding(source *SkillSource, bundle *AssetBundle) *SkillBinding {
+	return &SkillBinding{Version: SkillAdmissionVersion, Name: source.Name, Entry: source.Entry, SourceDigest: source.SourceDigest, Assets: bundle}
 }
 
 func (e *Executor) admitSkillInvocation(ctx context.Context, step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, expressionCtx expressionContext, secrets map[string]string) (Step, error) {
-	arguments, err := admitSkillText(selection.Arguments, expressionCtx)
+	plan, err := buildSkillInvocation(step, w, binding, selection, expressionCtx, func() (string, error) {
+		return skillInvocationWorkspace(e.WorkspaceDir, step, expressionCtx)
+	})
 	if err != nil {
-		return step, err
-	}
-	resources := make([]string, 0, len(selection.Resources))
-	for _, resource := range selection.Resources {
-		name, err := assetPath(resource)
-		if err != nil || name == "." {
-			return step, fmt.Errorf("invalid skill resource %q", resource)
-		}
-		resources = append(resources, name)
-	}
-	plan := &SkillInvocation{Version: SkillAdmissionVersion, Binding: *binding, Arguments: arguments, Resources: resources, Model: step.Definition.Model, Effort: step.Definition.ReasoningEffort}
-	if value, ok := step.With["model"]; ok && value != nil {
-		text, ok := value.(string)
-		if !ok {
-			return step, fmt.Errorf("skill model must be a string or null")
-		}
-		model, err := admitSkillText(text, expressionCtx)
-		if err != nil {
-			return step, err
-		}
-		plan.Model = model
-	}
-	if strings.Contains(plan.Model, "${{") {
-		return step, fmt.Errorf("unresolved skill model")
-	}
-	output, err := resolveNamedOutput(w, step.With["output"])
-	if err != nil {
-		return step, err
-	}
-	contract, err := ParseAgentOutputContract(output)
-	if err != nil {
-		return step, err
-	}
-	if contract != nil && contract.RepairAttempts > 0 {
-		return step, fmt.Errorf("selected-skill output repairs are unverified; set output.repair-attempts: 0")
-	}
-	workspace := e.WorkspaceDir
-	if value, ok := step.With["workspace"]; ok && value != nil {
-		text, ok := value.(string)
-		if !ok {
-			return step, fmt.Errorf("skill workspace must resolve from admitted text")
-		}
-		text, err = admitSkillText(text, expressionCtx)
-		if err != nil {
-			return step, err
-		}
-		if text != "" {
-			if filepath.IsAbs(text) {
-				workspace = text
-			} else {
-				workspace = filepath.Join(e.WorkspaceDir, text)
-			}
-		}
-	}
-	plan.Workspace, err = filepath.Abs(workspace)
-	if err != nil {
-		return step, err
-	}
-	if err := admitSkillChildren(plan, selection, expressionCtx); err != nil {
 		return step, err
 	}
 	runner, ok := e.Agents.(SkillTaskRunner)
@@ -668,6 +623,92 @@ func (e *Executor) admitSkillInvocation(ctx context.Context, step Step, w *Workf
 	step.With["model"] = plan.Model
 	step.Skill = plan
 	return step, nil
+}
+
+// buildSkillInvocation shares text, output and child rules without runtime effects.
+// The workspace adapter preserves execution's existing filepath.Abs behavior.
+func buildSkillInvocation(step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, expressionCtx expressionContext, resolveWorkspace func() (string, error)) (*SkillInvocation, error) {
+	return buildSkillInvocationWithContract(step, binding, selection, expressionCtx, resolveWorkspace, func() (*AgentOutputContract, error) {
+		output, err := resolveNamedOutput(w, step.With["output"])
+		if err != nil {
+			return nil, err
+		}
+		return ParseAgentOutputContract(output)
+	})
+}
+
+// Inspection supplies its already bounded, parsed contract; execution resolves
+// the same contract at the original point in invocation construction.
+func buildSkillInvocationWithContract(step Step, binding *SkillBinding, selection *SkillSelection, expressionCtx expressionContext, resolveWorkspace func() (string, error), resolveContract func() (*AgentOutputContract, error)) (*SkillInvocation, error) {
+	arguments, err := admitSkillText(selection.Arguments, expressionCtx)
+	if err != nil {
+		return nil, err
+	}
+	resources := make([]string, 0, len(selection.Resources))
+	for _, resource := range selection.Resources {
+		name, err := assetPath(resource)
+		if err != nil || name == "." {
+			return nil, fmt.Errorf("invalid skill resource %q", resource)
+		}
+		resources = append(resources, name)
+	}
+	plan := &SkillInvocation{Version: SkillAdmissionVersion, Binding: *binding, Arguments: arguments, Resources: resources, Model: step.Definition.Model, Effort: step.Definition.ReasoningEffort}
+	if value, ok := step.With["model"]; ok && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Errorf("skill model must be a string or null")
+		}
+		model, err := admitSkillText(text, expressionCtx)
+		if err != nil {
+			return nil, err
+		}
+		plan.Model = model
+	}
+	if strings.Contains(plan.Model, "${{") {
+		return nil, fmt.Errorf("unresolved skill model")
+	}
+	contract, err := resolveContract()
+	if err != nil {
+		return nil, err
+	}
+	if contract != nil && contract.RepairAttempts > 0 {
+		return nil, fmt.Errorf("selected-skill output repairs are unverified; set output.repair-attempts: 0")
+	}
+	plan.Workspace, err = resolveWorkspace()
+	if err != nil {
+		return nil, err
+	}
+	if err := admitSkillChildren(plan, selection, expressionCtx); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+func skillInvocationWorkspace(base string, step Step, expressionCtx expressionContext) (string, error) {
+	var err error
+	workspace := base
+	if value, ok := step.With["workspace"]; ok && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return "", fmt.Errorf("skill workspace must resolve from admitted text")
+		}
+		text, err = admitSkillText(text, expressionCtx)
+		if err != nil {
+			return "", err
+		}
+		if text != "" {
+			if filepath.IsAbs(text) {
+				workspace = text
+			} else {
+				workspace = filepath.Join(base, text)
+			}
+		}
+	}
+	workspace, err = filepath.Abs(workspace)
+	if err != nil {
+		return "", err
+	}
+	return workspace, nil
 }
 
 // Revalidate retained controls without consulting any mutable source. A changed

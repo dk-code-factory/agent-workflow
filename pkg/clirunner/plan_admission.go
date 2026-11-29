@@ -21,12 +21,15 @@ import (
 type PlanSource = workflows.NativePlanSource
 
 type PlanAdmissionRequest struct {
-	SchemaVersion           int          `json:"schema_version"`
-	Config                  string       `json:"config"`
-	WorkspaceClassification string       `json:"workspace_classification"`
-	Workspace               string       `json:"workspace"`
-	Workflow                string       `json:"workflow"`
-	Sources                 []PlanSource `json:"sources"`
+	SchemaVersion           int                         `json:"schema_version"`
+	Config                  string                      `json:"config"`
+	WorkspaceClassification string                      `json:"workspace_classification"`
+	Workspace               string                      `json:"workspace"`
+	Workflow                string                      `json:"workflow"`
+	Sources                 []PlanSource                `json:"sources"`
+	InputsClassification    string                      `json:"inputs_classification"`
+	Inputs                  map[string]any              `json:"inputs,omitempty"`
+	Skills                  []workflows.NativePlanSkill `json:"skills,omitempty"`
 }
 
 type PlanRoleEvidence struct {
@@ -67,6 +70,21 @@ type PlanOccurrenceEvidence struct {
 	Turns            int                         `json:"turns"`
 	TurnCeiling      int                         `json:"turn_ceiling"`
 	Skill            string                      `json:"skill"`
+	SelectedSkill    *PlanSkillEvidence          `json:"selected_skill,omitempty"`
+}
+
+// PlanSkillEvidence exposes structural controls and classified asset identities.
+// Free-text arguments and child prompts are bound through digests, not echoed.
+type PlanSkillEvidence struct {
+	Identity                     string                 `json:"identity"`
+	Binding                      workflows.SkillBinding `json:"binding"`
+	Profile                      string                 `json:"profile"`
+	ArgumentsDigest              string                 `json:"arguments_digest"`
+	ChildrenDigest               string                 `json:"children_digest"`
+	Resources                    []string               `json:"resources"`
+	EffectiveTools               []string               `json:"effective_parent_tools"`
+	ResolvedEffort               string                 `json:"resolved_effort"`
+	ContinuationRequiresEvidence bool                   `json:"continuation_requires_evidence"`
 }
 
 // PlanAdmissionReport is structural evidence, never permission to execute.
@@ -101,7 +119,7 @@ func planDigest(value any) string {
 
 // InspectPlan is memory-only: no config loader, resolver, credential lookup,
 // runtime pin/preflight, process, network, store, worker or journal is consulted.
-// Catalogs, supplied skills, reusable calls and dynamic controls are explicitly
+// Catalogs, reusable calls and dynamic controls are explicitly
 // unadmitted until their occurrence construction is supported by this contract.
 func InspectPlan(ctx context.Context, request PlanAdmissionRequest) PlanAdmissionReport {
 	return inspectPlan(ctx, request, buildinfo.Metadata())
@@ -194,7 +212,7 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	if err := cfg.Validate(); err != nil {
 		return fail("invalid_config")
 	}
-	plan, err := workflows.InspectNativePlan(ctx, inputs, request.Workflow)
+	plan, err := workflows.InspectNativePlan(ctx, inputs, request.Workflow, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace})
 	if err != nil {
 		return fail(err.Error()) // InspectNativePlan returns fixed diagnostic codes.
 	}
@@ -237,7 +255,7 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	report.Admitted = len(plan.Tasks) > 0
 	for _, task := range plan.Tasks {
 		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason}
-		if task.Reason != "" {
+		if task.Reason != "" || task.Skill != nil {
 			evidence.Skill = "unverified"
 		}
 		if task.Reason == "" {
@@ -256,12 +274,16 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 				if strings.ContainsAny(evidence.Workspace, "\x00\\") || !workerWorkspaceWithinScope(roleWorkspace, evidence.Workspace) {
 					evidence.Reason = "unsupported_workspace_controls"
 				} else {
+					role.Workspace = roleWorkspace
 					evidence = inspectNativeOccurrence(evidence, role, task)
 				}
 			}
 		}
 		if evidence.Status == "admitted" && report.EngineIdentity == "unverified" {
 			evidence.Status, evidence.Reason = "unadmitted", "engine_identity_unverified"
+		}
+		if report.EngineIdentity == "unverified" && evidence.SelectedSkill != nil {
+			evidence.SelectedSkill.Identity = ""
 		}
 		if evidence.Status != "admitted" {
 			report.Admitted = false
@@ -302,6 +324,37 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 	turns, err := workflows.ResolveWorkerTurns(task.Turns, ceiling)
 	if err != nil {
 		e.Reason = "unsupported_turn_controls"
+		return e
+	}
+	if task.Skill != nil {
+		if definition.ToolPolicy != "" {
+			e.Reason = "unsupported_skill_policy"
+			return e
+		}
+		plan := *task.Skill
+		plan.Children = append([]workflows.SkillChild(nil), task.Skill.Children...)
+		if task.SkillDefaultModel {
+			plan.Model = definition.Model
+			for i := range plan.Children {
+				plan.Children[i].Model = definition.Model
+			}
+		}
+		admitted, err := admitSkillTaskControls(role, &plan)
+		if err != nil {
+			e.Reason = "unsupported_skill_controls"
+			return e
+		}
+		if !workerWorkspaceWithinScope(role.Workspace, admitted.Workspace) {
+			e.Reason = "unsupported_workspace_controls"
+			return e
+		}
+		e.Skill, e.Workspace = "selected", admitted.Workspace
+		e.Model, e.Effort = admitted.Model, admitted.Effort
+		e.SelectedSkill = &PlanSkillEvidence{Identity: planDigest(admitted), Binding: admitted.Binding, Profile: admitted.Profile, ArgumentsDigest: planDigest(admitted.Arguments), ChildrenDigest: planDigest(admitted.Children), Resources: append([]string{}, admitted.Resources...), EffectiveTools: append([]string{}, admitted.EffectiveTools...), ResolvedEffort: admitted.ResolvedEffort, ContinuationRequiresEvidence: admitted.ContinuationRequiresEvidence}
+		e.NativeTools, e.BrokerGrants = append([]string{}, role.Tools...), append([]workflows.ToolGrant{}, role.MCPGrants...)
+		e.Status, e.Reason, e.Turns, e.TurnCeiling = "admitted", "", turns, ceiling
+		e.Definition, e.DefinitionDigest = definition.Source, planDigest(definition.Bytes)
+		e.FormattingTool, e.OutputDigest = task.Output != nil && task.Output.Schema != nil, planDigest(task.Output)
 		return e
 	}
 	e.Model = definition.Model
@@ -357,7 +410,9 @@ func planRoleIdentity(request PlanAdmissionRequest, configDigest, sources, id st
 		Role            string
 		ResolvedRole    Agent
 		Build           map[string]string
-	}{request.Config, configDigest, sources, id, role, build})
+		Inputs          map[string]any
+		Skills          []workflows.NativePlanSkill
+	}{request.Config, configDigest, sources, id, role, build, request.Inputs, request.Skills})
 }
 
 func planSourceReference(request PlanAdmissionRequest, ref string) string {
