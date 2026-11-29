@@ -1,16 +1,55 @@
-# Managed Codex build design for issue 134
+# Managed Codex build contract
 
-The repository supports one source-pinned Linux amd64 broker-only Codex
-profile with local and pinned-container launch paths. Its canonical gate is temporarily disabled while the revised source
-build completes deterministic validation. Stock `codex-app-server` continues to reject managed tool subsets and
-repair. The managed profile requires its captured build manifest, held executable
-identity and native protocol handshake; a version string or engine fake process
-is insufficient. Whole-PR validation remains a separate readiness requirement.
+The source-pinned Linux amd64 broker-only Codex profile supports managed tasks,
+workers and conversations through local and pinned-container launch paths. It
+uses the existing workspace-selected `codex-app-server` role and engine broker.
+The locked Claude SDK route implements the same managed contract: exact broker
+grants, tool-free bounded repair, attested capacity handoff, durable effect
+receipts and conservative original-session recovery. Stock `codex-app-server`
+continues to reject managed tool subsets and tool-free repair.
+
+Codex opt-in requires an enabled embedded source descriptor, a captured build
+manifest, held executable identity and the native protocol handshake. A disabled
+descriptor rejects admission; configuration or a test environment variable cannot
+open that gate. A version string, source inspection or engine fake process is
+insufficient qualification. The deterministic suites below must establish the
+contract for the exact source and artifacts being published; this document does
+not assert that an unrecorded run passed. Whole-PR validation remains separate.
+
+## Workspace opt-in and supported scope
+
+Select the existing role and its trusted manifest in workspace configuration:
+
+```yaml
+agent-runtime: codex-managed
+agents:
+  codex-managed:
+    provider: codex-app-server
+    managed-build:
+      manifest: /absolute/path/managed-binary.json
+    authentication:
+      mode: native
+```
+
+The native credential reference follows the existing app-server authentication
+route; this configuration does not perform login or install a runtime. Explicit
+API-key credentials retain their existing `authentication` fields. Broker grants
+remain separately declared and pinned at admission. The profile admits only
+broker tools, including engine worker spawn/wait and explicitly granted MCP
+calls; omitted grants do not add authority. Repair runs with an empty tool
+catalog, only repair data and the original bounded repair allowance.
+
+Use a qualified local Linux amd64 runtime or an immutable Linux amd64 container
+image with the matching labels, native binary and production guardian described
+below. Selected native skills, native discovery/delegation, direct native tool
+grants, network-runtime transports and other platform profiles remain unsupported
+for this Codex profile. Permission modes do not establish filesystem isolation,
+model answer quality or live-provider verification.
 
 ## Build identity and admission
 
 Keep the existing `codex-app-server` backend and workspace-owned runtime role.
-The proposed build profile binds upstream commit
+The build profile binds upstream commit
 `0a94398fa60c4fac0e7659e4213a0a36e613dd46` (rust-v0.167.1), the complete
 repository-owned patch digest, protocol revision, source recipe digest, target
 platform, and binary digest. Neither the version string nor a new experimental
@@ -43,8 +82,9 @@ before claiming work. The native admission marker, historical definition
 snapshots, role bindings, effect receipts, and turn/repair allowances remain
 authoritative. Old stock sessions remain on their historical route. A managed
 request must reject unmanaged or unknown history; an old snapshot must not be
-silently upgraded or assigned a larger allowance. Rollback disables new managed
-admissions and leaves retained managed work requiring its original executable.
+silently upgraded or assigned a larger allowance. Disabling the embedded profile
+rejects managed admission, including managed roles loaded for recovery. It neither converts retained work to stock execution
+nor replaces its original executable or authority.
 
 ## Source patch boundary
 
@@ -255,7 +295,7 @@ Its recipe and offline-wrapper pins matched the preceding recipe. Its counted
 source tests and standalone build passed; actual binary conformance was not run
 for that intermediate build.
 
-The current candidate pins are declared in
+The source pins are declared in
 [profile.json](../patches/codex/profile.json); its prepared source receipt derives
 the build identity from those exact inputs. Subsequent revisions correct the
 journal ownership comment, bound cache preparation including repeated crate
@@ -277,10 +317,10 @@ public event path without claiming transport or native execution conformance. Su
 and rejected dynamic responses retain their original turn binding through the
 submission queue; stale responses cannot mutate another turn’s receipts or cancel
 its task. The recipe adds `lifecycle-tests` for exactly eight Session regressions alongside
-11 runtime tests, 11 journal tests and one submission test. These new source tests
-remain pending execution. Runtime admission stays disabled until the current
-counted source tests, standalone build and actual binary conformance complete.
-A preceding binary does not prove a changed build identity.
+11 runtime tests, 11 journal tests and one submission test. Qualification must
+retain the counted source-test and standalone-build receipts for this exact native
+tuple, plus current local and container conformance. Earlier receipts do not prove
+a changed build identity, and the presence of these tests does not establish a pass.
 
 The local production Go transport verifies the held executable and actual guardian
 child before initialize. The container guardian verifies and holds the native image
@@ -314,7 +354,10 @@ transport return. Terminal result, final accounting, marker completion and mailb
 acknowledgement commit together. A retained terminal checkpoint can settle a lost
 completion acknowledgement without launching a provider.
 
-| Evidence at this checkpoint | Scope and remaining work |
+Retained evidence below describes its original artifact and fixture boundaries.
+It does not replace current exact-source qualification receipts.
+
+| Retained evidence and fixture boundaries | Scope and limits |
 | --- | --- |
 | Actual binary with capacity 1, two engine child workers, parallel spawn/wait batches, three original responses and four durable broker receipts | Original parent allowance ends at zero after one parent admission and two child reservations. Parent usage is 33 input/9 output tokens; two child fixtures add 2/2. Children use deterministic fake SessionRunners. The SDK independently exercises the same capacity-one engine contract below. |
 | Verified native SIGKILL after two effects commit and before permits; SQLite reopen and new engine objects/current owner | Same original message/start time/zero allowance; each physical effect occurs once; original broker receipts retain their old generation; exactly two native API requests and 22/6 total usage. This is native process restart within one Go test OS process, not a whole engine OS process crash claim. |
@@ -334,25 +377,40 @@ policy 2. Historical policy 0/1 snapshots retain their original route and cannot
 acquire a managed build. The supplied-skill implementation and usage guards stay
 separate; this Codex build declares selected native skills unsupported.
 Unproven direct native execution/background work, native delegation, network-runtime
-transports and other platform profiles remain closed. The container launch path
-stays behind the same disabled admission gate until current local and container
-conformance completes. The SQLite/native-process recovery scope
-does not establish a whole engine OS process crash claim.
+transports and other platform profiles remain closed. Local and container launch
+use the same embedded admission gate and retained build identity. Qualification
+requires both paths; one cannot stand in for the other. The SQLite/native-process
+recovery scope does not establish a whole engine OS process crash claim.
 
-A final promotion must keep build preparation reproducible. The recipe accepts a
-strict boolean runtime admission gate independently of its immutable build tuple.
-It checks the exact patch, recipe, offline wrapper and prepared source; an enabled
-descriptor must declare the canonical source digest. Changing runtime admission
-or descriptive status does not alter build identity. Preparing or building a
-descriptor never enables admission. Final current
-`make test`, `make check` and `make ui-pr-check` remain required after integration.
+Qualification and publication must keep build preparation reproducible. The
+recipe checks the exact patch, recipe, offline wrapper and prepared source; an
+enabled descriptor must declare the canonical source digest. The boolean gate
+and descriptive `status` are separate from immutable native build inputs. Runtime
+admission checks the embedded boolean, not the status text. Preparing or building
+a native artifact does not change that descriptor.
 
-## SDK integration checkpoint after issue 139
+Freeze the intended public source, including its documentation, before running
+qualification. An explicitly enabled candidate may be qualified against a separate
+clean disabled witness with the same production source and only the profile's
+`enabled`/`status` fields changed. Preserve the exact tested commit/tree, embedded
+descriptor, native manifest, locked SDK, tools, immutable images and source-bound
+receipts when adopting it as public source. Publishing a different source tuple
+requires reconciliation and its affected validation; candidate logs cannot be
+relabeled as results from changed code. Keeping `status: candidate` does not
+restrict the enabled profile to private or test callers.
 
-The branch now includes the merged supplied-skill implementation. Selected
-skills remain outside the managed Codex build profile and selected-skill output
-repair remains rejected before provider setup. Fresh managed Codex admission
-uses policy 2; historical policy 0/1 roles cannot acquire a managed build.
+Focused race tests, full `make test`, `make check` and
+`make ui-pr-check BASE=origin/main` must run on the final integrated source, with
+the actual target and paired affected UI flow documentation/tests. Full `make test`
+is a distinct obligation; CI, `make check` and selected conformance tests do not
+replace it. Relevant edits after qualification require their validation again.
+
+## SDK broker and recovery contract
+
+The supplied-skill implementation retains its separate admission and usage
+policy. Selected skills remain outside the managed Codex build profile and
+selected-skill output repair remains rejected before provider setup. Fresh managed
+Codex admission uses policy 2; historical policy 0/1 roles cannot acquire a managed build.
 Admission requires the enabled source profile and its verified tuple and local runtime.
 
 The locked SDK broker-only controller captures the original model response ID,
@@ -405,7 +463,7 @@ The private attempt marker is installed before task data can reach the SDK.
 Only the private original-message terminal checkpoint and existing completion
 transaction can settle it. An unknown SDK callback is held rather than replayed.
 
-The source-only SDK effect-recovery fixtures extend these controls through the
+The SDK effect-recovery fixtures extend these controls through the
 same durable engine and, when selected, the owned network-none container relay.
 `TestSDKManagedProductionEngineExternalEffectRecoveryHold` plans two external
 callbacks in one native response. The first callback writes an exclusive owned
@@ -420,9 +478,11 @@ proves progress while the held worker performs no new API request or effect.
 `TestSDKManagedProductionEngineStreamRecoveryHold` supplies the existing missing
 final-delta and trailing unapproved `Bash` stimuli through that same engine path.
 Neither may dispatch a callback, write a marker or admit queued work after
-SQLite reopen. These four cases are selected by both managed conformance targets;
-they are unrun source at this checkpoint. They do not establish successful
-nonterminal SDK recovery, OS crash durability or live-provider conformance.
+SQLite reopen. Both managed conformance targets select all four cases, and
+qualification requires their actual results and original accounting/cleanup joins.
+Their declarations alone are not execution evidence. They do not establish
+successful nonterminal SDK recovery, OS crash durability or live-provider
+conformance.
 
 The public YAML `agent/run` test exercises both adapters through the ordinary
 `Runner.RunTurn` entry, including continuation by the original agent reference.
@@ -558,8 +618,9 @@ networking is `none`; no host-network exception, additional authority mount or l
 provider is needed. The shared native fixtures retain their original API/effect,
 capacity, denial, fresh repair, recovery and accounting assertions. The optional
 terminal-wait wrapper preserves an actual successful SDK terminal while exercising
-cancelled cleanup. Preparing an image is not an execution proof. Current immutable
-binary and actual container conformance remain pending at this source checkpoint.
+cancelled cleanup. Preparing an image is not an execution proof. Qualification
+requires actual execution against the current immutable native binary and owned
+images, exact source/input receipts and confirmed owned cleanup.
 The builder also records two derived immutable negative images: one changes only
 the build label, and one makes the fixed native file a symlink while preserving
 the valid identity labels. The required container suite rejects the former before

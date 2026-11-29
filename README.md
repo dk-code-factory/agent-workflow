@@ -157,13 +157,19 @@ or use the native `CODEX_HOME/auth.json` default. Writable provider state and
 `HOME` remain private to the run/session owner. Keychain-only app-server login
 is not supported by this route; the native CLI compatibility adapter retains its
 provider-owned login behavior. Raw app-server arguments remain rejected. Stock
-app-server builds reject managed tool subsets and tool-free repair. The current
-source profile remains disabled pending validation of the current source tuple.
-After verification, the Linux amd64 source build opts in through workspace-owned
-`managed-build: {manifest: /absolute/path/managed-binary.json}` on the existing
-`codex-app-server` role. The manifest captures the immutable source/build/binary
-identity; actual executable verification and the native handshake precede task
-data. See [the managed build recipe and conformance contract](docs/MANAGED_CODEX_BUILD.md).
+app-server builds reject managed tool subsets and tool-free repair. The
+source-pinned Linux amd64 broker-only profile supports these operations through
+workspace-owned `managed-build: {manifest: /absolute/path/managed-binary.json}`
+on the existing `codex-app-server` role. It requires an enabled embedded source
+profile and the exact qualified source/build/binary identity. A disabled build
+rejects this opt-in before provider setup; workspace configuration cannot enable
+it. Actual executable verification and the native handshake precede task data.
+Both this route and the locked Claude SDK route retain exact broker grants,
+tool-free bounded repair, capacity handoff and original-session accounting.
+Completed effects survive recovery; unknown attempts and uncertain effects hold
+instead of obtaining another request or automatic callback replay. See
+[the managed build recipe and conformance contract](docs/MANAGED_CODEX_BUILD.md)
+for the opt-in configuration, exact qualification requirements and recovery limits.
 Selected native skills, direct native tool grants and unverified platforms remain
 closed for this profile. The pinned-container path requires the retained native
 identity and production guardian checks described in the managed build contract.
