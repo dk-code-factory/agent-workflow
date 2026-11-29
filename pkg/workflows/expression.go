@@ -16,7 +16,7 @@ var (
 )
 
 type expressionContext struct {
- nativePlanInputs *nativePlanInputMaterialization
+	nativePlanInputs  *nativePlanInputMaterialization
 	skillText         *nativePlanSkillTextContext
 	Package           map[string]any
 	CredentialAliases map[string]string
@@ -45,7 +45,11 @@ type expressionContext struct {
 }
 
 func renderValue(value any, ctx expressionContext) (any, error) {
- if ctx.nativePlanInputs != nil {if err:=ctx.nativePlanInputs.value(value);err!=nil{return nil,err}}
+	if ctx.nativePlanInputs != nil {
+		if err := ctx.nativePlanInputs.value(value); err != nil {
+			return nil, err
+		}
+	}
 	switch v := value.(type) {
 	case string:
 		return renderString(v, ctx)
@@ -87,14 +91,26 @@ func renderMap(values map[string]any, ctx expressionContext) (map[string]any, er
 }
 
 func renderString(input string, ctx expressionContext) (any, error) {
- if ctx.nativePlanInputs != nil {if err:=ctx.nativePlanInputs.check();err!=nil{return nil,err}}
+	if ctx.nativePlanInputs != nil {
+		if err := ctx.nativePlanInputs.check(); err != nil {
+			return nil, err
+		}
+	}
 	if ctx.Literal {
-  if ctx.nativePlanInputs != nil {if err:=ctx.nativePlanInputs.take(int64(len(input))+64);err!=nil{return nil,err}}
+		if ctx.nativePlanInputs != nil {
+			if err := ctx.nativePlanInputs.take(int64(len(input)) + 64); err != nil {
+				return nil, err
+			}
+		}
 		return input, nil
 	}
 	matches := expressionPattern.FindAllStringSubmatch(input, -1)
 	if len(matches) == 0 {
-  if ctx.nativePlanInputs != nil {if err:=ctx.nativePlanInputs.take(int64(len(input))+64);err!=nil{return nil,err}}
+		if ctx.nativePlanInputs != nil {
+			if err := ctx.nativePlanInputs.take(int64(len(input)) + 64); err != nil {
+				return nil, err
+			}
+		}
 		return input, nil
 	}
 	if len(matches) == 1 && strings.TrimSpace(matches[0][0]) == strings.TrimSpace(input) {
@@ -102,16 +118,27 @@ func renderString(input string, ctx expressionContext) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if ctx.nativePlanInputs != nil {return ctx.nativePlanInputs.clone(value)}
+		if ctx.nativePlanInputs != nil {
+			return ctx.nativePlanInputs.clone(value)
+		}
 		return cloneJSONValue(value), nil
 	}
-	if ctx.nativePlanInputs != nil {if err:=ctx.nativePlanInputs.interpolation(input,matches,ctx);err!=nil{return nil,err}}
+	if ctx.nativePlanInputs != nil {
+		if err := ctx.nativePlanInputs.interpolation(input, matches, ctx); err != nil {
+			return nil, err
+		}
+	}
 	var firstErr error
 	out := expressionPattern.ReplaceAllStringFunc(input, func(match string) string {
 		if firstErr != nil {
 			return ""
 		}
-  if ctx.nativePlanInputs != nil {if err:=ctx.nativePlanInputs.check();err!=nil{firstErr=err;return ""}}
+		if ctx.nativePlanInputs != nil {
+			if err := ctx.nativePlanInputs.check(); err != nil {
+				firstErr = err
+				return ""
+			}
+		}
 		sub := expressionPattern.FindStringSubmatch(match)
 		value, err := evalExpression(sub[1], ctx)
 		if err != nil {
