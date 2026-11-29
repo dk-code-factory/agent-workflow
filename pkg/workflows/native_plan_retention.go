@@ -385,10 +385,14 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	}
 	callIDs := make([]string, len(plan.calls))
 	callInputs := map[string]map[string]any{}
+	callEdges := map[string]reusableInvocation{}
 	for i, call := range plan.calls {
 		callIDs[i] = origin
 		if call.parent >= 0 {
 			callIDs[i] = reusableChildID(callIDs[call.parent], call.job, 0)
+		}
+		if call.parent >= 0 {
+			callEdges[callIDs[i]] = reusableInvocation{ParentRunID: callIDs[call.parent], JobID: call.job, Iteration: 0}
 		}
 		callInputs[callIDs[i]] = call.inputs
 		if len(call.inputs) == 0 {
@@ -456,7 +460,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 			// snapshotFor retains supplied inputs; defaults belong only to the
 			// execution expression context, not the stored request identity.
 			expected = record.Selection.Inputs
-			_, err = resolveInputs(closure[record.Entry].On.WorkflowCall, expected, nil)
+			// The bounded source inspection already resolved root defaults.
 		} else {
 			call := c.snap.ReusableInvocation
 			if call == nil || call.Iteration != 0 {
@@ -471,18 +475,14 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 			if !ok || refErr != nil || ref != c.run.WorkflowRef || job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Secrets != nil || closure[ref] == nil {
 				return nativePlanInvalid()
 			}
-			parentInputs, resolveErr := resolveInputs(closure[parent.run.WorkflowRef].On.WorkflowCall, parent.snap.Inputs, nil)
-			if resolveErr != nil {
+			// Inspection already rendered and resolved this exact source edge
+			// under one allowance across the entire call tree. Reusing its
+			// supplied inputs avoids repeating construction for every ancestor.
+			edge, known := callEdges[member]
+			if !known || edge.ParentRunID != call.ParentRunID || edge.JobID != call.JobID || edge.Iteration != call.Iteration {
 				return nativePlanInvalid()
 			}
-			var supplied any
-			supplied, err = renderNativePlanValue(job.With, parentInputs)
-			args, ok := supplied.(map[string]any)
-			if err != nil || !ok {
-				return nativePlanInvalid()
-			}
-			expected = args
-			_, err = resolveInputs(closure[ref].On.WorkflowCall, expected, nil)
+			expected = callInputs[member]
 			seen := map[string]bool{member: true}
 			for ancestor := call.ParentRunID; ancestor != origin; {
 				p, ok := members[ancestor]
@@ -499,7 +499,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		if len(expected) == 0 {
 			expected = nil
 		}
-		if err != nil || !JSONValuesEqual(expected, c.snap.Inputs) {
+		if !JSONValuesEqual(expected, c.snap.Inputs) {
 			return nativePlanInvalid()
 		}
 		fullRun, full, _, loadErr := s.loadNativePlanCheckpoint(ctx, member)

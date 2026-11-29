@@ -36,16 +36,11 @@ func (c *NativePlanCapture) PrepareSnapshotVerification(ctx context.Context, ent
 	if c == nil || ctx.Err() != nil || len(origin) != 32 || !hexID(origin) {
 		return nil, nativePlanInvalid()
 	}
-	plan, err := c.Inspect(ctx, entry)
+	plan, inputs, err := c.executionInspection(ctx, entry)
 	if err != nil {
 		return nil, nativePlanInvalid()
 	}
-	for _, task := range plan.Tasks {
-		if task.Reason != "" {
-			return nil, nativePlanInvalid()
-		}
-	}
-	all, sources, err := c.executionProjection(ctx, entry, origin, controls)
+	all, sources, err := c.executionProjectionWithInputs(ctx, entry, origin, controls, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -138,17 +133,36 @@ func (c *NativePlanCapture) VerifySnapshot(ctx context.Context, entry string, ru
 	return verifier.Verify(ctx, run, snap)
 }
 
+// executionInspection is the shared bounded source walk for fresh projection
+// and snapshot comparison. A partial occurrence cannot authorize projection.
+func (c *NativePlanCapture) executionInspection(ctx context.Context, entry string) (*NativePlan, map[string]any, error) {
+	plan, inputs, err := c.inspectWithInputs(ctx, entry, newNativePlanMaterialization(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, task := range plan.Tasks {
+		if task.Reason != "" {
+			return nil, nil, nativePlanInvalid()
+		}
+	}
+	return plan, inputs, nil
+}
+
 // executionProjection is shared by exact snapshot verification and fresh bound
 // execution. It derives only from the immutable capture and pure engine controls.
 func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, origin string, controls NativePlanStructuralControls) (map[string]*Workflow, map[string]*SkillSource, error) {
+	_, inputs, err := c.executionInspection(ctx, entry)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c.executionProjectionWithInputs(ctx, entry, origin, controls, inputs)
+}
+
+func (c *NativePlanCapture) executionProjectionWithInputs(ctx context.Context, entry, origin string, controls NativePlanStructuralControls, inputs map[string]any) (map[string]*Workflow, map[string]*SkillSource, error) {
 	if c == nil || ctx.Err() != nil || controls.Task == nil || controls.Output == nil || controls.Skill == nil {
 		return nil, nil, nativePlanInvalid()
 	}
 	all, err := (&Executor{}).loadCaptured(ctx, c, entry, controls.Task, controls.Output)
-	if err != nil {
-		return nil, nil, nativePlanInvalid()
-	}
-	inputs, err := resolveInputs(all[entry].On.WorkflowCall, c.selection.Inputs, nil)
 	if err != nil {
 		return nil, nil, nativePlanInvalid()
 	}

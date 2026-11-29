@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -87,8 +88,15 @@ func RestoreNativePlan(ctx context.Context, record NativePlanRecord) (*NativePla
 }
 
 func (c *NativePlanCapture) Inspect(ctx context.Context, ref string) (*NativePlan, error) {
+	plan, _, err := c.inspectWithInputs(ctx, ref, newNativePlanMaterialization(ctx))
+	return plan, err
+}
+
+// The resolved root context and every call/default/selector share one request
+// allowance. Projection reuses this context instead of resolving defaults again.
+func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, materialization *nativePlanMaterialization) (*NativePlan, map[string]any, error) {
 	if c == nil {
-		return nil, fmt.Errorf("invalid_capture_record")
+		return nil, nil, fmt.Errorf("invalid_capture_record")
 	}
 	// Rebuild public views on every call; parsed workflows/tasks never alias the
 	// capture. The report's asset entries likewise cannot mutate retained state.
@@ -99,25 +107,31 @@ func (c *NativePlanCapture) Inspect(ctx context.Context, ref string) (*NativePla
 	}
 	bundle, files, _, err := describeAssetSource(ctx, inputs)
 	if err != nil {
-		return nil, fmt.Errorf("invalid_sources")
+		return nil, nil, fmt.Errorf("invalid_sources")
 	}
 	selection := c.selection
 	canonical, err := CanonicalLocalRef(ref)
 	if err != nil || canonical != ref {
-		return nil, fmt.Errorf("invalid_workflow_reference")
+		return nil, nil, fmt.Errorf("invalid_workflow_reference")
 	}
 	validation := newNativePlanValidation(ctx)
 	closure, err := nativePlanClosure(ctx, files, ref, validation)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	w := closure[ref]
-	resolved, err := resolveInputs(w.On.WorkflowCall, selection.Inputs, nil)
+	resolved, err := materialization.inputValues.resolveInputs(w.On.WorkflowCall, selection.Inputs)
 	if err != nil {
-		return nil, fmt.Errorf("unresolved_workflow_inputs")
+		if ctx.Err() != nil {
+			return nil, nil, fmt.Errorf("canceled")
+		}
+		if errors.Is(err, errNativePlanInputMaterializationLimit) {
+			return nil, nil, errNativePlanInputMaterializationLimit
+		}
+		return nil, nil, fmt.Errorf("unresolved_workflow_inputs")
 	}
 	if nativePlanCredentialMaterial(resolved) {
-		return nil, fmt.Errorf("input_identity_unverified")
+		return nil, nil, fmt.Errorf("input_identity_unverified")
 	}
 	// Build every capture view from these exact owned/hashed bytes, once.
 	for i := range sources {
@@ -125,11 +139,11 @@ func (c *NativePlanCapture) Inspect(ctx context.Context, ref string) (*NativePla
 	}
 	skills, err := capturedOwnedPlanSkills(ctx, w, resolved, sources, selection)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
-	return nativePlanOccurrences(ctx, closure, files, ref, resolved, selection.Inputs, skills, selection.Workspace, bundle, materialization)
+	plan, err := nativePlanOccurrences(ctx, closure, files, ref, resolved, selection.Inputs, skills, selection.Workspace, bundle, materialization)
+	return plan, resolved, err
 }
 
 // ReadFile returns only an explicitly captured regular file, detached from the

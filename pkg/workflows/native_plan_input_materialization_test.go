@@ -332,7 +332,7 @@ func TestNativePlanCapturedInputChainsStaySupported(t *testing.T) {
 			if err != nil {
 				t.Fatal("tiny root default failed before doubling", err)
 			}
-			limited, err := nativePlanOccurrences(t.Context(), all, files, "workflows/call0.yml", resolved, nil, "/workspace", nil, materialization)
+			limited, err := nativePlanOccurrences(t.Context(), all, files, "workflows/call0.yml", resolved, nil, nil, "/workspace", nil, materialization)
 			if err != nil || limited == nil || len(limited.Tasks) != 1 || limited.Tasks[0].Reason != "input_materialization_limit" || limited.Tasks[0].Definition != nil || limited.Tasks[0].Output != nil {
 				t.Fatal("parsed doubling chain escaped shared prospective bound", kind, limited, err)
 			}
@@ -360,7 +360,7 @@ func TestNativePlanInputFanoutSharesRequestAllowance(t *testing.T) {
 			if kind == "one-short" {
 				materialization.inputValues.remaining--
 			}
-			plan, err := nativePlanOccurrences(t.Context(), all, files, entry, map[string]any{"payload": "x"}, nil, "/workspace", nil, materialization)
+			plan, err := nativePlanOccurrences(t.Context(), all, files, entry, map[string]any{"payload": "x"}, nil, nil, "/workspace", nil, materialization)
 			if err != nil || plan == nil || len(plan.Tasks) != 2 || plan.Tasks[0].Definition == nil || plan.Tasks[0].Reason != "" {
 				t.Fatal("fanout failed before bounded invocation", plan, err)
 			}
