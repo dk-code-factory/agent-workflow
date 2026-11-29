@@ -143,10 +143,11 @@ func TestDispatcherControllerPreparationAndRetainedProjection(t *testing.T) {
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store, err = workflows.OpenSQLite(store.Dir)
+	reopened, err := workflows.OpenSQLite(store.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	store = reopened
 	if _, err = store.DispatchRequest(t.Context(), "missing"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal("missing request did not remain missing", err)
 	}
