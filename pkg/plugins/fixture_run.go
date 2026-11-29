@@ -213,7 +213,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 	if err != nil {
 		return result, err
 	}
-	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports}
+	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports, ResolveSkillPackage: ResolveSkillPackage}
 	e.Capacity = &workflows.Capacity{Slots: e.Slots}
 	engine := &fixtureEngine{dir: dir, executor: e, ports: ports}
 	e.RoleRunner = func(raw json.RawMessage) (workflows.AgentRunner, error) { return engine.restore(raw) }
