@@ -243,14 +243,16 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 		ec.skillText = textContexts[0]
 	}
 	plan, err := buildSkillInvocationWithContract(step, binding, selection, ec, func() (string, error) {
+		text, err := skillInvocationWorkspaceText(step, ec)
+		if err != nil { return "", err }
 		if ec.skillText != nil {
-			return ec.skillText.workspace(workspace, task.Workspace)
+			return ec.skillText.workspace(workspace, text)
 		}
-		if task.Workspace != "" {
-			if path.IsAbs(task.Workspace) {
-				return path.Clean(task.Workspace), nil
+		if text != "" {
+			if path.IsAbs(text) {
+				return path.Clean(text), nil
 			}
-			return path.Join(workspace, task.Workspace), nil
+			return path.Join(workspace, text), nil
 		}
 		return workspace, nil
 	}, func() (*AgentOutputContract, error) { return task.Output, nil })

@@ -82,14 +82,18 @@ new constructions remain charged even when interning finds an equal string.
 An occurrence that cannot reserve its construction has reason
 `skill_text_materialization_limit`. This accounting bounds selected-text
 materialization, not process RSS or all plan memory. Individual rendered skill
-controls retain their existing 64 KiB limit.
+controls retain their existing 64 KiB limit. Both inspection and execution admit
+authored workspace text with this rule before joining the declared base. Report
+construction reuses the admitted selected workspace for role-scope checks without
+joining it again.
 
 Declared inputs must contain bounded plain JSON values. Custom Go JSON
 marshalers, excessive depth/size, secret/unclassified inputs and common
 credential-literal forms are rejected before any public source identities.
 The guard checks decoded strings and map keys before JSON escaping, including
-captured source paths. This conservative literal guard does not discover every possible secret and
-does not replace the explicit nonsecret contract. Execution retains its own
+declared inputs after workflow defaults are resolved, and captured source paths.
+This conservative literal guard does not discover every possible secret and does
+not replace the explicit nonsecret contract. Execution retains its own
 configured-credential checks, durable storage and native preflight.
 
 Identities use the fixed policy revision, domain-separated SHA256 over canonical

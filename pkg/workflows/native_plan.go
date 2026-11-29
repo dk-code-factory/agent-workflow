@@ -105,6 +105,9 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	if err != nil {
 		return nil, fmt.Errorf("unresolved_workflow_inputs")
 	}
+	if nativePlanCredentialMaterial(resolved) {
+		return nil, fmt.Errorf("input_identity_unverified")
+	}
 	ownedSources := make([]NativePlanSource, len(sources))
 	for i, source := range sources {
 		ownedSources[i] = source

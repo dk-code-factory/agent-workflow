@@ -684,30 +684,25 @@ func buildSkillInvocationWithContract(step Step, binding *SkillBinding, selectio
 	return plan, nil
 }
 
+// Both adapters admit the authored workspace before resolving it against their
+// base. Inspection still supplies identities without ambient path discovery.
+func skillInvocationWorkspaceText(step Step, expressionCtx expressionContext) (string, error) {
+	value := step.With["workspace"]
+	if value == nil { return "", nil }
+	text, ok := value.(string)
+	if !ok { return "", fmt.Errorf("skill workspace must resolve from admitted text") }
+	return admitSkillText(text, expressionCtx)
+}
+
 func skillInvocationWorkspace(base string, step Step, expressionCtx expressionContext) (string, error) {
-	var err error
+	text, err := skillInvocationWorkspaceText(step, expressionCtx)
+	if err != nil { return "", err }
 	workspace := base
-	if value, ok := step.With["workspace"]; ok && value != nil {
-		text, ok := value.(string)
-		if !ok {
-			return "", fmt.Errorf("skill workspace must resolve from admitted text")
-		}
-		text, err = admitSkillText(text, expressionCtx)
-		if err != nil {
-			return "", err
-		}
-		if text != "" {
-			if filepath.IsAbs(text) {
-				workspace = text
-			} else {
-				workspace = filepath.Join(base, text)
-			}
-		}
+	if text != "" {
+		if filepath.IsAbs(text) { workspace = text } else { workspace = filepath.Join(base, text) }
 	}
 	workspace, err = filepath.Abs(workspace)
-	if err != nil {
-		return "", err
-	}
+	if err != nil { return "", err }
 	return workspace, nil
 }
 

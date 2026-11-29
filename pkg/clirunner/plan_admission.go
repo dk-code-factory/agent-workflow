@@ -255,6 +255,8 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		}
 	}
 	report.Admitted = len(plan.Tasks) > 0
+	var roleWorkspace string
+	roleWorkspaceReady := false
 	for _, task := range plan.Tasks {
 		if task.Skill != nil {
 			binding, err := plan.SkillBinding(task.SkillBinding)
@@ -274,14 +276,11 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 			if err != nil {
 				evidence.Reason = "unsupported_native_role"
 			} else {
-				evidence.Workspace = planRoleWorkspace(request, role)
-				roleWorkspace := evidence.Workspace
-				if task.Workspace != "" {
-					evidence.Workspace = task.Workspace
-					if !path.IsAbs(evidence.Workspace) {
-						evidence.Workspace = path.Join(request.Workspace, evidence.Workspace)
-					}
+				if !roleWorkspaceReady {
+					roleWorkspace = planRoleWorkspace(request, role)
+					roleWorkspaceReady = true
 				}
+				evidence.Workspace = planOccurrenceWorkspace(request.Workspace, roleWorkspace, task)
 				if strings.ContainsAny(evidence.Workspace, "\x00\\") || !workerWorkspaceWithinScope(roleWorkspace, evidence.Workspace) {
 					evidence.Reason = "unsupported_workspace_controls"
 				} else {
@@ -327,6 +326,15 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		}
 	}
 	return report
+}
+
+// Selected workspaces have already passed shared admission and request-wide
+// construction accounting. Reuse their immutable text before scope checks.
+func planOccurrenceWorkspace(base, roleWorkspace string, task workflows.NativePlanTask) string {
+	if task.Skill != nil { return task.Skill.Workspace }
+	if task.Workspace == "" { return roleWorkspace }
+	if path.IsAbs(task.Workspace) { return task.Workspace }
+	return path.Join(base, task.Workspace)
 }
 
 func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflows.NativePlanTask) PlanOccurrenceEvidence {
