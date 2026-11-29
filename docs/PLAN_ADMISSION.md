@@ -60,14 +60,22 @@ and child text can reference declared inputs through the existing restricted
 input-expression rules. Exact selected-role admission then assigns the actual
 profile; read-only task policy, repairs and unsupported children or grants
 remain rejected. `selected_skill` reports the binding, profile, retained resource
-identities, effective child controls and continuation requirement. Argument and
-child text use digests rather than echoes. A default sibling has no selected
+identities, effective child controls and continuation requirement. Each occurrence
+carries a `binding_ref`; `skill_bindings` stores complete binding headers and
+membership bitsets against one interned asset-entry table. Hydration recovers
+the exact sorted manifest, including content digests and modes. Repeated and
+aliased selections retain one captured byte set and share immutable evidence;
+occurrence controls and hydrated manifests remain detached. Different resource
+projections also use bitsets rather than repeating full entry arrays. These
+report references are comparison data and never execution authority. Argument
+and child text use digests rather than echoes. A default sibling has no selected
 binding. Run-owner fields are storage metadata and remain absent in inspection.
 
 Declared inputs must contain bounded plain JSON values. Custom Go JSON
 marshalers, excessive depth/size, secret/unclassified inputs and common
 credential-literal forms are rejected before any public source identities.
-This conservative literal guard does not discover every possible secret and
+The guard checks decoded strings and map keys before JSON escaping, including
+captured source paths. This conservative literal guard does not discover every possible secret and
 does not replace the explicit nonsecret contract. Execution retains its own
 configured-credential checks, durable storage and native preflight.
 

@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,8 +31,39 @@ type NativePlanSelection struct {
 var nativePlanCredential = regexp.MustCompile(`(?i)(sk-(?:ant-)?[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|bearer[ \t]+[a-z0-9._~-]{12,})`)
 
 func nativePlanCredentialMaterial(value any) bool {
-	raw, err := json.Marshal(value)
-	return err != nil || nativePlanCredential.Match(raw)
+	var inspect func(any, int) bool
+	inspect = func(value any, depth int) bool {
+		if depth > 64 {
+			return true
+		}
+		switch value := value.(type) {
+		case nil, bool, float64, float32, int, int64, int32, uint, uint64, uint32, json.Number:
+			return false
+		case string:
+			return nativePlanCredential.MatchString(value)
+		case []string:
+			for _, item := range value {
+				if inspect(item, depth+1) { return true }
+			}
+		case []any:
+			for _, item := range value {
+				if inspect(item, depth+1) { return true }
+			}
+		case map[string]any:
+			for key, item := range value {
+				if inspect(key, depth+1) || inspect(item, depth+1) { return true }
+			}
+		case NativePlanSelection:
+			if inspect(value.Workspace, depth+1) || inspect(value.Inputs, depth) { return true }
+			for _, skill := range value.Skills {
+				if inspect(skill.Input, depth+1) || inspect(skill.Prefix, depth+1) { return true }
+			}
+		default:
+			return true
+		}
+		return false
+	}
+	return inspect(value, 0)
 }
 
 // Reject non-JSON Go objects before encoding: a custom Marshaler is executable
@@ -89,12 +121,12 @@ func nativePlanSelection(options []NativePlanSelection) (NativePlanSelection, er
 	if !nativePlanInputBounds(selection.Inputs, 0, &budget) {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
 	}
+	if nativePlanCredentialMaterial(selection) {
+		return NativePlanSelection{}, fmt.Errorf("input_identity_unverified")
+	}
 	raw, err := json.Marshal(selection)
 	if err != nil || len(raw) > 1<<20 || len(selection.Skills) > 128 {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
-	}
-	if nativePlanCredentialMaterial(selection) {
-		return NativePlanSelection{}, fmt.Errorf("input_identity_unverified")
 	}
 	if err := decodeJSONWithNumbers(raw, &selection); err != nil {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
@@ -103,7 +135,22 @@ func nativePlanSelection(options []NativePlanSelection) (NativePlanSelection, er
 }
 
 func capturedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any, sources []NativePlanSource, selection NativePlanSelection) (map[string]*SkillSource, error) {
+	// Own original bytes once, independently of caller buffers and capture
+	// aliases. Prefix views only borrow this request's private immutable data.
+	owned := make([]NativePlanSource, len(sources))
+	for i, source := range sources {
+		if ctx.Err() != nil { return nil, fmt.Errorf("canceled") }
+		owned[i] = source
+		owned[i].Input.Data = bytes.Clone(source.Input.Data)
+	}
+	return capturedOwnedPlanSkills(ctx, w, inputs, owned, selection)
+}
+
+// The caller has already frozen/validated the source bytes. No views escape
+// inspection except through detached controls and manifest hydration.
+func capturedOwnedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any, owned []NativePlanSource, selection NativePlanSelection) (map[string]*SkillSource, error) {
 	out := map[string]*SkillSource{}
+	byPrefix := map[string]*SkillSource{}
 	for _, capture := range selection.Skills {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("canceled")
@@ -116,9 +163,13 @@ func capturedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any,
 		if err := decodeSkillValue(inputs[capture.Input], &reference); err != nil || reference.Directory == "" || reference.Package != nil || !path.IsAbs(reference.Directory) || path.Clean(reference.Directory) != reference.Directory || strings.ContainsAny(reference.Directory, "\x00\\") || containsExpression(reference.Directory) {
 			return nil, fmt.Errorf("unresolved_skill_reference")
 		}
+		if source := byPrefix[prefix]; source != nil {
+			out[capture.Input] = source
+			continue
+		}
 		var entries []AssetInput
 		var name string
-		for _, source := range sources {
+		for _, source := range owned {
 			if !strings.HasPrefix(source.Input.Path, prefix+"/") {
 				continue
 			}
@@ -142,16 +193,19 @@ func capturedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any,
 		if err != nil {
 			return nil, fmt.Errorf("invalid_skill_capture")
 		}
-		source, err := NewSkillSource(name, "skills/"+name+"/SKILL.md", digest, entries)
-		if err != nil {
+		// NewSkillSource remains an owning external constructor. These private
+		// views already refer to owned bytes and must not copy them per alias.
+		source := &SkillSource{Name: name, Entry: "skills/"+name+"/SKILL.md", SourceDigest: digest, ContentDigest: digest, Entries: entries}
+		if err := validateSkillSource(source); err != nil {
 			return nil, fmt.Errorf("invalid_skill_capture")
 		}
 		out[capture.Input] = source
+		byPrefix[prefix] = source
 	}
 	return out, nil
 }
 
-func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePlanTask, sources map[string]*SkillSource, inputs map[string]any, workspace string) (*SkillInvocation, error) {
+func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePlanTask, sources map[string]*SkillSource, inputs map[string]any, workspace string, projections *nativePlanSkillProjections) (*SkillInvocation, error) {
 	selection, err := parseSkillSelection(step.With["skill"])
 	if err != nil || selection == nil || w.On.WorkflowCall == nil || w.On.WorkflowCall.Inputs[selection.Input].Type != "skill" {
 		return nil, fmt.Errorf("invalid_skill_selection")
@@ -160,20 +214,14 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 	if source == nil {
 		return nil, fmt.Errorf("missing_skill_capture")
 	}
-	entries, err := projectSkillAssets(source, selection)
-	if err != nil {
-		return nil, fmt.Errorf("invalid_skill_resources")
-	}
-	bundle, _, _, err := describeAssetSource(ctx, entries)
-	if err != nil {
-		return nil, fmt.Errorf("invalid_skill_resources")
-	}
+	binding, err := projections.binding(ctx, source, selection)
+	if err != nil { return nil, fmt.Errorf("invalid_skill_resources") }
 	// Captured inspection has a declared workspace identity, never an ambient CWD.
 	if !path.IsAbs(workspace) || path.Clean(workspace) != workspace {
 		return nil, fmt.Errorf("invalid_workspace_identity")
 	}
 	step.Definition = task.Definition
-	plan, err := buildSkillInvocationWithContract(step, skillBinding(source, bundle), selection, expressionContext{Inputs: inputs}, func() (string, error) {
+	plan, err := buildSkillInvocationWithContract(step, binding, selection, expressionContext{Inputs: inputs}, func() (string, error) {
 		if task.Workspace != "" {
 			if path.IsAbs(task.Workspace) {
 				return path.Clean(task.Workspace), nil
@@ -185,5 +233,8 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 	if err != nil {
 		return nil, fmt.Errorf("invalid_skill_controls")
 	}
+	// Complete manifest identities live in the private projection table. Each occurrence
+	// owns its compact header and mutable invocation controls independently.
+	plan.Binding = compactNativePlanSkillBinding(plan.Binding)
 	return plan, nil
 }

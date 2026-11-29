@@ -26,6 +26,7 @@ type NativePlanTask struct {
 	Workspace         string
 	Turns             int
 	Reason            string
+	SkillBinding      string
 	Skill             *SkillInvocation
 	SkillDefaultModel bool
 }
@@ -35,6 +36,7 @@ type NativePlanTask struct {
 type NativePlan struct {
 	Sources *AssetBundle
 	Tasks   []NativePlanTask
+	skillProjections *nativePlanSkillProjections
 }
 
 // InspectNativePlan only reads supplied memory. Callers must establish that
@@ -103,11 +105,16 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	if err != nil {
 		return nil, fmt.Errorf("unresolved_workflow_inputs")
 	}
-	skills, err := capturedPlanSkills(ctx, w, resolved, sources, selection)
+	ownedSources := make([]NativePlanSource, len(sources))
+	for i, source := range sources {
+		ownedSources[i] = source
+		ownedSources[i].Input.Data = files[source.Input.Path]
+	}
+	skills, err := capturedOwnedPlanSkills(ctx, w, resolved, ownedSources, selection)
 	if err != nil {
 		return nil, err
 	}
-	result := &NativePlan{Sources: bundle}
+	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
 	for _, id := range jobs {
@@ -151,9 +158,11 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 					}
 					if task.Reason == "" && step.With["skill"] != nil {
 						task.SkillDefaultModel = task.Definition.Model == "" && step.With["model"] == nil
-						task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, resolved, selection.Workspace)
+						task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, resolved, selection.Workspace, result.skillProjections)
 						if err != nil {
 							task.Reason = err.Error()
+						} else {
+							task.SkillBinding = nativePlanSkillBindingID(task.Skill.Binding)
 						}
 					}
 					task.Coordinate = position

@@ -77,7 +77,8 @@ type PlanOccurrenceEvidence struct {
 // Free-text arguments and child prompts are bound through digests, not echoed.
 type PlanSkillEvidence struct {
 	Identity                     string                 `json:"identity"`
-	Binding                      workflows.SkillBinding `json:"binding"`
+	Binding                      workflows.SkillBinding `json:"-"`
+	BindingRef                   string                 `json:"binding_ref"`
 	Profile                      string                 `json:"profile"`
 	ArgumentsDigest              string                 `json:"arguments_digest"`
 	ChildrenDigest               string                 `json:"children_digest"`
@@ -106,6 +107,7 @@ type PlanAdmissionReport struct {
 	Roles              []PlanRoleEvidence       `json:"roles,omitempty"`
 	Occurrences        []PlanOccurrenceEvidence `json:"occurrences,omitempty"`
 	Diagnostics        []string                 `json:"diagnostics,omitempty"`
+	SkillBindings      *workflows.NativePlanSkillBindings `json:"skill_bindings,omitempty"`
 }
 
 func planDigest(value any) string {
@@ -254,6 +256,13 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	}
 	report.Admitted = len(plan.Tasks) > 0
 	for _, task := range plan.Tasks {
+		if task.Skill != nil {
+			binding, err := plan.SkillBinding(task.SkillBinding)
+			if err != nil { return fail("invalid_skill_binding") }
+			invocation := *task.Skill
+			invocation.Binding = *binding
+			task.Skill = &invocation
+		}
 		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason}
 		if task.Reason != "" || task.Skill != nil {
 			evidence.Skill = "unverified"
@@ -278,6 +287,16 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 					evidence = inspectNativeOccurrence(evidence, role, task)
 				}
 			}
+		}
+		if skill := evidence.SelectedSkill; skill != nil {
+			binding := skill.Binding
+			compact := binding
+			assets := *binding.Assets
+			assets.Entries = nil
+			compact.Assets = &assets
+			if report.SkillBindings == nil { report.SkillBindings = &workflows.NativePlanSkillBindings{} }
+			skill.BindingRef = report.SkillBindings.Add(binding)
+			skill.Binding = compact
 		}
 		if evidence.Status == "admitted" && report.EngineIdentity == "unverified" {
 			evidence.Status, evidence.Reason = "unadmitted", "engine_identity_unverified"

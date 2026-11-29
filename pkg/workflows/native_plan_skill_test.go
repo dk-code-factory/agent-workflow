@@ -154,7 +154,7 @@ func TestNativePlanSelectedSkillRetainsMaterializationGuards(t *testing.T) {
 			selected := w.Jobs["review"].Steps[0]
 			selected.With["output"] = nil
 			first.Output.RepairAttempts = 1
-			if _, err := nativePlanSkill(t.Context(), w, selected, first, captured, selection.Inputs, selection.Workspace); err == nil || err.Error() != "invalid_skill_controls" {
+			if _, err := nativePlanSkill(t.Context(), w, selected, first, captured, selection.Inputs, selection.Workspace, newNativePlanSkillProjections()); err == nil || err.Error() != "invalid_skill_controls" {
 				t.Fatal("skill construction reparsed raw output instead of using the validated contract", err)
 			}
 		})

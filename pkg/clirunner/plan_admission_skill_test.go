@@ -45,13 +45,15 @@ func TestInspectPlanSelectedSkillBindsSharedControls(t *testing.T) {
 		t.Fatal("selected skill lost exact role/default-model/workspace controls", occurrence)
 	}
 	role := Agent{Provider: "claude-sdk", Tools: []string{"Read"}}
-	plan := &workflows.SkillInvocation{Version: 1, Binding: skill.Binding, Model: occurrence.Model, Arguments: "Review the captured proposal", Resources: []string{"note.txt"}, Workspace: request.Workspace}
+	binding, err := report.SkillBindings.Binding(skill.BindingRef)
+	if err != nil { t.Fatal(err) }
+	plan := &workflows.SkillInvocation{Version: 1, Binding: *binding, Model: occurrence.Model, Arguments: "Review the captured proposal", Resources: []string{"note.txt"}, Workspace: request.Workspace}
 	shared, err := admitSkillTaskControls(role, plan)
 	if err != nil || skill.Identity != planDigest(shared) || skill.ArgumentsDigest != planDigest(plan.Arguments) {
 		t.Fatal("inspection disagreed with execution's shared skill rule", skill, shared, err)
 	}
 	paths := []string{}
-	for _, entry := range skill.Binding.Assets.Entries {
+	for _, entry := range binding.Assets.Entries {
 		paths = append(paths, entry.Path)
 	}
 	if !reflect.DeepEqual(paths, []string{".claude-plugin/plugin.json", "skills/review/SKILL.md", "skills/review/note.txt"}) {
