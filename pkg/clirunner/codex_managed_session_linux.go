@@ -187,6 +187,9 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 		if cmd.ProcessState != nil && (cmd.ProcessState.ExitCode() == 125 || cmd.ProcessState.ExitCode() < 0) {
 			returnErr = errors.Join(returnErr, fmt.Errorf("%w: %v", process.ErrCleanup, waitErr))
 		}
+		if cmd.ProcessState != nil {
+			returnErr = errors.Join(returnErr, managedContainerRejectionAfterWait(ctx, parent, containerOwner, identity, &stderr, cmd.ProcessState.ExitCode()))
+		}
 	}()
 	interrupt := func(failure error) { cancel(failure); _ = control.interrupt() }
 	handle := func(callbackCtx context.Context, frame rpcFrame) (any, error) {

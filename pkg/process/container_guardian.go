@@ -42,7 +42,8 @@ func init() {
 	}
 	code, err := RunContainerWorkload(context.Background(), os.Args[2], os.Args[3], os.Args[5:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "container lifetime or cleanup could not be confirmed")
+		fmt.Fprintln(os.Stderr, managedContainerLifetimeFailure)
+		writeManagedImageRejection(os.Stderr, err, os.Args[3])
 		os.Exit(125)
 	}
 	os.Exit(code)
