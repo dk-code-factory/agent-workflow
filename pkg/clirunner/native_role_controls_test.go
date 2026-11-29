@@ -3,6 +3,8 @@ package clirunner
 import (
 	"reflect"
 	"testing"
+
+	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
 func TestNativeTaskRoleReasonsPreserveProductionDiagnostics(t *testing.T) {
@@ -45,7 +47,13 @@ func TestSharedConfigControlsRetainStrictCleanupAndInstructions(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(role.Execution, cfg.Execution) {
 		t.Fatal("role did not inherit original strict execution controls", role, err)
 	}
-	role, err = applyRoleInstruction(role, []byte("Captured role instructions.\n"))
+	budget := workflows.MaxHelperBytes
+	role, err = loadRoleInstructions(t.Context(), role, func(resource string) ([]byte, error) {
+		if resource != "role.md" {
+			t.Fatalf("instruction source changed: %q", resource)
+		}
+		return []byte("Captured role instructions.\n"), nil
+	}, &budget)
 	if err != nil || role.InstructionText != "Captured role instructions.\n\n" || role.Model != original.Model || !reflect.DeepEqual(role.Tools, original.Tools) || !reflect.DeepEqual(role.Instructions, original.Instructions) {
 		t.Fatal("shared instruction capture changed role controls or source bytes", role, err)
 	}

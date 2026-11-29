@@ -11,13 +11,17 @@ import (
 var idPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 func Validate(w *Workflow) error {
+	return validateWorkflow(w, validateNamedSchemas, validateStepOutput, validateContainerProtocol, validateResultReferences)
+}
+
+func validateWorkflow(w *Workflow, schemas func(*Workflow) error, output func(*Workflow, Step) error, protocol func(*Workflow, string, Step) error, references func(*Workflow) error, orderedJobs ...[]string) error {
 	if w == nil || len(w.Jobs) == 0 {
 		return fmt.Errorf("at least one job is required")
 	}
 	if _, err := persistentStateDeclarations(w.PersistentState); err != nil {
 		return err
 	}
-	if err := validateNamedSchemas(w); err != nil {
+	if err := schemas(w); err != nil {
 		return err
 	}
 	if len(w.Gates) != 0 {
@@ -35,7 +39,16 @@ func Validate(w *Workflow) error {
 			}
 		}
 	}
-	for id, job := range w.Jobs {
+	var jobIDs []string
+	if len(orderedJobs) != 0 {
+		jobIDs = orderedJobs[0]
+	} else {
+		for id := range w.Jobs {
+			jobIDs = append(jobIDs, id)
+		}
+	}
+	for _, id := range jobIDs {
+		job := w.Jobs[id]
 		if !idPattern.MatchString(id) {
 			return fmt.Errorf("invalid job id %q", id)
 		}
@@ -84,7 +97,7 @@ func Validate(w *Workflow) error {
 		if err := validateLifecycleShape(job.Steps, 0, &count); err != nil {
 			return fmt.Errorf("job %s: %w", id, err)
 		}
-		if err := validateStepSequence(w, id, FlattenSteps(job.Steps)); err != nil {
+		if err := validateStepSequence(w, id, FlattenSteps(job.Steps), output, protocol); err != nil {
 			return err
 		}
 
@@ -93,7 +106,7 @@ func Validate(w *Workflow) error {
 	if err != nil {
 		return err
 	}
-	return validateResultReferences(w)
+	return references(w)
 }
 
 func stepID(step Step, i int) string {
@@ -141,7 +154,7 @@ func topoJobs(jobs map[string]Job) ([]string, error) {
 	return order, nil
 }
 
-func validateStepSequence(w *Workflow, id string, steps []Step) error {
+func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func(*Workflow, Step) error, protocol func(*Workflow, string, Step) error) error {
 	seen := map[string]bool{}
 	for i, step := range steps {
 		sid := stepID(step, i)
@@ -160,7 +173,7 @@ func validateStepSequence(w *Workflow, id string, steps []Step) error {
 		if step.Reuse != nil {
 			sid += fmt.Sprintf(" (definition %s, instance %s, use line %d)", step.Reuse.Definition, step.Reuse.Instance, step.Reuse.UseLine)
 		}
-		if err := validateContainerProtocol(w, id, step); err != nil {
+		if err := protocol(w, id, step); err != nil {
 			return fmt.Errorf("job %s step %s: %w", id, sid, err)
 		}
 		if isStepBlock(step) {
@@ -202,11 +215,7 @@ func validateStepSequence(w *Workflow, id string, steps []Step) error {
 					return fmt.Errorf("step %s: unsupported command parameter %q", sid, key)
 				}
 			}
-			output, err := resolveNamedOutput(w, step.With["output"])
-			if err != nil {
-				return err
-			}
-			if _, err = ParseAgentOutputContract(output); err != nil {
+			if err := outputCheck(w, step); err != nil {
 				return err
 			}
 			if step.Run != "" && (step.Shell == "" && w.Jobs[id].Container == nil || len(step.Argv) > 0) {
@@ -324,23 +333,28 @@ func validateStepSequence(w *Workflow, id string, steps []Step) error {
 		if step.With["prompt"] == nil && step.With["message"] == nil {
 			return fmt.Errorf("step %s requires prompt or message", sid)
 		}
-		output, err := resolveNamedOutput(w, step.With["output"])
-		if err == nil {
-			err = validateCompletionContract(step, output)
-		}
-		if err == nil {
-			_, err = ParseAgentOutputContract(output)
-		}
-		if err != nil {
+		if err := outputCheck(w, step); err != nil {
 			return fmt.Errorf("jobs.%s.steps.%s.with.output: %w", id, sid, err)
 		}
 	}
 	for _, step := range steps {
 		for _, list := range [][]Step{step.OnResult, step.OnComplete, step.OnIncomplete, step.OnError, step.OnFailure, step.Finally} {
-			if err := validateStepSequence(w, id, list); err != nil {
+			if err := validateStepSequence(w, id, list, outputCheck, protocol); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// Keep ordinary validation's resolution, completion check and parser ordering.
+func validateStepOutput(w *Workflow, step Step) error {
+	output, err := resolveNamedOutput(w, step.With["output"])
+	if err == nil && step.Uses == "agent/run" {
+		err = validateCompletionContract(step, output)
+	}
+	if err == nil {
+		_, err = ParseAgentOutputContract(output)
+	}
+	return err
 }

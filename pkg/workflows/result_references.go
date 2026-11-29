@@ -8,6 +8,10 @@ import (
 )
 
 func validateResultReferences(w *Workflow) error {
+	return validateResultReferencesWith(w, resolveNamedOutput)
+}
+
+func validateResultReferencesWith(w *Workflow, resolveOutput func(*Workflow, any) (any, error)) error {
 	stepIndexes := make(map[string]map[string]bool, len(w.Jobs))
 	dependencies := make(map[string]map[string]bool, len(w.Jobs))
 	strictScopes := make(map[string]bool, len(w.Jobs))
@@ -101,7 +105,7 @@ func validateResultReferences(w *Workflow) error {
 			local := copyStepScope(inherited)
 			for index, source := range steps {
 				sid := stepID(source, index)
-				step, err := resolveReferenceStep(w, source)
+				step, err := resolveReferenceStepWith(w, source, resolveOutput)
 				if err != nil {
 					return fmt.Errorf("%s.%s.with.output: %w", path, sid, err)
 				}
@@ -143,7 +147,7 @@ func validateResultReferences(w *Workflow) error {
 				}
 				with := step.With
 				if (strings.HasPrefix(step.Uses, "agent/") || step.Conversation != nil) && step.With["output"] != nil {
-					output, err := resolveNamedOutput(w, step.With["output"])
+					output, err := resolveOutput(w, step.With["output"])
 					if err != nil {
 						return fmt.Errorf("%s.steps.%s.with.output: %w", prefix, sid, err)
 					}
@@ -210,12 +214,16 @@ func validateResultReferences(w *Workflow) error {
 }
 
 func resolveReferenceStep(w *Workflow, source Step) (Step, error) {
+	return resolveReferenceStepWith(w, source, resolveNamedOutput)
+}
+
+func resolveReferenceStepWith(w *Workflow, source Step, resolveOutput func(*Workflow, any) (any, error)) (Step, error) {
 	step, err := normalizeAgentStep(source)
 	if err != nil {
 		return step, err
 	}
 	if strings.HasPrefix(step.Uses, "agent/") && step.With["output"] != nil {
-		output, err := resolveNamedOutput(w, step.With["output"])
+		output, err := resolveOutput(w, step.With["output"])
 		if err != nil {
 			return step, err
 		}

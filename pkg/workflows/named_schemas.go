@@ -14,18 +14,18 @@ func resolveNamedOutput(w *Workflow, raw any) (any, error) {
 	if !ok {
 		return raw, nil
 	}
-	name, ok := output["schema"].(string)
-	if !ok {
-		return raw, nil
+	schema, named, err := namedOutputSchema(w, output)
+	if err != nil {
+		return nil, err
 	}
-	schema, exists := w.Schemas[name]
-	if !exists {
-		return nil, fmt.Errorf("schema: unknown workflow-local schema %q", name)
+	if !named {
+		return raw, nil
 	}
 	resolved := make(map[string]any, len(output))
 	for key, value := range output {
 		resolved[key] = value
 	}
+	name := output["schema"].(string)
 	// Normalize a private copy so concurrent consumers cannot share mutable maps.
 	copy, err := normalizeSchemaMap(schema)
 	if err != nil {
@@ -35,7 +35,24 @@ func resolveNamedOutput(w *Workflow, raw any) (any, error) {
 	return resolved, nil
 }
 
+// namedOutputSchema selects author bytes without normalizing or copying them.
+func namedOutputSchema(w *Workflow, output map[string]any) (map[string]any, bool, error) {
+	name, named := output["schema"].(string)
+	if !named {
+		return nil, false, nil
+	}
+	schema, exists := w.Schemas[name]
+	if !exists {
+		return nil, true, fmt.Errorf("schema: unknown workflow-local schema %q", name)
+	}
+	return schema, true, nil
+}
+
 func validateNamedSchemas(w *Workflow) error {
+	return validateNamedSchemasWith(w, nil)
+}
+
+func validateNamedSchemasWith(w *Workflow, preflight func(map[string]any) error) error {
 	names := make([]string, 0, len(w.Schemas))
 	for name := range w.Schemas {
 		names = append(names, name)
@@ -48,6 +65,11 @@ func validateNamedSchemas(w *Workflow) error {
 		}
 		if w.Schemas[name] == nil {
 			return fmt.Errorf("%s: expected a schema mapping", path)
+		}
+		if preflight != nil {
+			if err := preflight(w.Schemas[name]); err != nil {
+				return err
+			}
 		}
 		schema, err := normalizeSchemaMap(w.Schemas[name])
 		if err != nil {

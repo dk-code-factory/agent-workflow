@@ -2,6 +2,7 @@ package clirunner
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -101,24 +102,25 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.Controller.TempDirectory != "" && !filepath.IsAbs(cfg.Controller.TempDirectory) {
 		cfg.Controller.TempDirectory = filepath.Join(filepath.Dir(path), cfg.Controller.TempDirectory)
 	}
+	instructionBudget := workflows.MaxHelperBytes
 	for id, agent := range cfg.Agents {
 		agent, err = inheritRoleExecution(cfg, id, agent)
 		if err != nil {
 			return cfg, err
 		}
 
-		for _, resource := range agent.Instructions {
+		agent, err = loadRoleInstructions(context.Background(), agent, func(resource string) ([]byte, error) {
 			if !filepath.IsAbs(resource) {
 				resource = filepath.Join(filepath.Dir(path), resource)
 			}
 			b, err := os.ReadFile(resource)
 			if err != nil {
-				return cfg, fmt.Errorf("agent %s instructions: %w", id, err)
+				return nil, fmt.Errorf("agent %s instructions: %w", id, err)
 			}
-			agent, err = applyRoleInstruction(agent, b)
-			if err != nil {
-				return cfg, err
-			}
+			return b, nil
+		}, &instructionBudget)
+		if err != nil {
+			return cfg, err
 		}
 		if agent.ManagedBuild != nil {
 			if !filepath.IsAbs(agent.ManagedBuild.Manifest) {
@@ -201,11 +203,43 @@ func inheritRoleExecution(cfg Config, id string, agent Agent) (Agent, error) {
 	return agent, nil
 }
 
-func applyRoleInstruction(agent Agent, data []byte) (Agent, error) {
-	if len(data) > 1<<20 {
-		return agent, fmt.Errorf("instruction resource exceeds 1 MiB")
+// loadRoleInstructions bounds the complete expansion before allocating its text.
+// The shared config budget counts repeated references and every role's output.
+func loadRoleInstructions(ctx context.Context, agent Agent, read func(string) ([]byte, error), budget *int64) (Agent, error) {
+	total := int64(len(agent.InstructionText))
+	if total > *budget {
+		return agent, fmt.Errorf("expanded instructions exceed config budget")
 	}
-	agent.InstructionText += string(data) + "\n"
+	var resources [][]byte
+	for _, ref := range agent.Instructions {
+		if err := ctx.Err(); err != nil {
+			return agent, err
+		}
+		data, err := read(ref)
+		if err != nil {
+			return agent, err
+		}
+		if len(data) > 1<<20 {
+			return agent, fmt.Errorf("instruction resource exceeds 1 MiB")
+		}
+		if int64(len(data))+1 > *budget-total {
+			return agent, fmt.Errorf("expanded instructions exceed config budget")
+		}
+		total += int64(len(data)) + 1
+		resources = append(resources, data)
+	}
+	if err := ctx.Err(); err != nil {
+		return agent, err
+	}
+	var text strings.Builder
+	text.Grow(int(total))
+	text.WriteString(agent.InstructionText)
+	for _, data := range resources {
+		text.Write(data)
+		text.WriteByte('\n')
+	}
+	agent.InstructionText = text.String()
+	*budget -= total
 	return agent, nil
 }
 

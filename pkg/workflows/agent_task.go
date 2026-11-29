@@ -567,6 +567,24 @@ func nativeTaskFailureAcknowledged(message WorkerMessage) bool {
 		ack.RequestID == actionHash([]any{message.RequestID, "task-result-observed"}) && ack.Reason == "pipeline observed the durable task error" && ack.Evidence == actionHash(message.Result)
 }
 
+func agentTaskMessage(args map[string]any) (string, error) {
+	prompt := nativeString(args, "prompt")
+	if prompt == "" {
+		prompt = nativeString(args, "message")
+	}
+	if prompt == "" {
+		return "", fmt.Errorf("agent prompt is empty or not a string")
+	}
+	return prompt, nil
+}
+
+func agentTaskOutputPrompt(prompt string, contract *AgentOutputContract) string {
+	if contract != nil {
+		prompt += "\n\n" + contract.Instruction()
+	}
+	return prompt
+}
+
 // AgentTaskPrompt bounds the exact prompt sent to the provider, including typed input.
 func AgentTaskPrompt(prompt string, input any) (string, error) {
 	if input != nil {

@@ -384,20 +384,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 				if kind == "onResult" {
 					childStep.ID = fmt.Sprintf("%s/onResult/candidate_%d/%s", step.ID, ordinals[kind], sid)
 				}
-				if childStep.With == nil {
-					childStep.With = map[string]any{}
-				} else {
-					childStep.With = cloneJSONMap(childStep.With)
-				}
-				if childStep.Uses == "agent/run" && childStep.With["input"] == nil {
-					childStep.With["input"] = "${{ event }}"
-				}
-				if childStep.Uses == "agent/run" && (kind == "onError" || kind == "onIncomplete") && childStep.With["output"] == nil && step.With["output"] != nil {
-					childStep.With["output"] = cloneJSONValue(step.With["output"])
-				}
-				if kind == "onResult" && childStep.With["output"] == nil {
-					childStep.With["output"] = verdictOutput()
-				}
+				childStep = lifecycleStepControls(childStep, step.With["output"], kind)
 				childResult, childErr := e.executeLifecycleStep(hctx, childStep, local, slots, retry, true)
 				childResult.ID = sid
 				life.Handlers[kind] = append(life.Handlers[kind], childResult)
