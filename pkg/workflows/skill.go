@@ -688,21 +688,33 @@ func buildSkillInvocationWithContract(step Step, binding *SkillBinding, selectio
 // base. Inspection still supplies identities without ambient path discovery.
 func skillInvocationWorkspaceText(step Step, expressionCtx expressionContext) (string, error) {
 	value := step.With["workspace"]
-	if value == nil { return "", nil }
+	if value == nil {
+		return "", nil
+	}
 	text, ok := value.(string)
-	if !ok { return "", fmt.Errorf("skill workspace must resolve from admitted text") }
+	if !ok {
+		return "", fmt.Errorf("skill workspace must resolve from admitted text")
+	}
 	return admitSkillText(text, expressionCtx)
 }
 
 func skillInvocationWorkspace(base string, step Step, expressionCtx expressionContext) (string, error) {
 	text, err := skillInvocationWorkspaceText(step, expressionCtx)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	workspace := base
 	if text != "" {
-		if filepath.IsAbs(text) { workspace = text } else { workspace = filepath.Join(base, text) }
+		if filepath.IsAbs(text) {
+			workspace = text
+		} else {
+			workspace = filepath.Join(base, text)
+		}
 	}
 	workspace, err = filepath.Abs(workspace)
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	return workspace, nil
 }
 

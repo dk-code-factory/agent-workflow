@@ -331,9 +331,15 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 // Selected workspaces have already passed shared admission and request-wide
 // construction accounting. Reuse their immutable text before scope checks.
 func planOccurrenceWorkspace(base, roleWorkspace string, task workflows.NativePlanTask) string {
-	if task.Skill != nil { return task.Skill.Workspace }
-	if task.Workspace == "" { return roleWorkspace }
-	if path.IsAbs(task.Workspace) { return task.Workspace }
+	if task.Skill != nil {
+		return task.Skill.Workspace
+	}
+	if task.Workspace == "" {
+		return roleWorkspace
+	}
+	if path.IsAbs(task.Workspace) {
+		return task.Workspace
+	}
 	return path.Join(base, task.Workspace)
 }
 

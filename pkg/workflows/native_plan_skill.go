@@ -244,7 +244,9 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 	}
 	plan, err := buildSkillInvocationWithContract(step, binding, selection, ec, func() (string, error) {
 		text, err := skillInvocationWorkspaceText(step, ec)
-		if err != nil { return "", err }
+		if err != nil {
+			return "", err
+		}
 		if ec.skillText != nil {
 			return ec.skillText.workspace(workspace, text)
 		}
