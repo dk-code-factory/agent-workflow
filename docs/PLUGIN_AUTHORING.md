@@ -518,8 +518,10 @@ inputs:
 
 Resolution uses normal package capture and validates the exact digest, selected
 skill and resource containment. It does not fetch a registry or read host plugin
-installations. A changed package, relative root, unknown skill, symlink or resource
-outside the selected skill directory rejects admission before a worker turn.
+installations. A digest mismatch, relative root, unknown skill, symbolic link in
+the captured entries, or resource outside the selected skill directory rejects
+admission before a worker turn. The absolute package root may itself be a symbolic
+link.
 A selected resource must exist within the admitted skill; traversal paths reject.
 
 Reusable workflows and agent catalogs use the interpreter's original captured
