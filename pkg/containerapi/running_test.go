@@ -1,0 +1,120 @@
+package containerapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSelectedRunningRequiresKnownStateAndExactOwner(t *testing.T) {
+	for _, backend := range []string{"podman", "docker"} {
+		t.Run(backend, func(t *testing.T) {
+			for _, scenario := range []string{"running", "stopped", "absent", "missing-state", "null-state", "empty-state", "null-running", "malformed", "nonboolean", "foreign-owner", "foreign-id", "foreign-name", "api-unavailable", "daemon-changed"} {
+				t.Run(scenario, func(t *testing.T) {
+					state := `,"State":{"Running":false}`
+					switch scenario {
+					case "running":
+						state = `,"State":{"Running":true}`
+					case "missing-state":
+						state = ""
+					case "null-state":
+						state = `,"State":null`
+					case "empty-state":
+						state = `,"State":{}`
+					case "null-running":
+						state = `,"State":{"Running":null}`
+					case "nonboolean":
+						state = `,"State":{"Running":"false"}`
+					}
+					id, name, token := strings.Repeat("a", 64), "/owned", "ours"
+					if scenario == "foreign-id" {
+						id = strings.Repeat("b", 64)
+					}
+					if scenario == "foreign-name" {
+						name = "/another"
+					}
+					if scenario == "foreign-owner" {
+						token = "theirs"
+					}
+					raw := fmt.Sprintf(`{"Id":%q,"Name":%q,"Config":{"Labels":{"token":%q}}%s}`, id, name, token, state)
+					if scenario == "malformed" {
+						raw = "{"
+					}
+					var selection Selection
+					if backend == "podman" {
+						fixture, dir := ownedFixture(t)
+						selection = Selection{Transport: PodmanCLI, Executable: fixture.Runtime, Environment: []string{"PATH=" + os.Getenv("PATH")}}
+						runtime, err := Open(selection)
+						if err != nil {
+							t.Fatal(err)
+						}
+						selection.Identity, err = runtime.Identity(t.Context())
+						runtime.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(dir, "inspect.json"), []byte("["+raw+"]"), 0600); err != nil {
+							t.Fatal(err)
+						}
+						if scenario == "absent" || scenario == "api-unavailable" {
+							if err := os.WriteFile(filepath.Join(dir, "fail-inspect"), nil, 0600); err != nil {
+								t.Fatal(err)
+							}
+							if scenario == "api-unavailable" {
+								if err := os.WriteFile(filepath.Join(dir, "fail-list"), nil, 0600); err != nil {
+									t.Fatal(err)
+								}
+							}
+						}
+					} else {
+						selection = fakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
+							if r.Method != "GET" || r.URL.Path != "/containers/owned/json" {
+								t.Errorf("unexpected runtime call %s %s", r.Method, r.URL)
+								http.Error(w, "unexpected", 500)
+								return
+							}
+							if scenario == "absent" {
+								http.Error(w, `{"message":"No such container"}`, 404)
+							} else if scenario == "api-unavailable" {
+								http.Error(w, "unavailable", 500)
+							} else {
+								fmt.Fprint(w, raw)
+							}
+						})
+					}
+					if scenario == "daemon-changed" {
+						selection.Identity = "another-daemon"
+					}
+					owner := Owner{Selection: &selection, ID: strings.Repeat("a", 64), Name: "owned", Labels: map[string]string{"token": "ours"}}
+					// Missing state must not prevent the identity-only ownership check
+					// where that inspection was supported before Running was added.
+					if scenario == "empty-state" || scenario == "null-running" || backend == "podman" && (scenario == "missing-state" || scenario == "null-state") {
+						runtime, err := Open(selection)
+						if err != nil {
+							t.Fatal(err)
+						}
+						object, exists, err := VerifyOwned(t.Context(), runtime, owner)
+						runtime.Close()
+						if err != nil || !exists || object.RunningKnown {
+							encoded, _ := json.Marshal(object)
+							t.Fatalf("identity-only inspection changed: %s %v %v", encoded, exists, err)
+						}
+					}
+					running, err := Running(t.Context(), owner)
+					known := scenario == "running" || scenario == "stopped" || scenario == "absent"
+					if known {
+						if err != nil || running != (scenario == "running") {
+							t.Fatalf("known state lost: running=%v err=%v", running, err)
+						}
+					} else if err == nil {
+						t.Fatalf("unproven state accepted: running=%v", running)
+					}
+				})
+			}
+		})
+	}
+}

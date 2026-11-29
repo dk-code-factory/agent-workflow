@@ -20,7 +20,8 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 def build(args):
-    if args.output.exists() or args.output.is_symlink():
+    output = args.output.absolute()
+    if output.exists() or output.is_symlink():
         raise ValueError('container fixture requires a new owned output directory')
     if re.fullmatch(r'sha256:[0-9a-f]{64}', args.base_image) is None:
         raise ValueError('container fixture base requires a full local image ID')
@@ -48,8 +49,8 @@ def build(args):
     metadata = json.loads(subprocess.check_output([args.runtime, 'image', 'inspect', args.base_image], text=True, timeout=30))
     if len(metadata) != 1 or metadata[0]['Id'].removeprefix('sha256:') != args.base_image.removeprefix('sha256:') or metadata[0]['Architecture'] != 'amd64' or metadata[0]['Os'] != 'linux':
         raise ValueError('base image identity/platform differs')
-    args.output.mkdir(mode=0o700)
-    context = args.output / 'context'; context.mkdir()
+    output.mkdir(mode=0o700)
+    context = output / 'context'; context.mkdir()
     if manifest is not None:
         shutil.copyfile(binary, context / 'managed-codex'); (context / 'managed-codex').chmod(0o755)
     shutil.copytree(REPO / 'bridge/claude', context / 'bridge', ignore=shutil.ignore_patterns('*.test.mjs'))
@@ -83,8 +84,8 @@ await import('./production-bridge.mjs');
         dockerfile += 'COPY managed-codex /opt/agent-workflow/managed-codex\n'
     dockerfile += 'COPY production-guardian relay.mjs /opt/agent-workflow/fixture/\nCOPY guardian-fixture.sh /usr/local/bin/agent-workflow-guardian\nCOPY bridge /opt/agent-workflow/bridge\nUSER 65532:65532\nWORKDIR /workspace\n'
     (context / 'Dockerfile').write_text(dockerfile)
-    subprocess.run([args.runtime,'build','--pull=never','--network=none','--iidfile',str(args.output / 'image-id'),str(context)],check=True,timeout=300)
-    image_id = (args.output / 'image-id').read_text().strip()
+    subprocess.run([args.runtime,'build','--pull=never','--network=none','--iidfile',str(output / 'image-id'),str(context)],check=True,timeout=300)
+    image_id = (output / 'image-id').read_text().strip()
     if re.fullmatch(r'sha256:[0-9a-f]{64}', image_id) is None:
         raise ValueError('runtime returned an invalid immutable fixture image ID')
     negative_images = {}
@@ -95,7 +96,7 @@ await import('./production-bridge.mjs');
             'aliased-native':'USER 0:0\nRUN rm /opt/agent-workflow/managed-codex && ln -s /bin/true /opt/agent-workflow/managed-codex\nUSER 65532:65532\n',
             'wrong-build-label':'LABEL agent-workflow.managed-build="' + '0'*64 + '"\n',
         }.items():
-            negative = args.output / name
+            negative = output / name
             negative.mkdir()
             (negative / 'Dockerfile').write_text('FROM ' + image_id + '\n' + change)
             subprocess.run([args.runtime,'build','--pull=never','--network=none','--iidfile',str(negative / 'image-id'),str(negative)],check=True,timeout=120)
@@ -106,7 +107,7 @@ await import('./production-bridge.mjs');
     receipt = {'schema':1,'image_id':image_id,'base_image':args.base_image,'kind':'both-native' if manifest else 'SDK-only','native_manifest_sha256':digest(args.manifest) if manifest else None,'native_binary_sha256':manifest['binary_sha256'] if manifest else None,'build_id':manifest['build_id'] if manifest else None,'labels':labels,
                'guardian_sha256':digest(context / 'production-guardian'),'relay_sha256':digest(context / 'relay.mjs'),'bridge_sha256':original_bridge_sha,'fixture_bridge_sha256':digest(context / 'bridge/bridge.mjs'),
                'negative_images':negative_images,'source_head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip(),'executed':False}
-    (args.output / 'fixture-image.json').write_text(json.dumps(receipt,indent=2)+'\n')
+    (output / 'fixture-image.json').write_text(json.dumps(receipt,indent=2)+'\n')
     print(json.dumps(receipt,indent=2))
 
 def main():

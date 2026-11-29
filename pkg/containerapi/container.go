@@ -234,6 +234,9 @@ func Running(ctx context.Context, owner Owner) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if exists && !object.RunningKnown {
+			return false, fmt.Errorf("container running state is unknown")
+		}
 		return exists && object.Running, nil
 	}
 	id, exists, err := Inspect(ctx, owner)

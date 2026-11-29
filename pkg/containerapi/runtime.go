@@ -49,6 +49,8 @@ type Object struct {
 	ID, Name string
 	Labels   map[string]string
 	Running  bool
+	// RunningKnown distinguishes an explicit state from omitted runtime metadata.
+	RunningKnown bool
 }
 type ExecStatus struct {
 	ID, ContainerID string
