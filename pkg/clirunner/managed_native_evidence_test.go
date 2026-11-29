@@ -31,7 +31,6 @@ import (
 
 const nativeEvidenceRows = 4096
 const nativeEvidenceBytes = 8 << 20
-
 type nativeEvidenceUsage struct {
 	Input         *int64 `json:"input_tokens,omitempty"`
 	Output        *int64 `json:"output_tokens,omitempty"`
@@ -274,7 +273,6 @@ type managedNativeEvidence struct {
 	err      error
 	closed   bool
 }
-
 var managedNativeCollectors sync.Map
 
 func newManagedNativeEvidence(t *testing.T, root string) *managedNativeEvidence {
@@ -346,7 +344,7 @@ func captureManagedNativeTurn(ctx context.Context, runner *Runner, req workflows
 	if err = c.add(row); err != nil {
 		return err
 	}
-	return nil // SQL/native files are captured only after actual owned joins.
+	return nil // File snapshots use the separate checkpoint/finish paths.
 }
 
 func projectNativeResult(result workflows.SessionResult) (nativeEvidenceResult, error) {
@@ -456,13 +454,16 @@ func nativeEvidenceClass(value, allowed string) (string, string) {
 	return "other", nativeEvidenceHash([]byte(value))
 }
 
-func (c *managedNativeEvidence) checkpoint(phase string) {
-	c.t.Helper()
+func (c *managedNativeEvidence) joinHandlers() {
 	c.mu.Lock()
 	for c.active > 0 {
 		c.handlers.Wait()
 	}
 	c.mu.Unlock()
+}
+func (c *managedNativeEvidence) checkpoint(phase string) {
+	c.t.Helper()
+	c.joinHandlers()
 	c.fail(c.snapshot(phase))
 	c.fail(c.nativeHistory(phase))
 }
@@ -472,7 +473,6 @@ func (c *managedNativeEvidence) usage(run string, report workflows.UsageReport) 
 func (c *managedNativeEvidence) usageAt(phase, run string, report workflows.UsageReport) {
 	c.fail(c.add(nativeEvidenceRow{Kind: "usage-summary", Phase: phase, Run: run, Summary: &report.Summary}))
 }
-
 // The caller must have actually joined its provider/scheduler before observe.
 // The five-second metadata read does not extend a provider execution budget.
 func (c *managedNativeEvidence) observe(phase string, store *workflows.SQLiteStore, run string) {
@@ -528,7 +528,6 @@ func (c *managedNativeEvidence) conversation(state *workflows.ConversationState)
 	}
 	c.fail(c.add(nativeEvidenceRow{Kind: "conversation", Conversation: safe}))
 }
-
 // Transparent fixture-local observation. Body/headers are never retained in
 // records; bounded bytes are decoded into an explicit whitelist then discarded.
 type nativeEvidenceBuffer struct {
@@ -543,7 +542,6 @@ func (b *nativeEvidenceBuffer) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
-
 type nativeEvidenceWriter struct {
 	http.ResponseWriter
 	body         nativeEvidenceBuffer
@@ -551,7 +549,6 @@ type nativeEvidenceWriter struct {
 	disconnected bool
 	hijacked     bool
 }
-
 func (w *nativeEvidenceWriter) Write(p []byte) (int, error) {
 	if w.status == 0 && !w.hijacked {
 		w.status = 200
@@ -901,13 +898,8 @@ func (c *managedNativeEvidence) finish(closeGateway func()) {
 		return
 	}
 	defer managedNativeCollectors.Delete(c.root)
-	closeGateway() // httptest.Close joins handlers; Serve joins precede this defer.
-	c.mu.Lock()
-	active := c.active
-	c.mu.Unlock()
-	if active != 0 {
-		c.fail(errors.New("native evidence gateway handlers not joined"))
-	}
+	closeGateway() // Stop accepting; hijacked handlers retain our accounting.
+	c.joinHandlers() // Actual wrapper completion precedes final source reads.
 	c.fail(c.snapshot("joined-final"))
 	c.fail(c.nativeHistory("joined-final"))
 	coverage := &nativeEvidenceCoverage{}
@@ -1035,9 +1027,7 @@ func TestManagedNativeEvidenceUnknownAndWriteFailure(t *testing.T) {
 		t.Fatal("buffer overflow not diagnosed")
 	}
 }
-
 type evidenceFailWriter struct{}
-
 func (evidenceFailWriter) Write([]byte) (int, error) {
 	return 0, errors.New("owned fake write failure")
 }
@@ -1282,7 +1272,6 @@ func TestManagedNativeEvidenceBoundsAndTruncation(t *testing.T) {
 		}
 	}
 }
-
 // Assertion failures must retain both goroutines until their actual completion.
 // There is deliberately no join timeout; the outer test deadline is fail-stop.
 func managedNativeEvidenceJoinFixture(releaseHandler, releaseWorker, startWorker, closeGateway func(), requestDone, finished <-chan struct{}) {
@@ -1293,92 +1282,118 @@ func managedNativeEvidenceJoinFixture(releaseHandler, releaseWorker, startWorker
 	<-finished
 	closeGateway()
 }
-
-func TestManagedNativeEvidenceGatewayJoinBeforeCaptureAndClose(t *testing.T) {
-	root := t.TempDir()
-	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
-	if err != nil {
-		t.Fatal(err)
+func managedNativeEvidenceWait(t *testing.T, done <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal(message)
 	}
-	defer store.Close()
-	collector := newManagedNativeEvidence(t, root)
-	entered, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce, workerOnce, startOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	gateway := httptest.NewServer(collector.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(entered)
-		<-release
-		fmt.Fprint(w, `{"input_tokens":16}`)
-	})))
-	requestDone := make(chan struct{})
-	finished, workerDone, overdue, captureStarted := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	releaseWorker := func() { workerOnce.Do(func() { close(workerDone) }) }
-	startWorker := func() {
-		startOnce.Do(func() {
+}
+func TestManagedNativeEvidenceGatewayJoinBeforeCaptureAndClose(t *testing.T) {
+	for _, shape := range []string{"ordinary", "hijacked"} {
+		t.Run(shape, func(t *testing.T) {
+			root := t.TempDir()
+			store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			collector := newManagedNativeEvidence(t, root)
+			defer collector.joinHandlers()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce, workerOnce, startOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			gateway := httptest.NewServer(collector.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var output io.Writer = w
+				if shape == "hijacked" {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						collector.fail(err)
+						return
+					}
+					defer conn.Close()
+					fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+					output = conn
+				}
+				close(entered)
+				<-release
+				collector.fail(os.WriteFile(filepath.Join(root, "joined.jsonl"), []byte(`{"payload":{"thread_id":"joined-thread"}}`), 0600))
+				fmt.Fprint(output, `{"input_tokens":16}`)
+			})))
+			requestDone := make(chan struct{})
+			finished, workerDone, overdue, captureStarted, gatewayClosed := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			releaseWorker := func() { workerOnce.Do(func() { close(workerDone) }) }
+			startWorker := func() {
+				startOnce.Do(func() {
+					go func() {
+						defer close(finished)
+						_ = managedFixtureJoin(workerDone, time.Nanosecond, func(error) { close(overdue) })
+						collector.finish(func() { close(captureStarted); gateway.Close(); close(gatewayClosed) })
+					}()
+				})
+			}
+			// Register before either goroutine or assertion. A pre-start assertion exit
+			// still starts and actually joins the same capture worker after releasing it.
+			defer managedNativeEvidenceJoinFixture(unblock, releaseWorker, startWorker, gateway.Close, requestDone, finished)
 			go func() {
-				defer close(finished)
-				_ = managedFixtureJoin(workerDone, time.Nanosecond, func(error) { close(overdue) })
-				collector.finish(func() { close(captureStarted); gateway.Close() })
+				defer close(requestDone)
+				response, e := (&http.Client{Timeout: 5 * time.Second}).Get(gateway.URL + "/count_tokens")
+				if e != nil {
+					collector.fail(e)
+					return
+				}
+				_, e = io.Copy(io.Discard, response.Body)
+				collector.fail(errors.Join(e, response.Body.Close()))
 			}()
+			select {
+			case <-entered:
+			case <-requestDone:
+				t.Fatal("fake request ended before handler entry")
+			case <-time.After(5 * time.Second):
+				t.Fatal("fake handler did not start")
+			}
+			startWorker()
+			managedNativeEvidenceWait(t, overdue, "real join diagnostic did not fire")
+			select {
+			case <-captureStarted:
+				t.Fatal("capture preceded actual Serve done")
+			default:
+			}
+			releaseWorker()
+			managedNativeEvidenceWait(t, captureStarted, "capture did not follow actual Serve join")
+			if shape == "hijacked" {
+				managedNativeEvidenceWait(t, gatewayClosed, "server close did not return with the hijacked handler held")
+			}
+			select {
+			case <-finished:
+				unblock()
+				t.Fatal("capture returned while handler owned store/gateway")
+			case <-time.After(time.Millisecond):
+			}
+			collector.mu.Lock()
+			premature := collector.closed || len(collector.rows) != 0 || collector.err != nil
+			collector.mu.Unlock()
+			if premature {
+				t.Fatal("final capture preceded actual held handler completion")
+			}
+			unblock()
+			<-requestDone
+			managedNativeEvidenceWait(t, finished, "actual handler join not observed")
+			history := false
+			for _, row := range collector.rows {
+				if row.Kind == "native-history" && row.Phase == "joined-final" && row.Native.Thread == "joined-thread" {
+					history = true
+				}
+			}
+			if collector.err != nil || !collector.closed || !history {
+				t.Fatal("capture failed after actual handler join", collector.err)
+			}
+			// A sequential second finish is idempotent after the first capture closes.
+			collector.finish(gateway.Close)
 		})
 	}
-	// Register before either goroutine or assertion. A pre-start assertion exit
-	// still starts and actually joins the same capture worker after releasing it.
-	defer managedNativeEvidenceJoinFixture(unblock, releaseWorker, startWorker, gateway.Close, requestDone, finished)
-	go func() {
-		defer close(requestDone)
-		response, e := (&http.Client{Timeout: 5 * time.Second}).Get(gateway.URL + "/count_tokens")
-		if e != nil {
-			collector.fail(e)
-			return
-		}
-		_, e = io.Copy(io.Discard, response.Body)
-		collector.fail(errors.Join(e, response.Body.Close()))
-	}()
-	select {
-	case <-entered:
-	case <-requestDone:
-		t.Fatal("fake request ended before handler entry")
-	case <-time.After(5 * time.Second):
-		t.Fatal("fake handler did not start")
-	}
-	startWorker()
-	select {
-	case <-overdue:
-	case <-time.After(5 * time.Second):
-		t.Fatal("real join diagnostic did not fire")
-	}
-	select {
-	case <-captureStarted:
-		t.Fatal("capture preceded actual Serve done")
-	default:
-	}
-	releaseWorker()
-	select {
-	case <-captureStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("capture did not follow actual Serve join")
-	}
-	select {
-	case <-finished:
-		unblock()
-		t.Fatal("capture returned while handler owned store/gateway")
-	case <-time.After(time.Millisecond):
-	}
-	unblock()
-	<-requestDone
-	select {
-	case <-finished:
-	case <-time.After(5 * time.Second):
-		t.Fatal("actual handler join not observed")
-	}
-	if collector.err != nil || !collector.closed {
-		t.Fatal("capture failed after actual handler join", collector.err)
-	}
-	// A sequential second finish is idempotent after the first capture closes.
-	collector.finish(gateway.Close)
 }
-
 func TestManagedNativeEvidenceSDKEngineTerminalJoin(t *testing.T) {
 	raw := []byte(`{"managed_sdk_attempt":{"invocation_id":"original","generation":1,"last_generation":2,"session_id":"actual-session","state":"settled","terminal_sha256":"` + strings.Repeat("b", 64) + `","terminal":{"session_id":"actual-session","status":"succeeded","outputs":{"usage":{"input_tokens":16,"output_tokens":5},"text":"SECRET_OUTPUT"}}},"owner":"SECRET_OWNER"}`)
 	project := func() *nativeEvidenceDocument {
@@ -1432,7 +1447,6 @@ func evidenceAdmission(t *testing.T) nativeEvidenceRow {
 	document.Admission.Turn = ""
 	return nativeEvidenceRow{SourceID: "original", Document: document}
 }
-
 func TestManagedNativeEvidenceAssertionExitJoinsBoth(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		name := "before-worker-start"
@@ -1497,30 +1511,22 @@ func TestManagedNativeEvidenceAssertionExitJoinsBoth(t *testing.T) {
 					panic(failure)
 				}()
 			}()
-			wait := func(done <-chan struct{}) {
-				t.Helper()
-				select {
-				case <-done:
-				case <-time.After(5 * time.Second):
-					t.Fatal("owned assertion-exit control overdue")
-				}
-			}
-			wait(requestReleased)
-			wait(captureReleased)
+			managedNativeEvidenceWait(t, requestReleased, "owned assertion-exit control overdue")
+			managedNativeEvidenceWait(t, captureReleased, "owned assertion-exit control overdue")
 			select {
 			case <-storeClosed:
 				t.Fatal("cleanup returned before either actual completion")
 			default:
 			}
 			finishRequest()
-			wait(requestDone)
+			managedNativeEvidenceWait(t, requestDone, "owned assertion-exit control overdue")
 			select {
 			case <-storeClosed:
 				t.Fatal("request completion substituted for capture join")
 			default:
 			}
 			finishCapture()
-			wait(cleanupDone)
+			managedNativeEvidenceWait(t, cleanupDone, "owned assertion-exit control overdue")
 			if got := <-recovered; got != failure {
 				t.Fatal("original assertion exit was replaced", got)
 			}
@@ -1567,11 +1573,7 @@ func TestManagedNativeEvidenceHTTPStatusAndRepeatedFailure(t *testing.T) {
 			})))
 			join := func() {
 				gateway.Close()
-				collector.mu.Lock()
-				for collector.active > 0 { // Also retain actual hijacked handlers.
-					collector.handlers.Wait()
-				}
-				collector.mu.Unlock()
+				collector.joinHandlers()
 			}
 			defer join()
 			response, err := (&http.Client{Timeout: 5 * time.Second}).Get(gateway.URL)
