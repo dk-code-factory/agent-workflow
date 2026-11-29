@@ -56,7 +56,7 @@ func TestCapturedConfigAgreesWithOrdinaryLoaderAndOwnsInstructions(t *testing.T)
 }
 
 func TestCapturedConfigRefusesMissingInstructionAndUnsafeEndpointWithoutHostFallback(t *testing.T) {
-	for _, variant := range []string{"missing", "oversize", "endpoint", "managed", "invalid"} {
+	for _, variant := range []string{"missing", "oversize", "endpoint", "inheritance-endpoint", "managed", "invalid"} {
 		t.Run(variant, func(t *testing.T) {
 			request := nativePlanFixture()
 			request.Workspace = filepath.Join(t.TempDir(), "never-created")
@@ -68,6 +68,10 @@ func TestCapturedConfigRefusesMissingInstructionAndUnsafeEndpointWithoutHostFall
 			case "endpoint":
 				replacePlanSource(&request, request.Config, func(s string) string {
 					return strings.Replace(s, "mode: native,", "mode: native, endpoint: 'https://user:HOST_SECRET_CANARY@example.invalid',", 1)
+				})
+			case "inheritance-endpoint":
+				replacePlanSource(&request, request.Config, func(s string) string {
+					return "execution: {cleanup: strict}\n" + strings.Replace(s, "authentication: {mode: native,", "execution: {cleanup: best-effort}\n    authentication: {mode: native, endpoint: 'https://user:HOST_SECRET_CANARY@example.invalid',", 1)
 				})
 			case "managed":
 				replacePlanSource(&request, request.Config, func(s string) string {
@@ -83,6 +87,12 @@ func TestCapturedConfigRefusesMissingInstructionAndUnsafeEndpointWithoutHostFall
 			_, _, code := loadCapturedConfig(request, sources)
 			if code == "" || strings.Contains(code, "HOST_SECRET_CANARY") {
 				t.Fatal("unsafe/incomplete config admitted or echoed", code)
+			}
+			if variant == "inheritance-endpoint" && code != "invalid_execution_inheritance" {
+				t.Fatal("endpoint check preceded inheritance refusal", code)
+			}
+			if variant == "inheritance-endpoint" && !reflect.DeepEqual(InspectPlan(t.Context(), request).Diagnostics, []string{"invalid_execution_inheritance"}) {
+				t.Fatal("public inspection changed combined-invalid diagnostic")
 			}
 			if _, err := os.Stat(request.Workspace); !os.IsNotExist(err) {
 				t.Fatal("capture created workspace", err)
