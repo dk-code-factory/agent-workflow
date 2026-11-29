@@ -204,8 +204,13 @@ func TestDispatcherStartupGateBeforeRecoveryAndEffects(t *testing.T) {
 				go func() { done <- s.Serve(ctx) }()
 				defer func() {
 					cancel()
-					if err := <-done; err != nil {
-						t.Error(err)
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Error(err)
+						}
+					case <-time.After(10 * time.Second):
+						t.Error("controller stop deadline")
 					}
 				}()
 				client := NewClient(store.Dir)
