@@ -169,6 +169,9 @@ func snapshotFor(all map[string]*Workflow, req RunRequest, roles json.RawMessage
 		h := sha256.Sum256(b)
 		s.Hashes[k] = hex.EncodeToString(h[:])
 	}
+	if s.Package != nil && s.Package.Dispatch != nil {
+		s.Hashes[DispatchSnapshotHashKey] = actionHash(s.Package)
+	}
 	for k := range req.Secrets {
 		s.RequiredSecrets = append(s.RequiredSecrets, k)
 	}

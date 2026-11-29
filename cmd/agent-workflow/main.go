@@ -77,6 +77,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	fs.SetOutput(stderr)
 	packaged := fs.Bool("packaged", false, "select a skill from --plugin-root")
 	pluginRoot := fs.String("plugin-root", "", "immutable package root; positional argument selects its skill")
+	dispatchProvenance := fs.Bool("dispatch-provenance", false, "status only: safe retained dispatcher/package identities")
 	admittedRun := fs.String("admitted-run", "", "controller recovery bootstrap from an existing admission; fresh launches are disabled")
 	workspace := fs.String("workspace", ".", "workspace containing workflows/")
 	configPath := fs.String("config", "agents.yml", "role configuration relative to workspace")
@@ -114,6 +115,9 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	requestStatus := verb == "status" && *workerRequest != ""
+	if *dispatchProvenance && verb != "status" {
+		return fmt.Errorf("dispatch-provenance is only valid for status")
+	}
 	noArg := requestStatus || verb == "list" || verb == "controller" || verb == "doctor" || verb == "init" || verb == "mcp" || verb == "stop" || verb == "worker"
 	if (noArg && fs.NArg() != 0) || (!noArg && fs.NArg() != 1) {
 		return fmt.Errorf("%s: incorrect argument count; flags must precede arguments", verb)
@@ -222,7 +226,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			store, err = workflows.OpenSQLiteInspection(dir)
 		}
 		if err != nil {
-			if verb == "status" && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" {
+			if verb == "status" && !*dispatchProvenance && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" {
 				if b, legacyErr := os.ReadFile(filepath.Join(dir, "runs", id+".json")); legacyErr == nil {
 					_, err = stdout.Write(b)
 					return err
@@ -231,6 +235,18 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			return err
 		}
 		defer store.Close()
+		if *dispatchProvenance {
+			var p *workflows.DispatchProjection
+			if requestStatus {
+				p, err = store.DispatchRequest(ctx, *workerRequest)
+			} else {
+				p, err = store.DispatchRun(ctx, id)
+			}
+			if err != nil {
+				return err
+			}
+			return encode(p)
+		}
 		if requestStatus {
 			if len(*workerRequest) > 128 {
 				return fmt.Errorf("request-id exceeds 128 bytes")

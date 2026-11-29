@@ -4,21 +4,25 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
 )
 
-// This primitive is deliberately unreachable from public commands and Build.
-// The controller provenance bridge and generated route must land together before
-// host-bound packages become usable. Developer Python is trusted, not sandboxed.
+// Developer Python is trusted, not sandboxed. Only the bootstrap-verified engine
+// exposes the captured loader through its closed typed dispatcher interface.
 //
 //go:embed dispatcher_runner.py
 var dispatcherRunner string
@@ -54,7 +58,7 @@ func decodeDispatcherJSON(data []byte, out any) error {
 
 // dispatcherPayload retains only manifest-selected captured bytes. The expected
 // manifest is supplied by the generated package record, never by host Python.
-func (p *CapturedPackage) dispatcherPayload(skill string, expected HostDispatcherManifest, request json.RawMessage) ([]byte, error) {
+func (p *CapturedPackage) dispatcherPayload(skill string, expected HostDispatcherManifest, request json.RawMessage, scopes ...DispatchScope) ([]byte, error) {
 	manifest, err := p.DispatcherManifest(skill)
 	if err != nil {
 		return nil, err
@@ -74,20 +78,25 @@ func (p *CapturedPackage) dispatcherPayload(skill string, expected HostDispatche
 			}
 		}
 	}
+	var scope *DispatchScope
+	if len(scopes) == 1 {
+		scope = &scopes[0]
+	}
 	return json.Marshal(struct {
+		Scope         *DispatchScope          `json:"scope,omitempty"`
 		Manifest      *HostDispatcherManifest `json:"manifest"`
 		Files         map[string][]byte       `json:"files"`
 		PackageDigest string                  `json:"package_digest"`
 		HostDigest    string                  `json:"host_digest"`
 		Request       json.RawMessage         `json:"request"`
-	}{manifest, files, p.Digest(), manifest.Digest(), request})
+	}{scope, manifest, files, p.Digest(), manifest.Digest(), request})
 }
 
 // runDispatcher starts an explicitly selected trusted interpreter. Neither the
 // installation nor target directory is an import path. Handler is an internal
 // seam for the closed, typed engine bridge; nil rejects every engine operation.
-func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill string, expected HostDispatcherManifest, request json.RawMessage, stderr io.Writer, handler func(context.Context, dispatcherCall) (json.RawMessage, error)) (result json.RawMessage, err error) {
-	payload, err := p.dispatcherPayload(skill, expected, request)
+func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill string, expected HostDispatcherManifest, request json.RawMessage, stderr io.Writer, handler func(context.Context, dispatcherCall) (json.RawMessage, error), scopes ...DispatchScope) (result json.RawMessage, err error) {
+	payload, err := p.dispatcherPayload(skill, expected, request, scopes...)
 	if err != nil {
 		return nil, err
 	}
@@ -201,4 +210,79 @@ func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill strin
 		return nil, fmt.Errorf("dispatcher exited without completion")
 	}
 	return result, nil
+}
+
+// DispatcherOperations exposes only the closed, typed verified-engine bridge.
+type DispatcherOperations = dispatcherOperations
+
+// ReadDispatcherRequest reuses nonblocking, no-follow source opening and the
+// existing race identity check. A substituted FIFO cannot block the CLI.
+func ReadDispatcherRequest(name string) (json.RawMessage, error) {
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(name))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	base := filepath.Base(name)
+	before, err := root.Lstat(base)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() > dispatcherFrameLimit {
+		return nil, fmt.Errorf("dispatcher request requires a regular file at most 1 MiB")
+	}
+	f, err := openSourceFile(root, base)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !sameSourceFile(before, info) {
+		return nil, fmt.Errorf("dispatcher request changed before reading")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, dispatcherFrameLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil || !sameSourceFile(before, opened) {
+		return nil, fmt.Errorf("dispatcher request changed while reading")
+	}
+	after, err := root.Lstat(base)
+	if err != nil || !sameSourceFile(before, after) || len(raw) > dispatcherFrameLimit || !json.Valid(raw) {
+		return nil, fmt.Errorf("dispatcher request changed or contains invalid/oversized JSON")
+	}
+	return raw, nil
+}
+
+// Dispatch runs the declared trusted host procedure with engine-derived scope.
+// python is supplied internally by the isolated bootstrap, never a CLI option.
+func Dispatch(ctx context.Context, python, root, workspace, requestID, skill string, request json.RawMessage, stderr io.Writer, ops DispatcherOperations) (json.RawMessage, error) {
+	info, err := os.Stat(python)
+	if err != nil || !filepath.IsAbs(python) || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("dispatcher requires the isolated bootstrap's exact Python interpreter")
+	}
+	p, err := Capture(root)
+	if err != nil {
+		return nil, err
+	}
+	identity, err := dispatcherIdentity(p, skill)
+	if err != nil {
+		return nil, err
+	}
+	if identity.EngineVersion != buildinfo.Version {
+		return nil, fmt.Errorf("dispatcher requires a different exact engine")
+	}
+	hash := sha256.Sum256(request)
+	scope := DispatchScope{Version: 1, RequestID: requestID, RequestDigest: hex.EncodeToString(hash[:]), Skill: skill, Workspace: workspace, OriginalRoot: root, OriginalDigest: p.Digest(), HostDigest: identity.HostDigest}
+	bridge, err := newDispatcherBridge(scope, request, ops)
+	if err != nil {
+		return nil, err
+	}
+	manifest, _ := p.DispatcherManifest(skill)
+	return p.runDispatcher(ctx, python, skill, *manifest, request, stderr, bridge.handle, scope)
 }

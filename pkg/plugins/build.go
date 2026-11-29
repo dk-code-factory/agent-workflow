@@ -67,11 +67,6 @@ func Build(source, output string, targets []string) (*BuildResult, error) {
 
 func distribution(captured *CapturedPackage, targets []string) (map[string]file, *BuildResult, error) {
 	d := captured.Descriptor()
-	for _, skill := range d.Skills {
-		if skill.HostDispatcher != nil {
-			return nil, nil, fmt.Errorf("skill %s: host-dispatcher runtime integration is unavailable; cannot build a supported invocation route", skill.Name)
-		}
-	}
 	targets = append([]string(nil), targets...)
 	sort.Strings(targets)
 	if len(targets) == 0 {
@@ -149,7 +144,11 @@ func distribution(captured *CapturedPackage, targets []string) (map[string]file,
 			header, _ := yaml.Marshal(metadata)
 			instructions = []byte("---\n" + string(header) + "---\n\nRead the developer-owned instructions at package-relative `" + original + "` before running this skill. Resolve their relative resource references from that file's directory.\n")
 		}
-		instructions = append(bytes.TrimRight(instructions, "\n"), []byte("\n\n"+invocationGuidance(binding.Name))...)
+		guidance := invocationGuidance(binding.Name)
+		if binding.HostDispatcher != nil {
+			guidance = dispatcherGuidance(binding.Name)
+		}
+		instructions = append(bytes.TrimRight(instructions, "\n"), []byte("\n\n"+guidance)...)
 		if err := addBuildFile(payload, canonical, instructions, 0644); err != nil {
 			return nil, nil, err
 		}
@@ -175,7 +174,13 @@ func distribution(captured *CapturedPackage, targets []string) (map[string]file,
 			return nil, nil, err
 		}
 	}
-	if err := addBuildFile(payload, "scripts/agent-workflow", []byte(bootstrapEntrypoint), 0755); err != nil {
+	entrypoint := bootstrapEntrypoint
+	for _, skill := range d.Skills {
+		if skill.HostDispatcher != nil {
+			entrypoint = dispatcherBootstrapEntrypoint
+		}
+	}
+	if err := addBuildFile(payload, "scripts/agent-workflow", []byte(entrypoint), 0755); err != nil {
 		return nil, nil, err
 	}
 	manifest := map[string]any{"name": d.Name, "version": d.Version, "description": "Engine-backed workflow skills for " + d.Name + "."}
@@ -191,6 +196,12 @@ func distribution(captured *CapturedPackage, targets []string) (map[string]file,
 	}
 	// Include parents explicitly so installed Capture and the in-memory final
 	// identity cover exactly the same normalized directories and generated files.
+	if err := completeBuildDirectories(payload); err != nil {
+		return nil, nil, err
+	}
+	if err := dispatcherBuildRecords(payload, d); err != nil {
+		return nil, nil, err
+	}
 	if err := completeBuildDirectories(payload); err != nil {
 		return nil, nil, err
 	}
@@ -495,6 +506,100 @@ from pathlib import Path
 from engine_bootstrap import main
 sys.exit(main(Path(__file__).resolve().parents[1]))
 `
+
+const dispatcherBootstrapEntrypoint = `#!/usr/bin/env -S python3 -I -S -B
+import sys
+if not sys.flags.isolated or not sys.flags.no_site:
+    sys.exit("Invoke this launcher directly, or with Python -I -S -B.")
+sys.dont_write_bytecode = True
+import importlib.util
+import os
+from pathlib import Path
+root = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("engine_bootstrap", root / "scripts/engine_bootstrap.py")
+bootstrap = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = bootstrap
+spec.loader.exec_module(bootstrap)
+os.environ["AGENT_WORKFLOW_DISPATCH_PYTHON"] = sys.executable
+sys.exit(bootstrap.main(root))
+`
+
+func dispatcherBuildRecords(payload map[string]file, d Descriptor) error {
+	hostBound := false
+	for _, skill := range d.Skills {
+		if skill.HostDispatcher == nil {
+			continue
+		}
+		hostBound = true
+		record := DispatcherRecordPath(skill.Name)
+		if _, exists := payload[record]; exists {
+			return fmt.Errorf("generated package path collides with declared content: %s", record)
+		}
+		for _, other := range d.Skills {
+			if other.HostDispatcher == nil {
+				continue
+			}
+			for _, dependency := range other.HostDispatcher.Dependencies {
+				if dependency == record || payload[dependency].mode.IsDir() && strings.HasPrefix(record, dependency+"/") {
+					return fmt.Errorf("dispatcher dependency contains generated host record: %s", dependency)
+				}
+			}
+		}
+	}
+	if !hostBound {
+		return nil
+	}
+	p, err := newCapturedPackage(&d, &collector{files: payload})
+	if err != nil {
+		return err
+	}
+	for _, skill := range d.Skills {
+		if skill.HostDispatcher == nil {
+			continue
+		}
+		manifest, err := p.DispatcherManifest(skill.Name)
+		if err != nil {
+			return err
+		}
+		if err = addBuildJSON(payload, DispatcherRecordPath(skill.Name), manifest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func dispatcherGuidance(skill string) string {
+	return fmt.Sprintf(`## Shared host procedure invocation and recovery
+
+Resolve PACKAGE_ROOT two directories above this SKILL.md. Invoke the absolute
+PACKAGE_ROOT/scripts/agent-workflow launcher directly (or Python -I -S -B),
+passing each argument separately and quoting paths. It loads the package's
+shared bootstrap by exact path and pins the exact verified engine release.
+Use check for prerequisites/cache and ensure only when setup is authorized;
+never initiate login or refresh credentials implicitly.
+
+Obtain the target repository, original stable request ID and consumer request
+JSON file described by the developer instructions. Invoke this single route:
+
+    exec -- plugin dispatch --plugin-root PACKAGE_ROOT --workspace REPO --request-id ORIGINAL --request-file REQUEST.json %s
+
+The consumer owns semantic admission, exact staging, saved configuration's
+single writer and its durable original intent journal. It retains source/host
+and immutable specialized package identities before dispatch. Workspace settings
+retain execution/provider authority; the host procedure cannot grant permissions.
+
+After interruption or uncertain acknowledgement, reconcile the original request
+with an available shared verified engine launcher and this read-only command:
+
+    exec -- status --workspace REPO --request-id ORIGINAL --dispatch-provenance
+
+This returns safe retained run/package/provenance identities without the old
+installation or host procedure. Compare them with the original journal. Missing
+lookup never authorizes replay, staging again, a replacement request or renewed
+allowances. Inspect/resume the original retained run using existing shared engine
+operations and explicit uncertain-effect decisions; do not rerun host effects.
+`, skill)
+}
 
 func invocationGuidance(skill string) string {
 	return fmt.Sprintf(`## Shared workflow invocation and recovery

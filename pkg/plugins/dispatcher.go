@@ -13,8 +13,8 @@ import (
 const HostDispatcherProtocolVersion = 1
 
 // HostDispatcher declares Python source and data, never an arbitrary command or
-// provider authority. Execution and the closed host protocol are not implemented
-// yet; Build rejects these bindings until a supported route is available.
+// provider authority. The generated route uses the verified engine's closed
+// dispatch protocol rather than direct workflow admission.
 type HostDispatcher struct {
 	ProtocolVersion int      `yaml:"protocol-version" json:"protocol-version"`
 	Entrypoint      string   `yaml:"entrypoint" json:"entrypoint"`

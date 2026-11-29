@@ -731,7 +731,7 @@ func fakeBuildEngine(t *testing.T, python string) (string, string) {
 	}
 	build := map[string]string{"version": "0.2.2", "os": runtime.GOOS, "arch": runtime.GOARCH, "commit": strings.Repeat("a", 40), "source_fingerprint": strings.Repeat("b", 64), "dirty": "true"}
 	metadata, _ := json.Marshal(build)
-	code := []byte("#!" + python + "\nimport json,sys\nif sys.argv[1:] == ['version']: print(" + fmt.Sprintf("%q", string(metadata)) + ")\nelse:\n print(json.dumps(sys.argv[1:])); print('fake engine stderr',file=sys.stderr); sys.exit(7)\n")
+	code := []byte("#!" + python + " -ISB\nimport json,os,sys\nif sys.argv[1:] == ['version']: print(" + fmt.Sprintf("%q", string(metadata)) + ")\nelse:\n print(json.dumps({'argv':sys.argv[1:],'python':os.environ.get('AGENT_WORKFLOW_DISPATCH_PYTHON')} if sys.argv[1:3] == ['plugin','dispatch'] else sys.argv[1:])); print('fake engine stderr',file=sys.stderr); sys.exit(7)\n")
 	var data bytes.Buffer
 	compressed := gzip.NewWriter(&data)
 	archive := tar.NewWriter(compressed)

@@ -156,7 +156,7 @@ func (p *CapturedPackage) Admission(name string) (*workflows.PackageSource, erro
 		return nil, err
 	}
 	if skill.HostDispatcher != nil {
-		return nil, fmt.Errorf("skill %s: host-dispatcher runtime integration is unavailable; direct workflow admission would bypass the dispatcher", name)
+		return nil, fmt.Errorf("skill %s requires plugin dispatch; direct workflow admission would bypass the dispatcher", name)
 	}
 	return p.admission(skill), nil
 }

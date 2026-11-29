@@ -62,7 +62,7 @@ func decodeDispatchPayload(raw []byte, out any) error {
 }
 
 // DispatchScope identifies a consumer intent, not permission or proof that its
-// semantic procedure ran. P4 must construct it from the captured request bytes.
+// semantic procedure ran. Dispatch constructs it from captured request bytes.
 type DispatchScope struct {
 	Version        int    `json:"version"`
 	RequestID      string `json:"request_id"`
@@ -124,7 +124,7 @@ func (i DispatchIntent) Validate() error {
 	return nil
 }
 
-// DispatcherRecordPath is reserved for P4 generation. The record identifies
+// DispatcherRecordPath names the generated host record. The record identifies
 // captured bytes; a self-supplied record does not authenticate an installation.
 func DispatcherRecordPath(skill string) string { return path.Join("dispatchers", skill+".json") }
 
@@ -148,7 +148,7 @@ func dispatcherIdentity(p *CapturedPackage, skill string) (workflows.DispatchPac
 
 // CaptureDispatchAdmission is preparation only. Both bridge and controller must
 // call it independently; client fields cannot attest bytes to the controller.
-// Public commands and normal Admission remain unavailable for host-bound skills.
+// Normal Admission rejects host-bound skills; the dispatcher route uses this.
 func CaptureDispatchAdmission(intent DispatchIntent) (*workflows.PackageSource, error) {
 	if err := intent.Validate(); err != nil {
 		return nil, err
@@ -179,7 +179,7 @@ func CaptureDispatchAdmission(intent DispatchIntent) (*workflows.PackageSource, 
 	return source, nil
 }
 
-// Internal until the coherent P4 route. Callbacks select no shell, controller
+// Internal engine operations. Callbacks select no shell, controller
 // path or provider. Missing lookup never calls Start; no failed start is retried.
 type dispatcherOperations struct {
 	Lookup  func(context.Context, string) (*workflows.DispatchProjection, error)

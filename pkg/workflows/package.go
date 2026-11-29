@@ -149,6 +149,9 @@ func (e *Executor) packageContext() map[string]any {
 }
 
 func (s *SQLiteStore) linkPackageAssets(ctx context.Context, tx *sql.Tx, run *Run, snap Snapshot) error {
+	if err := validateDispatchSnapshot(snap); err != nil {
+		return err
+	}
 	if snap.Package == nil {
 		return nil
 	}
@@ -183,6 +186,9 @@ func (s *SQLiteStore) linkPackageAssets(ctx context.Context, tx *sql.Tx, run *Ru
 }
 
 func (s *SQLiteStore) verifyPackageAssets(ctx context.Context, run string, snap Snapshot) error {
+	if err := validateDispatchSnapshot(snap); err != nil {
+		return err
+	}
 	if snap.Package == nil {
 		return nil
 	}

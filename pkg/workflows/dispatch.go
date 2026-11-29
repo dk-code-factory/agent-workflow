@@ -7,6 +7,29 @@ import (
 	"unicode/utf8"
 )
 
+// Absolute paths cannot be valid workflow refs, so this cannot shadow a
+// definition hash. Like those hashes, this detects inconsistent retained data,
+// not coordinated malicious rewrites of the database and its integrity hashes.
+const DispatchSnapshotHashKey = "/$agent-workflow/dispatcher-package/v1"
+
+func validateDispatchSnapshot(snap Snapshot) error {
+	seal, present := snap.Hashes[DispatchSnapshotHashKey]
+	if snap.Package == nil || snap.Package.Dispatch == nil {
+		if present {
+			return fmt.Errorf("retained dispatcher provenance removed")
+		}
+		return nil
+	}
+	if !present || seal != actionHash(snap.Package) {
+		return fmt.Errorf("retained dispatcher identity seal differs")
+	}
+	p := snap.Package.Dispatch
+	if snap.RequestID != "" && snap.RequestID != p.RequestID {
+		return fmt.Errorf("retained dispatcher request differs")
+	}
+	return p.Validate(snap.Package.Skill)
+}
+
 // DispatchProvenance correlates immutable sources and consumer intent. It is
 // neither evidence that developer code ran nor execution/provider authority.
 // Installation paths and caller payloads are deliberately absent.
