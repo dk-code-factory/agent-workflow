@@ -64,15 +64,13 @@ symlinks, path escapes, unsupported definitions and output collisions fail.
 Import copies no undeclared repository files. The project-level `resources` list
 can explicitly declare additional contained files or directories for packaging.
 
-## Host dispatcher declarations (capture only)
+## Host dispatcher declarations
 
 The optional skill binding below reserves protocol version 1 for a packaged
-Python host procedure. This is an authoring/capture primitive, not a supported
-execution route. `plugin check` and `plugin build` reject opted-in bindings until
-the dispatcher runtime and its generated invocation route are implemented. No
-direct-workflow fallback is generated; packaged admission also rejects such a
-binding so `plugin run` cannot bypass the host procedure. Ordinary plugins retain
-their existing build and invocation behavior.
+Python host procedure. Generated skills use one `plugin dispatch` route through
+the shared exact-engine bootstrap. `plugin run` rejects these bindings so direct
+workflow admission cannot bypass the procedure. Ordinary plugins retain their
+existing build and invocation behavior.
 
 ```yaml
 skills:
@@ -104,11 +102,20 @@ independent copies. The full package digest also covers these declarations and
 host files. These digests identify content; they do not authenticate its author
 or prove that Python imports are complete or isolated.
 
-An internal runtime primitive prepares isolated Python startup (`-I -S -B`),
+The verified engine prepares isolated Python startup (`-I -S -B`),
 verifies a supplied expected host manifest against captured bytes, and imports
-declared Python entirely from memory. It remains unreachable from public
-commands and generated distributions. This primitive does not make an opted-in
-package executable: `check`, `build` and direct admission still fail closed.
+declared Python entirely from memory. The isolated generated launcher loads the
+shared bootstrap by exact file path and supplies its actual interpreter to the
+engine. It does not select a second Python from the target's PATH. Invoke it
+directly or with Python `-I -S -B`, followed by:
+
+```text
+exec -- plugin dispatch --plugin-root ROOT --workspace REPO --request-id ORIGINAL --request-file REQUEST.json SKILL
+```
+
+Request files are race-checked regular JSON files bounded at 1 MiB. Context's
+`scope` identifies original request bytes, source/host and workspace. Consumers
+pass that exact scope in their typed start intent after their own procedure.
 
 The version-1 callable contract is `dispatch(context, engine)`. Context contains
 the selected skill, package and host digests, explicit module root and request
@@ -154,8 +161,10 @@ record, and requires an unchanged host closure. The controller preparation
 helper repeats this capture and checks its workspace and exact engine version;
 caller digests cannot attest bytes to the controller. Generated records identify
 content, not publisher authentication or proof that semantic admission ran.
-Normal packaged Admission still rejects host-bound bindings. Public command/HTTP
-wiring, generated records and coherent invocation guidance remain unavailable.
+Normal packaged Admission still rejects host-bound bindings. Build reserves
+`dispatchers/SKILL.json`, computes its manifest from normalized final bytes/modes
+and rejects dependencies containing generated records. All identity-bound modes
+remain exact: a read-only mount preserves them; chmod can change package identity.
 
 Dispatcher provenance is copied into the existing immutable admitted package
 snapshot. A safe retained projection contains only run ID/status, selected
@@ -169,12 +178,21 @@ mismatched start acknowledgement is uncertain and the bridge does not repeat
 that start. Reopen must query the original request and reconcile retained
 identities. The private bridge is not a durable consumer journal.
 
+Use `status --workspace REPO --request-id ORIGINAL --dispatch-provenance` through
+an available verified engine launcher for recovery without the old installation.
+This read-only query never ensures a controller, creates/migrates state, starts
+workers or reruns host code. Dispatcher snapshots also seal their package identity
+through the existing definition-hash mechanism. Startup verifies retained
+provenance before recovery/reconciliation/worker initialization; ordinary snapshots
+remain compatible. The seal detects inconsistent individual records, not malicious
+coordinated rewrites of the database and its hashes.
+
 The consumer owns its durable pre-admission journal,
 configuration single writer and uncertain-effect decisions. The protocol must
 retain the original request, source and derived-package identities and query the
 original request before replay; it must not automatically restage, replenish
 budgets, or promise exactly-once external effects. Semantic admission policy
-remains consumer-owned. These runtime requirements remain outstanding in #193.
+remains consumer-owned.
 
 Developer-owned sources are separate from generated platform output.
 Scaffolds include a portable native-agent example, provider configuration

@@ -284,32 +284,6 @@ func TestDispatcherRejectsUnknownProtocolFields(t *testing.T) {
 	}
 }
 
-func TestDispatcherBuildRejectsUnavailableRouteBeforeOutput(t *testing.T) {
-	for _, targets := range [][]string{{"codex"}, {"claude"}, {"codex", "claude"}} {
-		root, _ := dispatcherFixture(t)
-		captured, err := Capture(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateBuild(captured, targets); err == nil || !strings.Contains(err.Error(), "runtime integration is unavailable") {
-			t.Fatalf("advertised an unavailable dispatcher route: %v", err)
-		}
-		if source, err := captured.Admission("demo"); err == nil || source != nil || !strings.Contains(err.Error(), "bypass the dispatcher") {
-			t.Fatalf("allowed direct admission to bypass the unavailable dispatcher: %+v, %v", source, err)
-		}
-		if report := Check(root); report.Passed || len(report.Diagnostics) != 1 || !strings.Contains(report.Diagnostics[0].Reason, "runtime integration is unavailable") {
-			t.Fatalf("check accepted an unavailable route: %+v", report)
-		}
-		output := filepath.Join(t.TempDir(), "must not exist")
-		if _, err := Build(root, output, targets); err == nil || !strings.Contains(err.Error(), "runtime integration is unavailable") {
-			t.Fatalf("built dispatcher without its runtime: %v", err)
-		}
-		if _, err := os.Stat(output); !os.IsNotExist(err) {
-			t.Fatalf("rejected build changed output: %v", err)
-		}
-	}
-}
-
 func TestDispatcherOrdinaryBuildPreservesDirectRoute(t *testing.T) {
 	root, _, _ := capturedFixture(t)
 	output := filepath.Join(t.TempDir(), "ordinary build")
@@ -326,6 +300,29 @@ func TestDispatcherOrdinaryBuildPreservesDirectRoute(t *testing.T) {
 	}
 	if _, err := p.Admission("demo"); err != nil {
 		t.Fatal("ordinary admission changed", err)
+	}
+}
+
+func TestDispatcherBuildRejectsRecordCollisionsBeforeOutput(t *testing.T) {
+	for _, kind := range []string{"file", "dependency"} {
+		root, d := dispatcherFixture(t)
+		if kind == "file" {
+			put(t, root, DispatcherRecordPath("demo"), `{}`)
+			d.Resources = append(d.Resources, "dispatchers")
+		} else {
+			if err := os.Mkdir(filepath.Join(root, "dispatchers"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, "dispatchers")
+		}
+		writeDispatcherDescriptor(t, root, d)
+		output := filepath.Join(t.TempDir(), "absent")
+		if _, err := Build(root, output, []string{"codex", "claude"}); err == nil || !strings.Contains(err.Error(), "record") && !strings.Contains(err.Error(), "collides") {
+			t.Fatal("record collision accepted", err)
+		}
+		if _, err := os.Stat(output); !os.IsNotExist(err) {
+			t.Fatal("collision created output", err)
+		}
 	}
 }
 

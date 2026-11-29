@@ -107,8 +107,48 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.3' # Match go.mod toolchain and images/pins.json.
+      - name: Check existing namespace fixture prerequisites
+        run: |
+          python3 -I -S -B -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+          command -v unshare
+          command -v timeout
+          command -v gcc
+      - name: Check complete Go dependency locks before namespace tests
+        run: make go-locks-check
       - name: Exhaust only a bounded tmpfs in a private mount namespace
         run: sudo env "PATH=$PATH" AGENT_WORKFLOW_FILESYSTEM_TEST=1 go test ./pkg/workflows -run '^TestDisposableFilesystemExhaustion$' -count=1
+      - name: Verify both generated routes on a private read-only package mount
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 022
+          fixture_home=$(mktemp -d "$RUNNER_TEMP/dispatcher-readonly-home.XXXXXX")
+          sudo env -i "PATH=$PATH" "HOME=$fixture_home" \
+            "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$(go env GOCACHE)" \
+            "TMPDIR=$RUNNER_TEMP" GOENV=off GOTOOLCHAIN=local GOWORK=off \
+            GOPROXY=off GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=1 CC=gcc \
+            AGENT_WORKFLOW_TEST_READONLY_DISPATCH=1 \
+            timeout --signal=TERM --kill-after=10s 240s \
+            go test -race -json -count=1 -timeout=3m ./pkg/plugins \
+            -run '^TestGeneratedDispatcherRoutesOnReadOnlyBind$' \
+            | tee "$RUNNER_TEMP/dispatcher-readonly.json"
+          python3 -I -S -B - "$RUNNER_TEMP/dispatcher-readonly.json" <<'PYTHON'
+          import json, sys
+          events = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+          expected = ['TestGeneratedDispatcherRoutesOnReadOnlyBind',
+                      'TestGeneratedDispatcherRoutesOnReadOnlyBind/codex',
+                      'TestGeneratedDispatcherRoutesOnReadOnlyBind/claude']
+          for action in ('run', 'pass'):
+              actual = [event['Test'] for event in events
+                        if event['Action'] == action and 'Test' in event]
+              assert sorted(actual) == sorted(expected), (action, actual)
+          assert not any(event['Action'] in ('skip', 'fail') for event in events), events
+          passed = [event['Package'] for event in events
+                    if event['Action'] == 'pass' and 'Test' not in event]
+          assert passed == ['github.com/dk-code-factory/agent-workflow/pkg/plugins'], passed
+          PYTHON
+          git diff --exit-code -- go.mod go.sum ui/package.json ui/package-lock.json
   container-conformance:
     name: Container (${{ matrix.runtime }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}

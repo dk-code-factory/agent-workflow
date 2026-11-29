@@ -27,12 +27,13 @@ import (
 )
 
 type StartRequest struct {
-	Package    *PackageRequest   `json:"package,omitempty"`
-	TaskGroup  string            `json:"task_group,omitempty"`
-	RequestID  string            `json:"request_id,omitempty"`
-	Ref        string            `json:"ref"`
-	Inputs     map[string]any    `json:"inputs,omitempty"`
-	SecretRefs map[string]string `json:"secret_refs,omitempty"`
+	Dispatcher *plugins.DispatchIntent `json:"dispatcher,omitempty"`
+	Package    *PackageRequest         `json:"package,omitempty"`
+	TaskGroup  string                  `json:"task_group,omitempty"`
+	RequestID  string                  `json:"request_id,omitempty"`
+	Ref        string                  `json:"ref"`
+	Inputs     map[string]any          `json:"inputs,omitempty"`
+	SecretRefs map[string]string       `json:"secret_refs,omitempty"`
 }
 
 // PackageRequest selects a local immutable package, never execution authority.
@@ -88,6 +89,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	defer lock.Close()
 	if err = s.Store.Migrate(ctx, lock); err != nil {
+		return err
+	}
+	if err = s.validateDispatcherAdmissions(ctx); err != nil {
 		return err
 	}
 	if err = s.Store.Recover(ctx); err != nil {
@@ -368,7 +372,21 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			var packageSource *workflows.PackageSource
-			if req.Package != nil {
+			if req.Dispatcher != nil {
+				if req.Package != nil || req.Ref != "" || req.RequestID != "" || req.TaskGroup != "" || len(req.Inputs) != 0 || len(req.SecretRefs) != 0 {
+					fail(400, fmt.Errorf("dispatcher admission requires only the typed intent"))
+					return
+				}
+				var err error
+				packageSource, err = s.prepareDispatcher(*req.Dispatcher)
+				if err != nil {
+					fail(400, err)
+					return
+				}
+				i := req.Dispatcher
+				req.RequestID, req.Inputs, req.SecretRefs, req.TaskGroup = i.Scope.RequestID, i.Inputs, i.SecretRefs, i.TaskGroup
+				req.Ref = packageSource.Binding.Workflow
+			} else if req.Package != nil {
 				if req.RequestID == "" || req.Package.Root == "" || !filepath.IsAbs(req.Package.Root) || req.Ref != "" {
 					fail(400, fmt.Errorf("packaged admission requires request_id, absolute package root and skill, without ref"))
 					return

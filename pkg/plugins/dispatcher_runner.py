@@ -172,7 +172,8 @@ def main():
     context = {"version": 1, "skill": envelope["manifest"]["skill"],
                "module_root": envelope["manifest"]["module_root"],
                "package_digest": envelope["package_digest"],
-               "host_digest": envelope["host_digest"], "request": envelope["request"]}
+               "host_digest": envelope["host_digest"], "request": envelope["request"],
+               "scope": envelope.get("scope")}
     send({"kind": "result", "result": module.dispatch(context, Engine(files))})
 
 
