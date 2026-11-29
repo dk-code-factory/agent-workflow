@@ -38,8 +38,8 @@ production prompt/message fallback and exact encoded-input bound. Absolute
 definition paths and retained dynamic step-definition bindings remain unadmitted.
 
 This library slice supports static native definition/default occurrences and
-literal selected-skill occurrences. Catalogs, reusable calls, package skill
-references, conversations, iteration/condition selection and dynamic model or
+literal selected-skill occurrences and exact catalog selections. Reusable calls,
+package skill references, conversations, iteration/condition selection and dynamic model or
 workspace controls remain unadmitted. They cannot yield a successful whole-plan
 identity. There is no CLI or execution admission gate yet; this slice does not
 complete #191.
@@ -86,6 +86,12 @@ controls retain their existing 64 KiB limit. Both inspection and execution admit
 authored workspace text with this rule before joining the declared base. Report
 construction reuses the admitted selected workspace for role-scope checks without
 joining it again.
+
+Every literal catalog member is parsed and admitted against the exact selected
+role before the selected occurrence can be admitted. Unsupported or missing
+unselected members reject the binding too; a sibling's tools or profile cannot
+expand the selected role. The report records `catalog_selection` and the exact
+selected definition/model.
 
 Declared inputs must contain bounded plain JSON values. Custom Go JSON
 marshalers, excessive depth/size, secret/unclassified inputs and common

@@ -70,6 +70,7 @@ type PlanOccurrenceEvidence struct {
 	Turns            int                         `json:"turns"`
 	TurnCeiling      int                         `json:"turn_ceiling"`
 	Skill            string                      `json:"skill"`
+	CatalogSelection string                      `json:"catalog_selection,omitempty"`
 	SelectedSkill    *PlanSkillEvidence          `json:"selected_skill,omitempty"`
 }
 
@@ -121,8 +122,8 @@ func planDigest(value any) string {
 
 // InspectPlan is memory-only: no config loader, resolver, credential lookup,
 // runtime pin/preflight, process, network, store, worker or journal is consulted.
-// Catalogs, reusable calls and dynamic controls are explicitly
-// unadmitted until their occurrence construction is supported by this contract.
+// Captured static reusable/catalog occurrences use the same selected role.
+// Unsupported dynamic, conversation and iteration shapes remain unadmitted.
 func InspectPlan(ctx context.Context, request PlanAdmissionRequest) PlanAdmissionReport {
 	return inspectPlan(ctx, request, buildinfo.Metadata())
 }
@@ -267,7 +268,7 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 			invocation.Binding = *binding
 			task.Skill = &invocation
 		}
-		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason}
+		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason, CatalogSelection: task.CatalogSelection}
 		if task.Reason != "" || task.Skill != nil {
 			evidence.Skill = "unverified"
 		}
@@ -344,6 +345,13 @@ func planOccurrenceWorkspace(base, roleWorkspace string, task workflows.NativePl
 }
 
 func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflows.NativePlanTask) PlanOccurrenceEvidence {
+	for _, member := range task.CatalogMembers {
+		admitted, err := admitNativeTaskControls(role, member)
+		if err != nil || workflows.ValidateNativePlanOutput(admitted, task.Output) != nil {
+			e.Reason = "unsupported_catalog_member_controls"
+			return e
+		}
+	}
 	definition, err := admitNativeTaskControls(role, task.Definition)
 	if err != nil {
 		e.Reason = "unsupported_definition_controls"

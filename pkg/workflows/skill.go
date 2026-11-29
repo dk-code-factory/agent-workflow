@@ -500,11 +500,9 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 					if err != nil {
 						return step, err
 					}
-					identity := actionHash(entryInputs[name])
-					if prior := step.SkillAdmissions[identity]; prior != nil && actionHash(prior) != actionHash(binding) {
-						return step, fmt.Errorf("ambiguous captured skill input reference")
+					if err := admitSkillInputBinding(step.SkillAdmissions, entryInputs[name], binding); err != nil {
+						return step, err
 					}
-					step.SkillAdmissions[identity] = binding
 				}
 				if len(step.SkillAdmissions) == 0 {
 					return step, fmt.Errorf("selected skill requires an admitted entry input")
@@ -518,6 +516,21 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 		}
 	}
 	return nil
+}
+
+// Admission and occurrence binding share the exact captured entry-input key.
+// A later call can select an existing binding, never introduce a source path.
+func admitSkillInputBinding(bindings map[string]*SkillBinding, input any, binding *SkillBinding) error {
+	identity := actionHash(input)
+	if prior := bindings[identity]; prior != nil && actionHash(prior) != actionHash(binding) {
+		return fmt.Errorf("ambiguous captured skill input reference")
+	}
+	bindings[identity] = binding
+	return nil
+}
+
+func selectedSkillInputBinding(bindings map[string]*SkillBinding, input any) *SkillBinding {
+	return bindings[actionHash(input)]
 }
 
 func (e *Executor) captureSkillBinding(ctx context.Context, source *SkillSource, selection *SkillSelection, secrets map[string]string, persist bool) (*SkillBinding, error) {

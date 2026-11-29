@@ -181,6 +181,14 @@ func agentDefinitionChoices(value any) (map[string]string, error) {
 	return choices, nil
 }
 
+// selectedAgentDefinition applies the admitted catalog's exact string selector.
+// Callers retain their own error context and control/preflight ordering.
+func selectedAgentDefinition(definitions map[string]*AgentDefinition, selector any) (*AgentDefinition, bool) {
+	name, ok := selector.(string)
+	definition := definitions[name]
+	return definition, ok && definition != nil
+}
+
 func (e *Executor) admitAgentDefinitions(w *Workflow, path string) error {
 	for id, job := range w.Jobs {
 		steps, err := mapSteps(job.Steps, "", func(step Step) (Step, error) {

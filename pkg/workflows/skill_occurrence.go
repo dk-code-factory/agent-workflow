@@ -66,7 +66,7 @@ func (e *Executor) bindSkillOccurrence(ctx context.Context, step Step, ec expres
 		if err != nil {
 			return step, err
 		}
-		binding := step.SkillAdmissions[actionHash(ec.Inputs[selection.Input])]
+		binding := selectedSkillInputBinding(step.SkillAdmissions, ec.Inputs[selection.Input])
 		if binding == nil {
 			return step, fmt.Errorf("selected skill input %s is outside admitted entry inputs", selection.Input)
 		}
@@ -80,8 +80,8 @@ func (e *Executor) bindSkillOccurrence(ctx context.Context, step Step, ec expres
 				return step, fmt.Errorf("invalid admitted agent selection")
 			}
 			name, _ := selection["select"].(string)
-			step.Definition = step.Definitions[name]
-			if step.Definition == nil {
+			step.Definition, ok = selectedAgentDefinition(step.Definitions, selection["select"])
+			if !ok {
 				return step, fmt.Errorf("unknown admitted agent definition selection: %s", name)
 			}
 		}

@@ -14,13 +14,21 @@ var errNativePlanMaterializationLimit = fmt.Errorf("output_materialization_limit
 // Outputs skipped by this pass can never produce an admitted occurrence.
 type nativePlanValidation struct {
 	materialization *nativePlanMaterialization
-	accepted        map[string]bool
+	accepted        map[nativePlanScopedOutputKey]bool
 	keyRemaining    int64
 	remaining       int64
 }
 
+// A named output belongs to its parsed callee, not merely its authored name.
+// Call inputs cannot change an admitted output: dynamic outputs stay unresolved.
+// One request-wide allowance still accounts for every callee and cache key.
+type nativePlanScopedOutputKey struct {
+	workflow *Workflow
+	output   string
+}
+
 func newNativePlanValidation(ctx context.Context) *nativePlanValidation {
-	return &nativePlanValidation{materialization: newNativePlanMaterialization(ctx), accepted: map[string]bool{}, keyRemaining: MaxHelperBytes, remaining: MaxHelperBytes}
+	return &nativePlanValidation{materialization: newNativePlanMaterialization(ctx), accepted: map[nativePlanScopedOutputKey]bool{}, keyRemaining: MaxHelperBytes, remaining: MaxHelperBytes}
 }
 
 func (v *nativePlanValidation) schemas(w *Workflow) error {
@@ -62,7 +70,7 @@ func (v *nativePlanValidation) step(w *Workflow, step Step) error {
 	if err != nil {
 		return err
 	}
-	if v.accepted[key] {
+	if v.accepted[nativePlanScopedOutputKey{w, key}] {
 		return nil
 	}
 	// Completion validation parses the contract before the ordinary output
@@ -85,13 +93,13 @@ func (v *nativePlanValidation) step(w *Workflow, step Step) error {
 	}
 	v.remaining -= cost
 	v.keyRemaining -= keyCost
-	v.accepted[key] = true
+	v.accepted[nativePlanScopedOutputKey{w, key}] = true
 	return nil
 }
 
-func (v *nativePlanValidation) allowed(step Step) bool {
+func (v *nativePlanValidation) allowed(w *Workflow, step Step) bool {
 	key, err := nativePlanOutputValidationKey(step)
-	return err == nil && v.accepted[key]
+	return err == nil && v.accepted[nativePlanScopedOutputKey{w, key}]
 }
 
 // Borrow author data until the normal occurrence preflight. This avoids copying
@@ -155,7 +163,7 @@ func (v *nativePlanValidation) protocol(w *Workflow, job string, step Step) erro
 			return err
 		}
 		key := "container:" + string(encoded)
-		if v.accepted[key] {
+		if v.accepted[nativePlanScopedOutputKey{w, key}] {
 			return nil
 		}
 		if cost > v.remaining || int64(len(key)) > v.keyRemaining {
@@ -166,7 +174,7 @@ func (v *nativePlanValidation) protocol(w *Workflow, job string, step Step) erro
 		}
 		v.remaining -= cost
 		v.keyRemaining -= int64(len(key))
-		v.accepted[key] = true
+		v.accepted[nativePlanScopedOutputKey{w, key}] = true
 		return nil
 	})
 }

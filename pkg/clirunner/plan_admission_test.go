@@ -127,7 +127,7 @@ func TestInspectPlanRejectsUnclassifiedSourcesWithoutDigests(t *testing.T) {
 }
 
 func TestInspectPlanKeepsUnsupportedOccurrencesUnadmitted(t *testing.T) {
-	for _, variant := range []string{"skill", "catalog", "reusable", "dynamic-model", "condition", "parent-condition", "missing-definition", "missing-instruction", "sdk-version", "unsupported-output", "duplicate", "non-yaml"} {
+	for _, variant := range []string{"skill", "unresolved-catalog", "reusable", "dynamic-model", "condition", "parent-condition", "missing-definition", "missing-instruction", "sdk-version", "unsupported-output", "duplicate", "non-yaml"} {
 		t.Run(variant, func(t *testing.T) {
 			request := nativePlanFixture()
 			switch variant {
@@ -135,9 +135,9 @@ func TestInspectPlanKeepsUnsupportedOccurrencesUnadmitted(t *testing.T) {
 				replacePlanSource(&request, request.Workflow, func(s string) string {
 					return "on: {workflow_call: {inputs: {selected: {type: skill}}}}\njobs: {review: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, skill: {input: selected, evidence: {invocation: required}}}}]}}\n"
 				})
-			case "catalog":
+			case "unresolved-catalog":
 				replacePlanSource(&request, request.Workflow, func(s string) string {
-					return strings.Replace(s, "agent: reviewer.yaml", "agent: {select: review, definitions: {review: reviewer.yaml}}", 1)
+					return strings.Replace(s, "agent: reviewer.yaml", "agent: {select: '${{ inputs.choice }}', definitions: {review: reviewer.yaml}}", 1)
 				})
 			case "reusable":
 				replacePlanSource(&request, request.Workflow, func(s string) string { return "jobs: {review: {uses: workflows/child.yml}}\n" })

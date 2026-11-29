@@ -68,19 +68,19 @@ func TestNativePlanValidationBudgetAndCancellation(t *testing.T) {
 		t.Fatal("invalid small fixture", cost, reason)
 	}
 	validation.remaining = cost
-	if err := validation.step(w, step); err != nil || !validation.allowed(step) || validation.remaining != 0 {
+	if err := validation.step(w, step); err != nil || !validation.allowed(w, step) || validation.remaining != 0 {
 		t.Fatal("exact validation allowance failed", err)
 	}
 	for i := 0; i < 64; i++ {
-		if err := validation.step(w, step); err != nil || !validation.allowed(step) || validation.remaining != 0 {
+		if err := validation.step(w, step); err != nil || !validation.allowed(w, step) || validation.remaining != 0 {
 			t.Fatal("cached validation spent expansion allowance", err)
 		}
 	}
 	other := Step{Uses: "agent/run", With: map[string]any{"output": map[string]any{"format": "json", "schema": map[string]any{"type": "string", "pattern": "^b+$"}}}}
-	if err := validation.step(w, other); err != nil || validation.allowed(other) {
+	if err := validation.step(w, other); err != nil || validation.allowed(w, other) {
 		t.Fatal("distinct output escaped request-wide validation allowance", err)
 	}
-	if err := validation.step(w, Step{}); err != nil || !validation.allowed(Step{}) {
+	if err := validation.step(w, Step{}); err != nil || !validation.allowed(w, Step{}) {
 		t.Fatal("independent no-output control rejected", err)
 	}
 	ordered := newNativePlanValidation(t.Context())
@@ -89,7 +89,7 @@ func TestNativePlanValidationBudgetAndCancellation(t *testing.T) {
 		"a": {Steps: []Step{{Uses: "agent/run", With: map[string]any{"agent": "reviewer", "prompt": "Review", "output": step.With["output"]}}}},
 		"b": {Steps: []Step{{Uses: "agent/run", With: map[string]any{"agent": "reviewer", "prompt": "Review", "output": other.With["output"]}}}},
 	}}
-	if err := validateWorkflow(orderedWorkflow, ordered.schemas, ordered.step, ordered.protocol, ordered.references, []string{"a", "b"}); err != nil || !ordered.allowed(step) || ordered.allowed(other) {
+	if err := validateWorkflow(orderedWorkflow, ordered.schemas, ordered.step, ordered.protocol, ordered.references, []string{"a", "b"}); err != nil || !ordered.allowed(orderedWorkflow, step) || ordered.allowed(orderedWorkflow, other) {
 		t.Fatal("explicit job order did not determine bounded validation selection", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
