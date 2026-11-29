@@ -857,12 +857,12 @@ func preflightSkillText(value string, ec expressionContext) (int, error) {
 // Other Go values retain execution's existing formatting behavior; captured
 // inspection rejects non-JSON values before reaching invocation construction.
 func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
-	return skillTextValueFitsChecked(value, remaining, nil)
+	return skillTextValueFitsChecked(value, remaining, nil, nil)
 }
 
 // Optional visits bound/cancel captured-input formatting before fmt allocates.
 // Nil preserves the existing execution preflight and exact fmt representation.
-func skillTextValueFitsChecked(value any, remaining *int, visit func() bool) (fits, plain bool) {
+func skillTextValueFitsChecked(value any, remaining *int, visit func() bool, check func() error) (fits, plain bool) {
 	if visit != nil && !visit() {
 		return false, true
 	}
@@ -888,7 +888,7 @@ func skillTextValueFitsChecked(value any, remaining *int, visit func() bool) (fi
 			if i > 0 && !take(1) {
 				return false, true
 			}
-			if fits, plain := skillTextValueFitsChecked(item, remaining, visit); !fits || !plain {
+			if fits, plain := skillTextValueFitsChecked(item, remaining, visit, check); !fits || !plain {
 				return fits, plain
 			}
 		}
@@ -896,8 +896,13 @@ func skillTextValueFitsChecked(value any, remaining *int, visit func() bool) (fi
 		if !take(5) {
 			return false, true
 		}
+		if visit != nil && len(value) > *remaining/64 {
+			return false, true
+		}
 		first := true
-		for key, item := range value {
+		for key, err := range constructionKeys(value, check) {
+			if err != nil { return false, true }
+			item := value[key]
 			if !first && !take(1) {
 				return false, true
 			}
@@ -905,7 +910,7 @@ func skillTextValueFitsChecked(value any, remaining *int, visit func() bool) (fi
 			if !take(len(key)) || !take(1) {
 				return false, true
 			}
-			if fits, plain := skillTextValueFitsChecked(item, remaining, visit); !fits || !plain {
+			if fits, plain := skillTextValueFitsChecked(item, remaining, visit, check); !fits || !plain {
 				return fits, plain
 			}
 		}

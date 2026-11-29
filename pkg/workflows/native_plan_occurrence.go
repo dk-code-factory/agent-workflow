@@ -107,8 +107,17 @@ func renderNativePlanValue(value any, inputs map[string]any, owner *nativePlanIn
 			}
 			return !strings.Contains(skillInputExpression.ReplaceAllString(value, ""), "${{")
 		case map[string]any:
-			for _, item := range value {
-				if !check(item) {
+			// Every child must spend at least64 units before rendering. Check
+			// that minimum before allocating ordered-key scratch; do not spend
+			// the child charges twice or change successful construction weights.
+			if int64(len(value)) > owner.remaining/64 {
+				owner.remaining = 0
+				checkErr = errNativePlanInputMaterializationLimit
+				return false
+			}
+			for key, err := range constructionKeys(value, owner.check) {
+				if err != nil { checkErr = err; return false }
+				if !check(value[key]) {
 					return false
 				}
 			}

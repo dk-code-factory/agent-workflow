@@ -23,6 +23,10 @@ func newNativePlanInputMaterialization(ctx context.Context) *nativePlanInputMate
 	return &nativePlanInputMaterialization{ctx: ctx, remaining: MaxHelperBytes}
 }
 func (m *nativePlanInputMaterialization) check() error { return m.ctx.Err() }
+func nativePlanInputCheck(m *nativePlanInputMaterialization) func() error {
+	if m == nil { return nil }
+	return m.check
+}
 func (m *nativePlanInputMaterialization) take(n int64) error {
 	if err := m.check(); err != nil {
 		return err
@@ -58,7 +62,8 @@ func (m *nativePlanInputMaterialization) value(value any) error {
 		if err := m.container(len(v)); err != nil {
 			return err
 		}
-		for key := range v {
+		for key, err := range constructionKeys(v, m.check) {
+			if err != nil { return err }
 			if err := m.take(int64(len(key))); err != nil {
 				return err
 			}
@@ -81,8 +86,9 @@ func (m *nativePlanInputMaterialization) cloneWeight(value any) error {
 	case string:
 		return m.take(64 + int64(len(v)))
 	case map[string]any:
-		for _, item := range v {
-			if err := m.cloneWeight(item); err != nil {
+		for key, err := range constructionKeys(v, m.check) {
+			if err != nil { return err }
+			if err := m.cloneWeight(v[key]); err != nil {
 				return err
 			}
 		}
@@ -126,13 +132,16 @@ func (m *nativePlanInputMaterialization) resolveInputs(call *WorkflowCall, suppl
 	if err := m.container(count); err != nil {
 		return nil, err
 	}
-	for key := range supplied {
+	for key, err := range constructionKeys(supplied, m.check) {
+		if err != nil { return nil, err }
 		if err := m.take(int64(len(key))); err != nil {
 			return nil, err
 		}
 	}
 	if call != nil {
-		for key, spec := range call.Inputs {
+		for key, err := range constructionKeys(call.Inputs, m.check) {
+			if err != nil { return nil, err }
+			spec := call.Inputs[key]
 			if err := m.check(); err != nil {
 				return nil, err
 			}
@@ -145,6 +154,17 @@ func (m *nativePlanInputMaterialization) resolveInputs(call *WorkflowCall, suppl
 	}
 	return resolveInputsWith(call, supplied, nil, m.clone, m.check)
 }
+// Root reporting uses the same fixed error mapping as the public inspector.
+func (m *nativePlanInputMaterialization) resolveRootInputs(call *WorkflowCall, supplied map[string]any) (map[string]any, error) {
+	resolved, err := m.resolveInputs(call, supplied)
+	if err != nil {
+		if m.ctx.Err() != nil { return nil, fmt.Errorf("canceled") }
+		if err == errNativePlanInputMaterializationLimit { return nil, err }
+		return nil, fmt.Errorf("unresolved_workflow_inputs")
+	}
+	return resolved, nil
+}
+
 func (m *nativePlanInputMaterialization) interpolation(input string, matches [][]string, ec expressionContext) error {
 	literal := int64(len(input))
 	var formatted int64
@@ -172,7 +192,7 @@ func (m *nativePlanInputMaterialization) interpolation(input string, matches [][
 			remaining -= 64
 			visits += 64
 			return true
-		})
+		}, m.check)
 		if err := m.check(); err != nil {
 			return err
 		}

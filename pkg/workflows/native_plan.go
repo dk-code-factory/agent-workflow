@@ -85,16 +85,8 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	}
 	w := closure[ref]
 	materialization := newNativePlanMaterialization(ctx)
-	resolved, err := materialization.inputValues.resolveInputs(w.On.WorkflowCall, selection.Inputs)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
-		}
-		if err == errNativePlanInputMaterializationLimit {
-			return nil, err
-		}
-		return nil, fmt.Errorf("unresolved_workflow_inputs")
-	}
+	resolved, err := materialization.inputValues.resolveRootInputs(w.On.WorkflowCall, selection.Inputs)
+	if err != nil { return nil, err }
 	if nativePlanCredentialMaterial(resolved) {
 		return nil, fmt.Errorf("input_identity_unverified")
 	}

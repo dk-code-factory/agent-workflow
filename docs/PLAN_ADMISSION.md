@@ -108,6 +108,10 @@ and unknown inputs remain unresolved. Calls cannot introduce new skill sources:
 forwarded values must exactly identify an entry input's immutable captured
 binding, with the same resource-availability and ambiguity rules as execution.
 Secret forwarding is unadmitted even when its value would be empty.
+Bounded input/default validation and map construction use lexical key order, including early failures, so rejected
+calls spend a deterministic amount before later occurrences. Ordinary execution
+keeps its existing traversal. Key-order scratch is covered by prospective slot
+or declaration reservation, with cancellation during collection and ordering.
 
 Every literal catalog member is parsed and admitted against the exact selected
 role before the selected occurrence can be admitted. Unsupported or missing
