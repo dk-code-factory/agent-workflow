@@ -736,6 +736,12 @@ func (e *Executor) validateRetainedSkills(ctx context.Context, definitions map[s
 var skillInputExpression = regexp.MustCompile(`\$\{\{\s*inputs\.[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*\s*\}\}`)
 
 func admitSkillText(value string, ec expressionContext) (string, error) {
+	if ec.skillText != nil {
+		if err := ec.skillText.owner.ctx.Err(); err != nil {
+			return "", err
+		}
+		ec.Inputs = ec.skillText.inputs
+	}
 	for _, expression := range skillInputExpression.FindAllString(value, -1) {
 		name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(expression, "${{"), "}}"))
 		name = strings.Split(strings.TrimPrefix(name, "inputs."), ".")[0]
@@ -747,9 +753,17 @@ func admitSkillText(value string, ec expressionContext) (string, error) {
 	if strings.Contains(remainder, "${{") {
 		return "", fmt.Errorf("skill controls allow only admitted input expressions")
 	}
-	if err := preflightSkillText(value, ec); err != nil {
+	size, err := preflightSkillText(value, ec)
+	if err != nil {
 		return "", err
 	}
+	if ec.skillText != nil && size >= 0 {
+		return ec.skillText.render(value, ec, size)
+	}
+	return renderAdmittedSkillText(value, ec)
+}
+
+func renderAdmittedSkillText(value string, ec expressionContext) (string, error) {
 	rendered, err := renderString(value, ec)
 	if err != nil {
 		return "", err
@@ -770,52 +784,52 @@ func admitSkillText(value string, ec expressionContext) (string, error) {
 // Bound interpolation before renderString can copy repeated inputs or clone a
 // whole-expression object. Admission permits only input paths, so this preflight
 // uses the same evaluator and fmt representation as the shared renderer.
-func preflightSkillText(value string, ec expressionContext) error {
+func preflightSkillText(value string, ec expressionContext) (int, error) {
 	limit := func() error { return fmt.Errorf("skill control exceeds 64 KiB") }
 	if ec.Literal {
 		if len(value) > 64<<10 {
-			return limit()
+			return 0, limit()
 		}
-		return nil
+		return len(value), nil
 	}
 	matches := expressionPattern.FindAllStringSubmatchIndex(value, -1)
 	if len(matches) == 1 && strings.TrimSpace(value[matches[0][0]:matches[0][1]]) == strings.TrimSpace(value) {
 		resolved, err := evalExpression(value[matches[0][2]:matches[0][3]], ec)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		text, ok := resolved.(string)
 		if !ok {
-			return fmt.Errorf("skill control must resolve to a string")
+			return 0, fmt.Errorf("skill control must resolve to a string")
 		}
 		if len(text) > 64<<10 {
-			return limit()
+			return 0, limit()
 		}
-		return nil
+		return len(text), nil
 	}
 	remaining, end := 64<<10, 0
 	for _, match := range matches {
 		if match[0]-end > remaining {
-			return limit()
+			return 0, limit()
 		}
 		remaining -= match[0] - end
 		resolved, err := evalExpression(value[match[2]:match[3]], ec)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		fits, plain := skillTextValueFits(resolved, &remaining)
 		if !plain {
-			return nil // Preserve opaque execution values' original formatting once.
+			return -1, nil // Preserve opaque execution values' original formatting once.
 		}
 		if !fits {
-			return limit()
+			return 0, limit()
 		}
 		end = match[1]
 	}
 	if len(value)-end > remaining {
-		return limit()
+		return 0, limit()
 	}
-	return nil
+	return (64<<10)-remaining+len(value)-end, nil
 }
 
 // fmt.Sprint embeds JSON strings without quotes and containers with separators.

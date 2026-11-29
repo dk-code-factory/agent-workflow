@@ -71,6 +71,19 @@ report references are comparison data and never execution authority. Argument
 and child text use digests rather than echoes. A default sibling has no selected
 binding. Run-owner fields are storage metadata and remain absent in inspection.
 
+Selected-text construction has a separate request-wide 32 MiB materialization
+allowance. It charges prospective rendered bytes, authored cache keys and fixed
+cache metadata before construction, including declared-workspace path joins.
+Repeated text under the same immutable input context reuses rendered strings
+without another charge; invocation structs, resources and child controls remain
+independent. Different resolved input/callee contexts use separate caches under
+the same request allowance. Equal completed strings can share immutable storage;
+new constructions remain charged even when interning finds an equal string.
+An occurrence that cannot reserve its construction has reason
+`skill_text_materialization_limit`. This accounting bounds selected-text
+materialization, not process RSS or all plan memory. Individual rendered skill
+controls retain their existing 64 KiB limit.
+
 Declared inputs must contain bounded plain JSON values. Custom Go JSON
 marshalers, excessive depth/size, secret/unclassified inputs and common
 credential-literal forms are rejected before any public source identities.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -219,7 +220,7 @@ func capturedOwnedPlanSkills(ctx context.Context, w *Workflow, inputs map[string
 	return out, nil
 }
 
-func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePlanTask, sources map[string]*SkillSource, inputs map[string]any, workspace string, projections *nativePlanSkillProjections) (*SkillInvocation, error) {
+func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePlanTask, sources map[string]*SkillSource, inputs map[string]any, workspace string, projections *nativePlanSkillProjections, textContexts ...*nativePlanSkillTextContext) (*SkillInvocation, error) {
 	selection, err := parseSkillSelection(step.With["skill"])
 	if err != nil || selection == nil || w.On.WorkflowCall == nil || w.On.WorkflowCall.Inputs[selection.Input].Type != "skill" {
 		return nil, fmt.Errorf("invalid_skill_selection")
@@ -237,7 +238,14 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 		return nil, fmt.Errorf("invalid_workspace_identity")
 	}
 	step.Definition = task.Definition
-	plan, err := buildSkillInvocationWithContract(step, binding, selection, expressionContext{Inputs: inputs}, func() (string, error) {
+	ec := expressionContext{Inputs: inputs}
+	if len(textContexts) != 0 {
+		ec.skillText = textContexts[0]
+	}
+	plan, err := buildSkillInvocationWithContract(step, binding, selection, ec, func() (string, error) {
+		if ec.skillText != nil {
+			return ec.skillText.workspace(workspace, task.Workspace)
+		}
 		if task.Workspace != "" {
 			if path.IsAbs(task.Workspace) {
 				return path.Clean(task.Workspace), nil
@@ -247,6 +255,9 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 		return workspace, nil
 	}, func() (*AgentOutputContract, error) { return task.Output, nil })
 	if err != nil {
+		if errors.Is(err, errNativePlanSkillTextLimit) {
+			return nil, errNativePlanSkillTextLimit
+		}
 		return nil, fmt.Errorf("invalid_skill_controls")
 	}
 	// Complete manifest identities live in the private projection table. Each occurrence

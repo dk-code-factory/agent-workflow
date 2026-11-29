@@ -16,6 +16,7 @@ var (
 )
 
 type expressionContext struct {
+	skillText         *nativePlanSkillTextContext
 	Package           map[string]any
 	CredentialAliases map[string]string
 	Hook              bool

@@ -117,6 +117,10 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
+	skillText, err := materialization.skillText.newContext(resolved)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range jobs {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("canceled")
@@ -158,7 +162,7 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 					}
 					if task.Reason == "" && step.With["skill"] != nil {
 						task.SkillDefaultModel = task.Definition.Model == "" && step.With["model"] == nil
-						task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, resolved, selection.Workspace, result.skillProjections)
+						task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, resolved, selection.Workspace, result.skillProjections, skillText)
 						if err != nil {
 							task.Reason = err.Error()
 						} else {
