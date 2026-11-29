@@ -1043,6 +1043,10 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		if err = store.verifyRunHelperAssets(ctx, run.ID, snap); err != nil {
 			return nil, err
 		}
+		// Check journal integrity before admission or an unanswered-wait return.
+		if _, err = store.skillOccurrences(ctx, run.ID); err != nil {
+			return nil, err
+		}
 		if err = store.verifySkillContinuations(ctx, run.ID); err != nil {
 			return nil, err
 		}

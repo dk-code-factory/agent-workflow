@@ -532,8 +532,10 @@ keep the original session, evidence and remaining turn allowance. Changing curre
 runtime configuration cannot replace the retained synthetic profile, and resuming
 completed work cannot consume another scripted response. Fixture controls never
 delete caller-owned sources; source-removal tests use disposable Go test inputs.
-Retained-byte, manifest, profile, plan, occurrence, session and evidence corruption
-must reject recovery before claiming another turn.
+Storage rejects manifest mutations without changing original records; the
+unchanged admitted fixture can still recover normally. Retained-byte, profile,
+plan, occurrence, session and evidence corruption must reject recovery before
+claiming another turn, including while an input gate remains unanswered.
 
 Scripted child authorization, lifecycle and accounting remain separate follow-up
 work. These profiles still reject child delegation and child events.

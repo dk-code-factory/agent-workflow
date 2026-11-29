@@ -484,7 +484,31 @@ func TestPluginFixtureSkillRetainedIntegrityRejectsBeforeResumeClaim(t *testing.
 			}
 			switch variant {
 			case "manifest":
-				editSkillFixtureState(t, engine, "UPDATE helper_assets SET manifest=json_set(CAST(manifest AS TEXT),'$.entries[0].sha256','tampered') WHERE origin_id=?", before.ID)
+				originalRecords := skillFixtureRecords(t, engine, before.ID)
+				db, err := sql.Open("sqlite", filepath.Join(engine.dir, "state/state.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, updateErr := db.Exec("UPDATE helper_assets SET manifest=json_set(CAST(manifest AS TEXT),'$.entries[0].sha256','tampered') WHERE origin_id=?", before.ID)
+				closeErr := db.Close()
+				if updateErr == nil || updateErr.Error() != "constraint failed: helper asset manifests are immutable (1811)" || closeErr != nil {
+					t.Fatal("manifest mutation did not reach the immutable storage guard", updateErr, closeErr)
+				}
+				if retained := skillFixtureRecords(t, engine, before.ID); !reflect.DeepEqual(originalRecords, retained) || engine.ports.count() != 0 {
+					t.Fatal("refused manifest mutation changed original records or dispatched a turn", originalRecords, retained)
+				}
+				if err := engine.start(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				run, err := engine.executor.Resume(t.Context(), before.ID, nil, false)
+				if err != nil || run.Status != workflows.RunStatusSucceeded || engine.ports.count() != 1 || engine.ports.finish() != nil {
+					t.Fatal("refused manifest mutation prevented original recovery", run, err)
+				}
+				afterWorkers, err := engine.executor.Workers.List(t.Context(), before.ID)
+				if err != nil || len(afterWorkers) != 1 || afterWorkers[0].Skill == nil || afterWorkers[0].Skill.ID != snap.Definitions[prepared.WorkflowRef].Jobs["main"].Steps[0].Skill.ID || afterWorkers[0].SkillEvidence.Complete(afterWorkers[0].Skill) != nil {
+					t.Fatal("original manifest recovery lost selected skill evidence", afterWorkers, err)
+				}
+				return
 			case "profile":
 				snap.Roles = json.RawMessage(strings.Replace(string(snap.Roles), fixtureClaudeSkillProfile, "tampered-profile", 1))
 				raw, _ := json.Marshal(snap)
@@ -505,8 +529,8 @@ func TestPluginFixtureSkillRetainedIntegrityRejectsBeforeResumeClaim(t *testing.
 			if err := engine.start(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := engine.executor.Resume(t.Context(), before.ID, nil, false); err == nil {
-				t.Fatal("tampered original skill state resumed", variant)
+			if _, err := engine.executor.Resume(t.Context(), before.ID, nil, false); err == nil || variant == "occurrence" && !strings.Contains(err.Error(), "skill occurrence identity changed") {
+				t.Fatal("tampered original skill state did not reach its recovery guard", variant, err)
 			}
 			after, _, err := engine.store.Load(t.Context(), before.ID)
 			if err != nil || before.Generation != after.Generation || before.Status != after.Status || before.Owner != after.Owner || engine.ports.count() != map[bool]int{false: 0, true: 1}[late] {
