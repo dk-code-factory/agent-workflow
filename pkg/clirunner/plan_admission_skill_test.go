@@ -376,7 +376,9 @@ func TestInspectPlanSelectedSkillKeepsEffectiveEngineScope(t *testing.T) {
 					if control == "scoped-sibling" {
 						workspace = "other"
 					}
-					replacePlanSource(&request, request.Workflow, func(s string) string { return strings.Replace(s, "prompt: Review", "prompt: Review, workspace: "+workspace, 1) })
+					replacePlanSource(&request, request.Workflow, func(s string) string {
+						return strings.Replace(s, "prompt: Review", "prompt: Review, workspace: "+workspace, 1)
+					})
 				}
 			}
 			report := inspectTestPlan(t, request)
