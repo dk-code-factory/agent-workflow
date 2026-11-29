@@ -118,9 +118,13 @@ Declared regular and namespace packages are supported; the module root itself
 cannot be a package. Python source outside that root, ambiguous module/package
 aliases, standard-library/builtin name collisions and syntax errors reject
 before entrypoint execution. Imports do not add any directory to `sys.path`.
-Target cwd, `PYTHONPATH`, site startup and host third-party installations cannot
-provide imports. All undeclared data reads through `engine.read_asset` reject;
-that accessor requires an exact manifest path and returns immutable bytes.
+Isolated startup excludes target cwd, `PYTHONPATH` and site startup. Imports
+resolve from the captured closure or the selected interpreter's standard-library
+and builtin namespaces; undeclared names cannot fall through to third-party
+files in interpreter search directories. Standard-runtime namespaces, including
+their submodules and extension modules, remain part of the trusted interpreter.
+All undeclared data reads through `engine.read_asset` reject; that accessor
+requires an exact manifest path and returns immutable bytes.
 
 The loader separates developer stdout diagnostics from bounded JSON protocol
 frames. Its initial capture read uses the exact encoded length supplied by the

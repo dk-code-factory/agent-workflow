@@ -192,6 +192,52 @@ func TestDispatcherRuntimeRejectsBeforeHostEffects(t *testing.T) {
 	}
 }
 
+func TestDispatcherRuntimeRejectsAvailableUndeclaredImports(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _ := dispatcherFixture(t)
+	put(t, root, "host/main.py", "import host_only_dependency\ndef dispatch(context, engine):\n    return engine.start(intent={})\n")
+	p, err := Capture(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := p.DispatcherManifest("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := p.dispatcherPayload("demo", *manifest, json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := t.TempDir()
+	put(t, host, "host_only_dependency.py", "raise RuntimeError('host dependency executed')\n")
+	// Model an extra file on a trusted interpreter search path without changing
+	// the installed interpreter. Prove PathFinder can resolve that actual file.
+	bootstrap := `import importlib.machinery, os, sys
+host = sys.argv.pop()
+sys.path.insert(0, host)
+spec = importlib.machinery.PathFinder.find_spec("host_only_dependency")
+assert spec is not None and spec.origin == os.path.join(host, "host_only_dependency.py")
+` + dispatcherRunner
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, python, "-I", "-S", "-B", "-c", bootstrap, strconv.Itoa(len(payload)), host)
+	cleanup, err := process.Supervise(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	cmd.WaitDelay = 3 * time.Second
+	var diagnostic bytes.Buffer
+	cmd.Stdin, cmd.Stderr = bytes.NewReader(append(payload, '\n')), &diagnostic
+	output, err := cmd.Output()
+	if err == nil || len(output) != 0 || !strings.Contains(diagnostic.String(), "dispatcher import is not declared: host_only_dependency") || strings.Contains(diagnostic.String(), "host dependency executed") {
+		t.Fatalf("available undeclared import reached host/protocol effects: %q %v %s", output, err, &diagnostic)
+	}
+}
+
 func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -275,7 +321,9 @@ func TestDispatcherRuntimeEntryModuleRegistry(t *testing.T) {
 		t.Run(control, func(t *testing.T) {
 			root, d := dispatcherFixture(t)
 			body := `from dataclasses import dataclass
+from email.message import Message
 import sys
+assert Message()["Subject"] is None
 @dataclass
 class Options:
     mode: "str"

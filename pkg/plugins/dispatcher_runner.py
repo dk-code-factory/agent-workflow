@@ -94,6 +94,11 @@ class CapturedModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             spec = importlib.util.spec_from_loader(fullname, loader=None, is_package=True)
             spec.submodule_search_locations = []
             return spec
+        # Only the selected interpreter's standard runtime may use disk imports.
+        root = fullname.split(".", 1)[0]
+        if root not in sys.stdlib_module_names and root not in sys.builtin_module_names:
+            raise ModuleNotFoundError("dispatcher import is not declared: " + fullname,
+                                      name=fullname)
         return None
 
     def create_module(self, spec):
@@ -145,8 +150,8 @@ def main():
     if "__main__" in modules or "__main__" in namespaces:
         # -c startup must not shadow an admitted captured alias.
         sys.modules.pop("__main__", None)
-    # -I -S supplies only interpreter-owned stdlib paths. Captured modules are
-    # resolved in memory and never enter sys.path or a target filesystem.
+    # Isolated startup excludes cwd, environment and site import paths. The finder
+    # limits fallback names to the trusted standard runtime, not arbitrary files.
     sys.meta_path.insert(0, CapturedModules(files, modules, namespaces))
     entry = envelope["manifest"]["entrypoint"]
     # Standard-library decorators resolve the entry's module through this registry.
