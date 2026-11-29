@@ -297,6 +297,11 @@ func TestPlanAdmissionCLICancellationUnblocksStdinAndJoinsCleanup(t *testing.T) 
 		defer close(done)
 		commandErr = planAdmissionCommand(ctx, []string{"--request", "-"}, input, &out)
 	}()
+	// Bound the readiness write too: a regression that never reads must reach
+	// failure cleanup, which closes both owned descriptors and joins the command.
+	if err := writer.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	// Exceed a pipe buffer to ensure reading has started without an elapsed-time
 	// readiness assertion. Keep the writer open so EOF cannot complete the read.
 	if _, err := writer.Write(bytes.Repeat([]byte(" "), 1<<20)); err != nil {
