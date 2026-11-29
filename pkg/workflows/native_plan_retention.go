@@ -385,7 +385,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		}
 		var expected map[string]any
 		if member == origin {
-			expected, err = resolveInputs(closure[record.Entry].On.WorkflowCall, record.Selection.Inputs, nil)
+			// snapshotFor retains supplied inputs; defaults belong only to the
+			// execution expression context, not the stored request identity.
+			expected = record.Selection.Inputs
+			_, err = resolveInputs(closure[record.Entry].On.WorkflowCall, expected, nil)
 		} else {
 			call := c.snap.ReusableInvocation
 			if call == nil || call.Iteration != 0 {
@@ -400,13 +403,18 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 			if !ok || refErr != nil || ref != c.run.WorkflowRef || job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Secrets != nil || closure[ref] == nil {
 				return nativePlanInvalid()
 			}
+			parentInputs, resolveErr := resolveInputs(closure[parent.run.WorkflowRef].On.WorkflowCall, parent.snap.Inputs, nil)
+			if resolveErr != nil {
+				return nativePlanInvalid()
+			}
 			var supplied any
-			supplied, err = renderNativePlanValue(job.With, parent.snap.Inputs)
+			supplied, err = renderNativePlanValue(job.With, parentInputs)
 			args, ok := supplied.(map[string]any)
 			if err != nil || !ok {
 				return nativePlanInvalid()
 			}
-			expected, err = resolveInputs(closure[ref].On.WorkflowCall, args, nil)
+			expected = args
+			_, err = resolveInputs(closure[ref].On.WorkflowCall, expected, nil)
 			seen := map[string]bool{member: true}
 			for ancestor := call.ParentRunID; ancestor != origin; {
 				p, ok := members[ancestor]
@@ -416,6 +424,12 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 				seen[ancestor] = true
 				ancestor = p.snap.ReusableInvocation.ParentRunID
 			}
+		}
+		// Snapshot.Inputs has omitempty: both nil and an empty supplied map
+		// are stored without the field and decode to nil. Nonempty inputs
+		// retain exact JSON value equality, including precise numbers.
+		if len(expected) == 0 {
+			expected = nil
 		}
 		if err != nil || !JSONValuesEqual(expected, c.snap.Inputs) {
 			return nativePlanInvalid()

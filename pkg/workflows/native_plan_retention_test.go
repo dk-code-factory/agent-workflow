@@ -41,17 +41,30 @@ type retainedPlanFixture struct {
 	engine          *retainedPlanEngineProbe
 }
 
+type retainedPlanInputCase struct {
+	rootSpec, childSpec, with string
+	inputs                    map[string]any
+}
+
 func nativeRetentionFixture(t *testing.T) retainedPlanFixture {
+	t.Helper()
+	return nativeRetentionInputsFixture(t, retainedPlanInputCase{
+		rootSpec: "required: true", childSpec: "required: true", with: "count: '${{ inputs.count }}'",
+		inputs: map[string]any{"count": json.Number("9007199254740993")},
+	})
+}
+
+func nativeRetentionInputsFixture(t *testing.T, input retainedPlanInputCase) retainedPlanFixture {
 	t.Helper()
 	s := retainedAssetStore(t)
 	sources := capturedClosureFixture()
 	workspace := t.TempDir()
 	for i := range sources {
 		if sources[i].Input.Path == "workflows/main.yml" {
-			sources[i].Input.Data = []byte("on: {workflow_call: {inputs: {count: {type: number, required: true}}}}\njobs: {call: {uses: workflows/reuse.yml, with: {count: '${{ inputs.count }}'}}}\n")
+			sources[i].Input.Data = []byte("on: {workflow_call: {inputs: {count: {type: number, " + input.rootSpec + "}}}}\njobs: {call: {uses: workflows/reuse.yml, with: {" + input.with + "}}}\n")
 		}
 		if sources[i].Input.Path == "workflows/reuse.yml" {
-			sources[i].Input.Data = []byte(strings.Replace(string(sources[i].Input.Data), "workflow_call: {}", "workflow_call: {inputs: {count: {type: number, required: true}}}", 1))
+			sources[i].Input.Data = []byte(strings.Replace(string(sources[i].Input.Data), "workflow_call: {}", "workflow_call: {inputs: {count: {type: number, "+input.childSpec+"}}}", 1))
 		}
 		name := filepath.Join(workspace, sources[i].Input.Path)
 		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
@@ -61,7 +74,10 @@ func nativeRetentionFixture(t *testing.T) retainedPlanFixture {
 			t.Fatal(err)
 		}
 	}
-	selection := NativePlanSelection{Classification: "nonsecret", Workspace: workspace, Inputs: map[string]any{"count": json.Number("9007199254740993")}}
+	selection := NativePlanSelection{Classification: "nonsecret", Workspace: workspace}
+	if input.inputs != nil {
+		selection.Inputs = cloneJSONValue(input.inputs).(map[string]any)
+	}
 	capture, err := CaptureNativePlan(t.Context(), sources, selection)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +103,24 @@ func nativeRetentionFixture(t *testing.T) retainedPlanFixture {
 		t.Fatal(err)
 	}
 	child := &Run{ID: randomID(), Version: 1, WorkflowRef: "workflows/reuse.yml", Status: RunStatusSucceeded, NativePlanSHA: root.NativePlanSHA}
-	childSnap := snap
+	// Match execute: defaults enter the expression context, while snapshotFor
+	// receives the raw request and renderMap supplies the child's raw request.
+	resolved, err := resolveInputs(all[root.WorkflowRef].On.WorkflowCall, input.inputs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childInputs, err := renderMap(all[root.WorkflowRef].Jobs["call"].With, expressionContext{Inputs: resolved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveInputs(all[child.WorkflowRef].On.WorkflowCall, childInputs, nil); err != nil {
+		t.Fatal(err)
+	}
+	childSnap, err := snapshotFor(all, RunRequest{Inputs: childInputs, Metadata: req.Metadata}, snap.Roles, snap.Parallel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childSnap.Version, childSnap.NativePlan = snap.Version, binding
 	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: root.ID, JobID: "call"}
 	if err := s.Admit(t.Context(), child, childSnap); err != nil {
 		t.Fatal(err)
@@ -101,7 +134,9 @@ func nativeRetentionFixture(t *testing.T) retainedPlanFixture {
 	for i := range sources {
 		sources[i].Input.Data[0] = '!'
 	}
-	selection.Inputs["count"] = "changed"
+	if selection.Inputs != nil {
+		selection.Inputs["count"] = "changed"
+	}
 	engineRecord[0] = '!'
 	return retainedPlanFixture{s, root, child, snap, childSnap, capture, engine}
 }
@@ -146,6 +181,98 @@ func TestNativePlanRetentionUsesOwnedSourcesAndEveryDescendant(t *testing.T) {
 	var refs int
 	if err := f.store.db.QueryRow("SELECT count(*) FROM run_helper_assets WHERE run_id IN (?,?)", f.root.ID, f.child.ID).Scan(&refs); err != nil || refs != 4 {
 		t.Fatal("source/record references missing", refs, err)
+	}
+}
+
+// Defaults are execution context, not an added supplied-input identity. These
+// snapshots are built by the same snapshotFor/renderMap path used by execute.
+func TestNativePlanRetentionSuppliedInputsPreserveDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		input       retainedPlanInputCase
+		root, child map[string]any
+	}{
+		{"root-default", retainedPlanInputCase{rootSpec: "default: 7", childSpec: "required: true", with: "count: 5"}, nil, map[string]any{"count": json.Number("5")}},
+		{"child-default", retainedPlanInputCase{rootSpec: "required: true", childSpec: "default: 11", inputs: map[string]any{"count": json.Number("9")}}, map[string]any{"count": json.Number("9")}, nil},
+		{"parent-default-forwarded", retainedPlanInputCase{rootSpec: "default: 7", childSpec: "required: true", with: "count: '${{ inputs.count }}'"}, nil, map[string]any{"count": json.Number("7")}},
+		{"explicit-default", retainedPlanInputCase{rootSpec: "default: 7", childSpec: "default: 11", with: "count: '${{ inputs.count }}'", inputs: map[string]any{"count": json.Number("7")}}, map[string]any{"count": json.Number("7")}, map[string]any{"count": json.Number("7")}},
+		{"precise-number", retainedPlanInputCase{rootSpec: "required: true", childSpec: "required: true", with: "count: '${{ inputs.count }}'", inputs: map[string]any{"count": json.Number("9007199254740993")}}, map[string]any{"count": json.Number("9007199254740993")}, map[string]any{"count": json.Number("9007199254740993")}},
+		{"empty-supplied-map", retainedPlanInputCase{rootSpec: "default: 7", childSpec: "default: 11", inputs: map[string]any{}}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := nativeRetentionInputsFixture(t, tc.input)
+			for _, checkpoint := range []struct {
+				id     string
+				inputs map[string]any
+			}{{f.root.ID, tc.root}, {f.child.ID, tc.child}} {
+				_, snap, _, err := f.store.loadNativePlanCheckpoint(t.Context(), checkpoint.id)
+				if err != nil || !JSONValuesEqual(snap.Inputs, checkpoint.inputs) {
+					t.Fatal("snapshot changed supplied/default input distinction", snap.Inputs, checkpoint.inputs, err)
+				}
+				f.engine.calls = nil
+				if err := nativePlanReadOnly(t, f.store, func() error { return f.store.verifyNativePlan(t.Context(), checkpoint.id, f.engine) }); err != nil {
+					t.Fatal("ordinary supplied input snapshot refused", err)
+				}
+				if !reflect.DeepEqual(f.engine.calls, []string{f.root.ID, f.child.ID}) {
+					t.Fatal("default snapshot bypassed descendant verification", f.engine.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestNativePlanRetentionRejectsRawAndCoherentInputMutations(t *testing.T) {
+	for _, variant := range []string{"root-default-inserted", "explicit-default-dropped", "child-default-inserted", "forwarded-default-changed", "coherent-parent-child", "precise-number-rounded", "number-string", "unknown-raw-input"} {
+		t.Run(variant, func(t *testing.T) {
+			input := retainedPlanInputCase{rootSpec: "default: 7", childSpec: "default: 11", with: "count: '${{ inputs.count }}'"}
+			if variant == "explicit-default-dropped" {
+				input.inputs = map[string]any{"count": json.Number("7")}
+			}
+			if variant == "child-default-inserted" {
+				input.with = ""
+			}
+			if variant == "precise-number-rounded" || variant == "number-string" {
+				input.inputs = map[string]any{"count": json.Number("9007199254740993")}
+			}
+			f := nativeRetentionInputsFixture(t, input)
+			changed := []string{f.root.ID}
+			if variant == "child-default-inserted" || variant == "forwarded-default-changed" {
+				changed = []string{f.child.ID}
+			}
+			if variant == "coherent-parent-child" || variant == "precise-number-rounded" || variant == "number-string" {
+				changed = []string{f.root.ID, f.child.ID}
+			}
+			for _, id := range changed {
+				rewriteNativeCheckpoint(t, f, id, func(_ *Run, snap *Snapshot) {
+					switch variant {
+					case "explicit-default-dropped":
+						snap.Inputs = nil
+					case "child-default-inserted":
+						snap.Inputs = map[string]any{"count": json.Number("11")}
+					case "precise-number-rounded":
+						snap.Inputs = map[string]any{"count": json.Number("9007199254740992")}
+					case "number-string":
+						snap.Inputs = map[string]any{"count": "9007199254740993"}
+					case "unknown-raw-input":
+						snap.Inputs = map[string]any{"foreign": true}
+					default:
+						value := "8"
+						if variant == "root-default-inserted" {
+							value = "7"
+						}
+						snap.Inputs = map[string]any{"count": json.Number(value)}
+					}
+					// Deliberately approve this changed snapshot in the engine probe:
+					// the workflow source/input check itself must reject it.
+					f.engine.snapshots[id] = actionHash(*snap)
+				})
+			}
+			for _, entry := range []string{f.root.ID, f.child.ID} {
+				if err := nativePlanReadOnly(t, f.store, func() error { return f.store.verifyNativePlan(t.Context(), entry, f.engine) }); err == nil || err.Error() != "invalid_retained_native_plan" {
+					t.Fatal("changed raw inputs accepted or diagnostics leaked", err)
+				}
+			}
+		})
 	}
 }
 

@@ -124,7 +124,7 @@ func (c *NativePlanCapture) Inspect(ctx context.Context, ref string) (*NativePla
 	}
 	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
-	return nativePlanOccurrences(ctx, closure, files, ref, resolved, skills, selection.Workspace, bundle, materialization)
+	return nativePlanOccurrences(ctx, closure, files, ref, resolved, selection.Inputs, skills, selection.Workspace, bundle, materialization)
 }
 
 // ReadFile returns only an explicitly captured regular file, detached from the

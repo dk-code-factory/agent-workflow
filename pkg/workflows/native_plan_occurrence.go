@@ -174,11 +174,11 @@ func nativePlanForwardedSkill(ctx context.Context, step Step, inputs, entryInput
 	return map[string]*SkillSource{selection.Input: source}, nil
 }
 
-func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files map[string][]byte, entry string, entryInputs map[string]any, entrySkills map[string]*SkillSource, workspace string, bundle *AssetBundle, materialization *nativePlanMaterialization) (*NativePlan, error) {
+func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files map[string][]byte, entry string, entryInputs, suppliedInputs map[string]any, entrySkills map[string]*SkillSource, workspace string, bundle *AssetBundle, materialization *nativePlanMaterialization) (*NativePlan, error) {
 	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	budget := MaxHelperFiles
-	var calls func(string, string, map[string]any) error
-	calls = func(ref, ancestry string, inputs map[string]any) error {
+	var calls func(string, string, int, string, map[string]any, map[string]any) error
+	calls = func(ref, ancestry string, parent int, jobID string, inputs, supplied map[string]any) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("canceled")
 		}
@@ -191,6 +191,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		if nativePlanCredentialMaterial(inputs) {
 			return fmt.Errorf("input_identity_unverified")
 		}
+		index := len(result.calls)
+		result.calls = append(result.calls, nativePlanInvocation{parent: parent, job: jobID, ref: ref, inputs: supplied})
 		w := all[ref]
 		// Resolved inputs belong to this invocation, never a caller's text cache.
 		// The materialization owner and its construction allowance span all calls.
@@ -290,6 +292,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				value, err := renderNativePlanValue(job.With, inputs, materialization.inputValues)
 				args, ok := value.(map[string]any)
 				ref, _ := CanonicalLocalRef(job.Uses)
+				supplied := args
 				if err == nil && ok && job.Secrets == nil {
 					args, err = materialization.inputValues.resolveInputs(all[ref].On.WorkflowCall, args)
 				} else if err == nil {
@@ -306,7 +309,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason})
 					continue
 				}
-				if err := calls(ref, coordinate+"/calls/"+ref, args); err != nil {
+				if err := calls(ref, coordinate+"/calls/"+ref, index, id, args, supplied); err != nil {
 					return err
 				}
 			} else if err := walk(job.Steps, coordinate+"/steps", false, "", "", nil); err != nil {
@@ -315,7 +318,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		}
 		return nil
 	}
-	if err := calls(entry, entry, entryInputs); err != nil {
+	if err := calls(entry, entry, -1, "", entryInputs, suppliedInputs); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {

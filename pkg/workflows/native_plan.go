@@ -33,9 +33,18 @@ type NativePlanTask struct {
 // NativePlan is a bounded description of supplied bytes. It has no runtime,
 // store, resolver or callback and cannot grant execution authority.
 type NativePlan struct {
-	Sources          *AssetBundle
-	Tasks            []NativePlanTask
+	Sources *AssetBundle
+	Tasks   []NativePlanTask
 	skillProjections *nativePlanSkillProjections
+	calls   []nativePlanInvocation
+}
+
+// Private occurrence coordinates share the bounded inspection traversal. Raw
+// inputs are snapshot identity; resolved inputs are only expression context.
+type nativePlanInvocation struct {
+	parent   int
+	job, ref string
+	inputs   map[string]any
 }
 
 // InspectNativePlan only reads supplied memory. Callers must establish that
