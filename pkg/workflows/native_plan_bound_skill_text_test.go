@@ -6,6 +6,8 @@ import (
  "encoding/json"
  "os"
  "path/filepath"
+ "os/exec"
+ "time"
  "fmt"
  "strings"
  "sync"
@@ -68,22 +70,51 @@ func TestNativeBoundSelectedTextReferencesRejectCorruption(t *testing.T){
 
 type boundTextAdmissionRunner struct{planProjectionRunner;owner *nativeBoundSkillText;count atomic.Int32}
 func (r *boundTextAdmissionRunner) SecretValues()map[string]string{return nil}
-func (r *boundTextAdmissionRunner) SkillTaskPreflight(context.Context,*SkillInvocation,string)error{
- // Acquiring this lock also proves construction does not hold it across the
- // ordinary runtime preflight callback (which may consult request admission).
- r.owner.mu.Lock();r.owner.mu.Unlock();r.count.Add(1);return nil
+func (r *boundTextAdmissionRunner) SkillTaskPreflight(ctx context.Context,_ *SkillInvocation,_ string)error{
+ // A lock held across this callback must fail locally, rather than deadlocking
+ // the fixture. Construction by a different admitted job may briefly own it.
+ ticker:=time.NewTicker(time.Millisecond);defer ticker.Stop()
+ for {
+  if r.owner.mu.TryLock(){r.owner.mu.Unlock();r.count.Add(1);return nil}
+  select{case <-ctx.Done():return fmt.Errorf("bound text lock unavailable during preflight: %w",ctx.Err());case <-ticker.C:}
+ }
 }
 func TestNativeBoundSelectedTextScopesKeepConcurrentInputsAndPreflights(t *testing.T){
+ const child="AGENT_WORKFLOW_BOUND_TEXT_CONCURRENCY_TEST"
+ if os.Getenv(child)!="1" {
+  // Like the existing bounded special-file/output fixtures, isolate a possible
+  // locking regression so killing and joining this child also reclaims every
+  // blocked fixture goroutine. This child launches no providers or subprocesses.
+  ctx,cancel:=context.WithTimeout(t.Context(),15*time.Second);defer cancel()
+  command:=exec.CommandContext(ctx,os.Args[0],"-test.run=^TestNativeBoundSelectedTextScopesKeepConcurrentInputsAndPreflights$","-test.timeout=12s")
+  command.WaitDelay=time.Second
+  for _,value:=range os.Environ(){if !strings.HasPrefix(value,child+"=")&&!strings.HasPrefix(value,"TMPDIR="){command.Env=append(command.Env,value)}}
+  command.Env=append(command.Env,child+"=1","TMPDIR="+t.TempDir())
+  output,err:=command.CombinedOutput() // Wait joins the owned child and pipes.
+  if ctx.Err()!=nil{t.Fatalf("bound text concurrency fixture exceeded local deadline: %v\n%s",ctx.Err(),output)}
+  if err!=nil{t.Fatalf("bound text concurrency fixture failed: %v\n%s",err,output)}
+  if command.ProcessState==nil||!command.ProcessState.Exited(){t.Fatal("bound text concurrency child was not joined")}
+  return
+ }
  _,_,_,snap:=boundSelectedTextSnapshotFixture(t,1)
- owner:=newNativeBoundSkillText(t.Context());runner:=&boundTextAdmissionRunner{owner:owner}
+ ctx,cancel:=context.WithTimeout(t.Context(),5*time.Second);defer cancel()
+ owner:=newNativeBoundSkillText(ctx);runner:=&boundTextAdmissionRunner{owner:owner}
  e:=&Executor{Agents:runner,WorkspaceDir:snap.Definitions["workflows/main.yml"].Jobs["direct"].Steps[0].Skill.Workspace,nativePlanText:owner}
  scopes:=make([]*nativePlanSkillTextContext,2)
  for i,subject:=range []string{"first","second"}{scope,err:=owner.newContext(map[string]any{"subject":subject});if err!=nil{t.Fatal(err)};scopes[i]=scope}
  type result struct{index,context int;plan *SkillInvocation;err error}
  results:=make(chan result,6);var group sync.WaitGroup
  template:=snap.Definitions["workflows/main.yml"].Jobs["direct"].Steps[0]
- for i:=0;i<6;i++{group.Add(1);go func(i int){defer group.Done();step:=template;step.With=cloneJSONMap(template.With);selection,err:=parseSkillSelection(step.With["skill"]);if err!=nil{results<-result{index:i,err:err};return};ec:=expressionContext{Inputs:map[string]any{"subject":"wrong"},skillText:scopes[i%2]};step,err=e.admitSkillInvocation(t.Context(),step,nil,&template.Skill.Binding,selection,ec,nil);results<-result{index:i,context:i%2,plan:step.Skill,err:err}}(i)}
- group.Wait();close(results);plans:=make([]*SkillInvocation,6)
+ for i:=0;i<6;i++{group.Add(1);go func(i int){defer group.Done();step:=template;step.With=cloneJSONMap(template.With);selection,err:=parseSkillSelection(step.With["skill"]);if err!=nil{results<-result{index:i,err:err};return};ec:=expressionContext{Inputs:map[string]any{"subject":"wrong"},skillText:scopes[i%2]};step,err=e.admitSkillInvocation(ctx,step,nil,&template.Skill.Binding,selection,ec,nil);results<-result{index:i,context:i%2,plan:step.Skill,err:err}}(i)}
+ joined:=make(chan struct{});go func(){group.Wait();close(joined)}()
+ select {
+ case <-joined:
+ case <-ctx.Done():
+  cancel()
+  select{case <-joined:case <-time.After(time.Second):t.Fatal("bound text admissions did not join after cancellation")}
+  t.Fatal("bound text admissions exceeded local deadline")
+ }
+ close(results);plans:=make([]*SkillInvocation,6)
  for result:=range results{if result.err!=nil||result.plan==nil{t.Fatal("bound concurrent admission failed",result.err)};expected:="first";if result.context==1{expected="second"};if result.plan.Arguments!="x"+expected||result.plan.Children[0].Prompt!="Read "+expected{t.Fatal("bound invocation borrowed another input scope",result.plan)};plans[result.index]=result.plan}
  if runner.count.Load()!=6{t.Fatal("text reuse skipped runtime preflight",runner.count.Load())}
  if plans[0].Binding.Assets==plans[2].Binding.Assets||plans[0]==plans[2]||unsafe.StringData(plans[0].Arguments)!=unsafe.StringData(plans[2].Arguments){t.Fatal("bound headers aliased or repeated text rematerialized")}
