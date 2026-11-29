@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
@@ -148,14 +149,12 @@ func fixtureSkillRawNode(node *yaml.Node) error {
 			// falls back to float64 even for integers overflowing uint64.
 			literal := strings.ReplaceAll(node.Value, "_", "")
 			authored, ok := new(big.Rat).SetString(literal)
-			if node.Tag == "!!int" {
-				// Match yaml.v3's base-zero integer semantics, including legacy
-				// octal. Rat.SetString treats a bare leading zero as decimal.
-				integer, exact := new(big.Int).SetString(literal, 0)
-				ok = exact
-				if exact {
-					authored = new(big.Rat).SetInt(integer)
-				}
+			// Match yaml.v3's bounded integer resolution before float coercion,
+			// including legacy octal on explicitly tagged float nodes.
+			if integer, err := strconv.ParseInt(literal, 0, 64); err == nil {
+				authored, ok = new(big.Rat).SetInt64(integer), true
+			} else if integer, err := strconv.ParseUint(literal, 0, 64); err == nil {
+				authored, ok = new(big.Rat).SetInt(new(big.Int).SetUint64(integer)), true
 			}
 			transported, valid := new(big.Rat).SetString(string(encoded))
 			if err != nil || !ok || !valid || authored.Cmp(transported) != 0 {
