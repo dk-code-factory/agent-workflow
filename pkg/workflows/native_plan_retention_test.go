@@ -283,7 +283,7 @@ func rewriteNativeCheckpoint(t *testing.T, f retainedPlanFixture, id string, cha
 		t.Fatal(err)
 	}
 	change(r, &snap)
-	b, err := json.Marshal(r)
+	b, err := marshalRunRecord(r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +532,7 @@ func TestNativePlanRetentionLegacyAndStrictMarkerDecoding(t *testing.T) {
 	if err := nativePlanReadOnly(t, f.store, func() error { return f.store.verifyNativePlan(t.Context(), legacy.ID, nil) }); err != nil {
 		t.Fatal("legacy requires engine", err)
 	}
-	b, _ := json.Marshal(f.root)
+	b, _ := marshalRunRecord(f.root)
 	p, _ := json.Marshal(f.snap)
 	for _, variant := range []string{"run-duplicate", "snapshot-duplicate", "case-alias", "empty-marker", "null-marker", "empty-marker-alias", "null-marker-alias", "unknown-version"} {
 		t.Run(variant, func(t *testing.T) {

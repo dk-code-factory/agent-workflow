@@ -216,7 +216,7 @@ func (s *SQLiteStore) Admit(ctx context.Context, r *Run, snap Snapshot) error {
 	if r.Generation == 0 {
 		r.Generation = 1
 	}
-	b, err := json.Marshal(r)
+	b, err := marshalRunRecord(r)
 	if err != nil {
 		return err
 	}
@@ -312,7 +312,7 @@ func saveRunTx(ctx context.Context, tx *sql.Tx, r *Run) error {
 	if stored.NativePlanSHA != "" {
 		stored.Owner = owner
 	}
-	b, err := json.Marshal(&stored)
+	b, err := marshalRunRecord(&stored)
 	if err != nil {
 		return err
 	}
@@ -361,17 +361,20 @@ func decodeCheckpoint(b, p []byte, generation int64, owner string) (*Run, Snapsh
 func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, inspectBound bool) (*Run, Snapshot, error) {
 	var snap Snapshot
 	r := Run{Generation: generation, Owner: owner}
-	if err := decodeJSONWithNumbers(b, &r); err != nil {
+	if err := decodeRunRecord(b, &r); err != nil {
 		return nil, snap, err
 	}
 	if err := decodeJSONWithNumbers(p, &snap); err != nil {
 		return nil, snap, err
 	}
-	if nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
-		if nativePlanStrictJSON(b, &r) != nil || nativePlanStrictJSONDepth(p, &snap, 128) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
+	if nativePlanJSONField(b, "native_plan_owner") || nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
+		retained := nativePlanRunRecord{nativePlanRunJSON: nativePlanRunJSON(r)}
+		if !nativePlanJSONField(b, "native_plan_owner") || nativePlanStrictJSON(b, &retained) != nil || nativePlanStrictJSONDepth(p, &snap, 128) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
 			return nil, snap, nativePlanInvalid()
 		}
-		canonicalRun, runErr := json.Marshal(r)
+		r = Run(retained.nativePlanRunJSON)
+		r.Owner = retained.Owner
+		canonicalRun, runErr := marshalRunRecord(&r)
 		canonicalSnapshot, snapErr := json.Marshal(snap)
 		if runErr != nil || snapErr != nil || !bytes.Equal(b, canonicalRun) || !bytes.Equal(p, canonicalSnapshot) {
 			return nil, snap, nativePlanInvalid()
@@ -568,7 +571,7 @@ func (s *SQLiteStore) listRecords(ctx context.Context, query string, args ...any
 		if err = rows.Scan(&b, &r.Generation, &r.Owner); err != nil {
 			return nil, err
 		}
-		if err = decodeJSONWithNumbers(b, &r); err != nil {
+		if err = decodeRunRecord(b, &r); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -655,7 +658,7 @@ func (s *SQLiteStore) Claim(ctx context.Context, r *Run, previous string) error 
 	}
 	oldOwner := r.Owner
 	r.Owner = newID()
-	b, err := json.Marshal(r)
+	b, err := marshalRunRecord(r)
 	if err != nil {
 		return err
 	}
@@ -789,7 +792,7 @@ func (s *SQLiteStore) RequestCancelGeneration(ctx context.Context, id string, ge
 		var r Run
 		var b []byte
 		if err = rows.Scan(&b, &r.Generation, &r.Owner); err == nil {
-			err = decodeJSONWithNumbers(b, &r)
+			err = decodeRunRecord(b, &r)
 		}
 		if err != nil {
 			rows.Close()

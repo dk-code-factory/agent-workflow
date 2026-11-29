@@ -1,6 +1,7 @@
 package clirunner
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -154,5 +155,60 @@ func TestNativeExecutionActualVerifierChecksHydratedControlsAndEnvelope(t *testi
 				t.Fatal("coherent mutation accepted", variant)
 			}
 		})
+	}
+}
+
+func TestNativeExecutionActualEngineRecordSurvivesOwnedStorage(t *testing.T) {
+	requireRecordedBoundEngine(t)
+	request := nativePlanFixture()
+	request.Workspace = filepath.Join(t.TempDir(), "absent")
+	replacePlanSource(&request, request.Workflow, func(string) string {
+		return "jobs: {inspect: {steps: [{run: never-executed, shell: sh}]}}\n"
+	})
+	report := InspectPlan(t.Context(), request)
+	if !report.Admitted {
+		t.Fatal(report)
+	}
+	bound, err := BindNativePlan(t.Context(), request, report.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodePlanVerificationRecord(bound.Engine); err != nil {
+		t.Fatal("actual engine did not produce its typed canonical protocol", err)
+	}
+	runner, err := NativePlanRunner(t.Context(), bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := workflows.OpenSQLite(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = store.Close()
+		_ = filepath.WalkDir(filepath.Join(store.Dir, "assets"), func(name string, entry os.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				return os.Chmod(name, 0700)
+			}
+			return err
+		})
+	})
+	executor := &workflows.Executor{Store: store, Agents: runner, Workers: &workflows.WorkerManager{}, WorkspaceDir: request.Workspace, MaxParallel: 4}
+	run, err := executor.Prepare(t.Context(), workflows.RunRequest{Ref: bound.Entry, NativePlan: bound})
+	if err != nil || run == nil || run.Status != workflows.RunStatusQueued {
+		t.Fatal("actual engine capture failed durable admission", run, err)
+	}
+	if _, _, err := store.Load(t.Context(), run.ID); err != nil {
+		t.Fatal("actual typed engine rejected its retained record", err)
+	}
+	restored, err := store.ReadNativePlanExecution(t.Context(), run.ID, bound.ExpectedIdentity)
+	if err != nil || restored == nil || !bytes.Equal(restored.Engine, bound.Engine) {
+		t.Fatal("storage changed actual engine canonical bytes", err)
+	}
+	if _, err := decodePlanVerificationRecord(restored.Engine); err != nil {
+		t.Fatal("retained engine record lost its actual typed canonical form", err)
+	}
+	if _, err := os.Stat(request.Workspace); !os.IsNotExist(err) {
+		t.Fatal("durable captured admission consulted or created host sources", err)
 	}
 }

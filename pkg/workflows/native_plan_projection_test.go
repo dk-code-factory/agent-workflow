@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -235,12 +236,33 @@ func TestNativePlanProjectionMatchesOrdinarySkillAndCallAdmission(t *testing.T) 
 	if _, err := os.Lstat(f.selection.Workspace); !os.IsNotExist(err) {
 		t.Fatal("projection reopened or created original workspace", err)
 	}
+	before := f.capture.Record()
+	mutatedFiles, mutatedDirectories := 0, 0
 	for i := range f.sources {
-		f.sources[i].Input.Data[0] = '!'
+		input := &f.sources[i].Input
+		if input.Mode.IsDir() {
+			if len(input.Data) != 0 {
+				t.Fatal("captured directory unexpectedly has file bytes", input.Path)
+			}
+			input.Mode ^= 0100
+			mutatedDirectories++
+		} else {
+			if len(input.Data) == 0 {
+				t.Fatal("ownership fixture needs nonempty file bytes", input.Path)
+			}
+			input.Data[0] = '!'
+			mutatedFiles++
+		}
+	}
+	if mutatedFiles == 0 || mutatedDirectories == 0 {
+		t.Fatal("ownership fixture lost file or directory source coverage", mutatedFiles, mutatedDirectories)
 	}
 	f.selection.Inputs["selected"] = map[string]any{"directory": "/foreign"}
 	view := f.capture.Record()
 	view.Sources[0].Input.Data[0] = '!'
+	if !reflect.DeepEqual(before, f.capture.Record()) {
+		t.Fatal("caller source bytes, directory metadata or record view changed the capture")
+	}
 	f.snap.Definitions["workflows/main.yml"].Jobs["direct"].Steps[0].Skill.Profile = "mutated-view"
 	if err := f.capture.VerifySnapshot(t.Context(), "workflows/main.yml", f.child, f.childSnap, f.runner.controls()); err == nil {
 		t.Fatal("shared changed definitions were accepted")

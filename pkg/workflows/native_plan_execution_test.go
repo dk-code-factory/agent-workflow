@@ -228,7 +228,7 @@ func TestNativeBoundResumeRejectsCorruptionBeforeFactoriesAndQueue(t *testing.T)
 				t.Fatal(err)
 			}
 			if variant != "origin-column" && variant != "generation" && variant != "ownership" && variant != "source-file" && variant != "engine-denial" {
-				record, _ := json.Marshal(r)
+				record, _ := marshalRunRecord(r)
 				data, _ := json.Marshal(snap)
 				_, err = store.db.Exec("UPDATE runs SET record=?,snapshot=? WHERE id=?", record, data, id)
 				if err != nil {

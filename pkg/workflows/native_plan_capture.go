@@ -149,10 +149,9 @@ func (c *NativePlanCapture) ReadFile(ref string) ([]byte, bool) {
 	return append([]byte(nil), data...), ok
 }
 
-// Not wired to Run/Prepare: the later binding gate must select this source
-// before any execution effects. Callers supply structural admission functions,
-// never runtime prerequisite/preflight methods. Ordinary admissions retain
-// their existing runner methods, including runtime prerequisite verification.
+// loadCaptured reads the owned capture selected by the fresh Run/Prepare gate.
+// Pure projection supplies structural callbacks; actual bound execution supplies
+// the configured runner's admission methods, retaining runtime prerequisites.
 func (e *Executor) loadCaptured(ctx context.Context, capture *NativePlanCapture, ref string, task func(*AgentDefinition) (*AgentDefinition, error), output func(*AgentOutputContract) error) (map[string]*Workflow, error) {
 	if capture == nil {
 		return nil, fmt.Errorf("invalid_capture_record")

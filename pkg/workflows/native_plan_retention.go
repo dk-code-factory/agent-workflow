@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -165,10 +166,8 @@ func (s *SQLiteStore) stageNativePlan(ctx context.Context, origin, sha, entry st
 	if _, ok := engineValue.(map[string]any); !ok {
 		return nil, nativePlanInvalid()
 	}
-	engine, err = json.Marshal(engineValue)
-	if err != nil {
-		return nil, nativePlanInvalid()
-	}
+	// Engine bytes belong to its typed canonical codec. Validation must not
+	// replace declaration order with generic map-key order.
 	record := capture.Record()
 	raw, err := json.Marshal(nativePlanStorageRecord{Version: 1, Identity: record.Identity, Entry: entry, Selection: record.Selection, Engine: engine})
 	if err != nil || len(raw) > maxNativePlanRecordBytes {
@@ -319,24 +318,36 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		return err
 	}
 	root, rootSnap, rootOrigin, err := s.loadNativePlanCheckpoint(ctx, origin)
-	if err != nil || rootOrigin != origin {
+	rootMissing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !rootMissing || !rootMissing && rootOrigin != origin {
 		return nativePlanInvalid()
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id FROM runs WHERE id=? OR origin_id=? ORDER BY rowid", origin, origin)
+	// Stream historical families without imposing the captured-source count
+	// limit. Keep at most the bound subset's IDs until classification is known.
+	rows, err := s.db.QueryContext(ctx, "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=? ORDER BY rowid", origin, origin)
 	if err != nil {
 		return err
 	}
 	var ids []string
+	count := 0
+	boundFamily := snap.NativePlan != nil || rootSnap.NativePlan != nil
 	for rows.Next() {
-		var member string
-		if err := rows.Scan(&member); err != nil {
+		var member, memberOwner, memberOrigin string
+		var record, snapshot []byte
+		var generation int64
+		if err := rows.Scan(&member, &record, &snapshot, &generation, &memberOwner, &memberOrigin); err != nil {
 			rows.Close()
 			return err
 		}
-		ids = append(ids, member)
-		if len(ids) > MaxHelperFiles {
+		r, child, err := decodeNativePlanCheckpoint(record, snapshot, generation, memberOwner, true)
+		if err != nil || r.ID != member || memberOrigin != origin || ctx.Err() != nil {
 			rows.Close()
 			return nativePlanInvalid()
+		}
+		boundFamily = boundFamily || child.NativePlan != nil
+		count++
+		if len(ids) < MaxHelperFiles {
+			ids = append(ids, member)
 		}
 	}
 	err = rows.Err()
@@ -344,21 +355,19 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	if err != nil || closeErr != nil {
 		return nativePlanInvalid()
 	}
-	if snap.NativePlan == nil && rootSnap.NativePlan == nil {
-		// A family is historical only when every descendant and owned asset
-		// reference agrees. Stripping root markers cannot hide bound children.
-		for _, member := range ids {
-			r, child, memberOrigin, err := s.loadNativePlanCheckpoint(ctx, member)
-			if err != nil || memberOrigin != origin || r.NativePlanSHA != "" || child.NativePlan != nil || child.Version == nativePlanSnapshotVersion {
-				return nativePlanInvalid()
-			}
-		}
+	if !boundFamily {
+		// Delete(root) is permitted for a terminal ordinary run even when its
+		// ordinary children remain. Independent retained evidence still rejects
+		// a stripped bound family, including one whose root is missing.
 		boundReference, err := s.hasNativePlanReferences(ctx, origin)
 		if err != nil || boundReference {
 			return nativePlanInvalid()
 		}
 		return nil
-	} // Genuine historical unbound records only.
+	}
+	if rootMissing || count > MaxHelperFiles {
+		return nativePlanInvalid()
+	}
 	if verifier == nil || rootSnap.NativePlan == nil || root.NativePlanSHA != run.NativePlanSHA || rootSnap.ReusableInvocation != nil {
 		return nativePlanInvalid()
 	}
@@ -535,10 +544,8 @@ func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string
 		return false, err
 	}
 	defer rows.Close()
-	count := 0
 	for rows.Next() {
-		count++
-		if count > MaxHelperFiles || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return false, nativePlanInvalid()
 		}
 		var raw []byte
@@ -568,35 +575,38 @@ func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string
 func (s *SQLiteStore) verifyAllNativePlans(ctx context.Context) error {
 	cursor := ""
 	for {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT CASE WHEN origin_id='' THEN id ELSE origin_id END AS origin FROM runs WHERE CASE WHEN origin_id='' THEN id ELSE origin_id END > ? ORDER BY origin LIMIT 64", cursor)
+		// Verify through an existing representative, not an origin row that a
+		// supported ordinary Delete may already have removed.
+		rows, err := s.db.QueryContext(ctx, "SELECT CASE WHEN origin_id='' THEN id ELSE origin_id END AS origin,min(id) FROM runs WHERE CASE WHEN origin_id='' THEN id ELSE origin_id END > ? GROUP BY origin ORDER BY origin LIMIT 64", cursor)
 		if err != nil {
 			return err
 		}
-		var ids []string
+		type family struct { origin, member string }
+		var families []family
 		for rows.Next() {
-			var id string
-			if rows.Scan(&id) != nil {
+			var f family
+			if rows.Scan(&f.origin, &f.member) != nil {
 				rows.Close()
 				return nativePlanInvalid()
 			}
-			ids = append(ids, id)
+			families = append(families, f)
 		}
 		err = rows.Err()
 		closeErr := rows.Close()
 		if err != nil || closeErr != nil {
 			return nativePlanInvalid()
 		}
-		if len(ids) == 0 {
+		if len(families) == 0 {
 			return nil
 		}
-		for _, id := range ids {
+		for _, f := range families {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := s.verifyNativePlan(ctx, id, s.nativePlanVerifier()); err != nil {
+			if err := s.verifyNativePlan(ctx, f.member, s.nativePlanVerifier()); err != nil {
 				return err
 			}
 		}
-		cursor = ids[len(ids)-1]
+		cursor = families[len(families)-1].origin
 	}
 }

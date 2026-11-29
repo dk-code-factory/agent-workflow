@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -340,8 +341,30 @@ func TestPlanAdmissionCLIHasNoConfiguredProcessProviderOrStateEffects(t *testing
 	t.Setenv("CLI_PLAN_TOKEN", "ENV_SECRET_CANARY")
 	marker := filepath.Join(root, "started")
 	commandPath := filepath.Join(root, "configured-command")
-	if err := os.WriteFile(commandPath, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0700); err != nil {
+	// Shell builtins keep the marker observable with the deliberately empty
+	// PATH, even if a caller ignores a mistakenly invoked hook's result.
+	quotedMarker := "'" + strings.ReplaceAll(marker, "'", "'\\''") + "'"
+	if err := os.WriteFile(commandPath, []byte("#!/bin/sh\nprintf '%s' started > "+quotedMarker+"\n"), 0700); err != nil {
 		t.Fatal(err)
+	}
+	probeCtx, probeCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer probeCancel()
+	probe := exec.CommandContext(probeCtx, commandPath)
+	probe.WaitDelay = time.Second
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Fatal("configured-process sentinel cannot observe a launch", err, string(output))
+	}
+	if probe.ProcessState == nil || !probe.ProcessState.Exited() {
+		t.Fatal("configured-process sentinel launch was not joined")
+	}
+	if observed, err := os.ReadFile(marker); err != nil || string(observed) != "started" {
+		t.Fatal("configured-process sentinel did not record the positive launch", err, string(observed))
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatal("configured-process sentinel was not reset", err)
 	}
 	var calls atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))

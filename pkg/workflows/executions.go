@@ -3,7 +3,6 @@ package workflows
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -22,7 +21,7 @@ func (s *SQLiteStore) ResumeRequest(ctx context.Context, id, requestID string, r
 		return nil, fmt.Errorf("request_id reused with different content")
 	}
 	var run Run
-	if err := decodeJSONWithNumbers(b, &run); err != nil {
+	if err := decodeRunRecord(b, &run); err != nil {
 		return nil, err
 	}
 	return &run, nil
@@ -54,7 +53,7 @@ func (s *SQLiteStore) queueResume(ctx context.Context, id, requestID string, ret
 				return nil, fmt.Errorf("request_id reused with different content")
 			}
 			var run Run
-			if err = decodeJSONWithNumbers(b, &run); err != nil {
+			if err = decodeRunRecord(b, &run); err != nil {
 				return nil, err
 			}
 			return &run, nil
@@ -82,7 +81,7 @@ func (s *SQLiteStore) queueResume(ctx context.Context, id, requestID string, ret
 	if err = tx.QueryRowContext(ctx, "SELECT record,generation,origin_id FROM runs WHERE id=?", id).Scan(&b, &run.Generation, &origin); err != nil {
 		return nil, err
 	}
-	if err = decodeJSONWithNumbers(b, &run); err != nil {
+	if err = decodeRunRecord(b, &run); err != nil {
 		return nil, err
 	}
 	if origin != id {
@@ -167,7 +166,7 @@ AND length(json_extract(CAST(m.record AS TEXT),'$.failure_acknowledgement.reques
 		run.FinishedAt = time.Time{}
 		run.Error = ""
 		run.FailureClass = ""
-		b, err = json.Marshal(run)
+		b, err = marshalRunRecord(&run)
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +199,7 @@ AND length(json_extract(CAST(m.record AS TEXT),'$.failure_acknowledgement.reques
 	run.Status = RunStatusQueued
 	run.Error, run.FailureClass = "", ""
 	run.FinishedAt = time.Time{}
-	b, err = json.Marshal(run)
+	b, err = marshalRunRecord(&run)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +280,7 @@ func (s *SQLiteStore) Queued(ctx context.Context) ([]Run, error) {
 		if err = rows.Scan(&b); err != nil {
 			return nil, err
 		}
-		if err = decodeJSONWithNumbers(b, &run); err != nil {
+		if err = decodeRunRecord(b, &run); err != nil {
 			return nil, err
 		}
 		out = append(out, run)

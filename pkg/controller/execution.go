@@ -28,7 +28,9 @@ func (s *Server) executeOwner(ctx context.Context, cancel context.CancelFunc, id
 	if s.Executor != nil {
 		if err := s.Executor.VerifyNativePlan(ctx, id); err != nil {
 			// Integrity rejection is read-only: do not enter cleanup/factories
-			// or rewrite an unverified bound checkpoint.
+			// or rewrite an unverified bound checkpoint. Keep the safe failure
+			// diagnostic without logging retained source or credential content.
+			s.logExecutionFailure(id, generation, err)
 			return
 		}
 	}
@@ -51,11 +53,7 @@ func (s *Server) executeOwner(ctx context.Context, cancel context.CancelFunc, id
 		}
 	}
 	if err != nil {
-		logger := s.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.Error("execution failed", "run_id", id, "generation", generation, "failure_class", workflows.FailureClass(err))
+		s.logExecutionFailure(id, generation, err)
 		current, _, loadErr := s.Store.Load(context.Background(), id)
 		if loadErr == nil && current.Generation == generation {
 			if current.Status == workflows.RunStatusQueued || current.Status == workflows.RunStatusRunning || errors.Is(err, process.ErrCleanup) {
@@ -75,4 +73,12 @@ func (s *Server) executeOwner(ctx context.Context, cancel context.CancelFunc, id
 			}
 		}
 	}
+}
+
+func (s *Server) logExecutionFailure(id string, generation int64, err error) {
+	logger := s.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error("execution failed", "run_id", id, "generation", generation, "failure_class", workflows.FailureClass(err))
 }
