@@ -293,7 +293,10 @@ func nativeEvidenceHash(raw []byte) string {
 func (c *managedNativeEvidence) fail(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.err = errors.Join(c.err, err)
+	// Keep the first capture failure; callers may pass the same error again.
+	if c.err == nil {
+		c.err = err
+	}
 }
 func (c *managedNativeEvidence) add(row nativeEvidenceRow) error {
 	c.mu.Lock()
@@ -306,8 +309,7 @@ func (c *managedNativeEvidence) add(row nativeEvidenceRow) error {
 	row.Sequence = len(c.rows) + 1
 	raw, err := json.Marshal(row)
 	if err != nil || len(raw) > 16<<10 || len(c.rows) >= nativeEvidenceRows || c.bytes+len(raw) > nativeEvidenceBytes {
-		c.err = errors.Join(c.err, errors.New("native evidence serialization or bound failure"))
-		return c.err
+		return errors.New("native evidence serialization or bound failure")
 	}
 	c.rows = append(c.rows, row)
 	c.bytes += len(raw)
@@ -547,10 +549,11 @@ type nativeEvidenceWriter struct {
 	body         nativeEvidenceBuffer
 	status       int
 	disconnected bool
+	hijacked     bool
 }
 
 func (w *nativeEvidenceWriter) Write(p []byte) (int, error) {
-	if w.status == 0 {
+	if w.status == 0 && !w.hijacked {
 		w.status = 200
 	}
 	n, err := w.ResponseWriter.Write(p)
@@ -561,20 +564,23 @@ func (w *nativeEvidenceWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 func (w *nativeEvidenceWriter) WriteHeader(code int) {
-	if w.status == 0 {
+	if w.status == 0 && !w.hijacked && (code < 100 || code >= 200 || code == 101) {
 		w.status = code
 	}
 	w.ResponseWriter.WriteHeader(code)
 }
 func (w *nativeEvidenceWriter) Flush() {
-	if w.status == 0 {
+	if w.status == 0 && !w.hijacked {
 		w.status = 200
 	}
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 func (w *nativeEvidenceWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	w.disconnected = true
-	return http.NewResponseController(w.ResponseWriter).Hijack()
+	conn, buffer, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.disconnected, w.hijacked = true, true
+	}
+	return conn, buffer, err
 }
 func (c *managedNativeEvidence) handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -591,6 +597,9 @@ func (c *managedNativeEvidence) handler(next http.Handler) http.Handler {
 		}{io.TeeReader(r.Body, &input), r.Body}
 		out := &nativeEvidenceWriter{ResponseWriter: w}
 		next.ServeHTTP(out, r)
+		if out.status == 0 && !out.hijacked {
+			out.status = http.StatusOK
+		}
 		if input.overflow || out.body.overflow {
 			c.fail(errors.New("native API evidence exceeded byte bound"))
 			return
@@ -1366,7 +1375,7 @@ func TestManagedNativeEvidenceGatewayJoinBeforeCaptureAndClose(t *testing.T) {
 	if collector.err != nil || !collector.closed {
 		t.Fatal("capture failed after actual handler join", collector.err)
 	}
-	// A second explicit finish protects reopened-store defer ordering without duplicate output.
+	// A sequential second finish is idempotent after the first capture closes.
 	collector.finish(gateway.Close)
 }
 
@@ -1515,13 +1524,257 @@ func TestManagedNativeEvidenceAssertionExitJoinsBoth(t *testing.T) {
 			if got := <-recovered; got != failure {
 				t.Fatal("original assertion exit was replaced", got)
 			}
-			if !<-closeOrder {
-				t.Fatal("gateway close preceded actual request/capture joins")
+			if err := nativeEvidenceCloseOrder(closeOrder, 5*time.Second); err != nil {
+				t.Fatal(err)
 			}
 			select {
 			case <-storeClosed:
 			default:
 				t.Fatal("store cleanup did not follow joined failure unwind")
+			}
+		})
+	}
+}
+
+func TestManagedNativeEvidenceHTTPStatusAndRepeatedFailure(t *testing.T) {
+	for _, mode := range []string{"empty", "final", "informational-empty", "informational-final", "informational-write", "informational-flush", "switching", "hijack"} {
+		t.Run(mode, func(t *testing.T) {
+			collector := &managedNativeEvidence{t: t}
+			collector.handlers = sync.NewCond(&collector.mu)
+			gateway := httptest.NewServer(collector.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch mode {
+				case "final":
+					w.WriteHeader(201)
+				case "informational-empty", "informational-final", "informational-write", "informational-flush":
+					w.WriteHeader(103)
+					if mode == "informational-final" {
+						w.WriteHeader(202)
+					} else if mode == "informational-write" {
+						fmt.Fprint(w, "body")
+					} else if mode == "informational-flush" {
+						w.(http.Flusher).Flush()
+					}
+				case "switching":
+					w.WriteHeader(101)
+				case "hijack":
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						collector.fail(err)
+						return
+					}
+					defer conn.Close()
+					fmt.Fprint(conn, "HTTP/1.1 204 No Content\r\n\r\n")
+				}
+			})))
+			join := func() {
+				gateway.Close()
+				collector.mu.Lock()
+				for collector.active > 0 { // Also retain actual hijacked handlers.
+					collector.handlers.Wait()
+				}
+				collector.mu.Unlock()
+			}
+			defer join()
+			response, err := (&http.Client{Timeout: 5 * time.Second}).Get(gateway.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			join()
+			want := map[string]int{"empty": 200, "final": 201, "informational-empty": 200, "informational-final": 202, "informational-write": 200, "informational-flush": 200, "switching": 101, "hijack": 0}[mode]
+			wireWant := want
+			if mode == "hijack" {
+				wireWant = 204
+			}
+			if collector.err != nil || len(collector.rows) != 1 || collector.rows[0].API.Status != want || collector.rows[0].API.Disconnected != (mode == "hijack") || response.StatusCode != wireWant {
+				t.Fatal("observed final status differs from actual HTTP semantics", response.StatusCode, collector.rows, collector.err)
+			}
+		})
+	}
+	t.Run("repeated-overflow", func(t *testing.T) {
+		collector := &managedNativeEvidence{t: t, rows: make([]nativeEvidenceRow, nativeEvidenceRows)}
+		collector.handlers = sync.NewCond(&collector.mu)
+		handler := collector.handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		for i := 0; i < 40; i++ {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/auxiliary", nil))
+			collector.usageAt("overflow", "run", workflows.UsageReport{})
+			collector.conversation(&workflows.ConversationState{})
+			collector.fail(collector.add(nativeEvidenceRow{Kind: "observed-coverage"}))
+		}
+		collector.fail(errors.New("later distinct failure"))
+		if collector.err == nil || collector.err.Error() != "native evidence serialization or bound failure" || len(collector.rows) != nativeEvidenceRows || collector.active != 0 || collector.ordinal != 40 {
+			t.Fatal("repeated failure amplified diagnosis or retained rows", collector.err)
+		}
+	})
+}
+
+func TestManagedNativeEvidenceHistoryReaders(t *testing.T) {
+	for _, mode := range []string{"valid", "malformed", "truncated", "token", "file", "aggregate"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			raw := []byte(`{"type":"event","payload":{"thread_id":"thread","turn_id":"turn","call_id":"call","response_id":"response","usage":{"input_tokens":7},"text":"SECRET_HISTORY"}}`)
+			content := append(append([]byte(nil), raw...), '\n')
+			switch mode {
+			case "malformed":
+				content = []byte("{]\n")
+			case "truncated":
+				content = []byte(`{"payload":`)
+			case "token":
+				content = []byte(strings.Repeat(" ", 4<<20) + "{}\n")
+			}
+			file := filepath.Join(root, "a.jsonl")
+			if err := os.WriteFile(file, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "file" {
+				if err := os.Truncate(file, (64<<20)+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "aggregate" {
+				// Small valid lines with bounded padding; the second file is sparse.
+				chunk := []byte(strings.Repeat(" ", (1<<20)-3) + "{}\n")
+				f, err := os.Create(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; i < 33; i++ {
+					_, err = f.Write(chunk)
+					if err != nil {
+						break
+					}
+				}
+				if err = errors.Join(err, f.Close(), os.WriteFile(filepath.Join(root, "b.jsonl"), nil, 0600), os.Truncate(filepath.Join(root, "b.jsonl"), 33<<20)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			collector := &managedNativeEvidence{t: t, root: root}
+			err := collector.nativeHistory("reader")
+			if mode != "valid" {
+				want := map[string]string{"malformed": "native history projection truncated", "truncated": "native history projection truncated", "token": "bufio.Scanner: token too long", "file": "native history missing or exceeds bound", "aggregate": "aggregate native history exceeded bound"}[mode]
+				if err == nil || err.Error() != want {
+					t.Fatal("reader bound/truncation not isolated", err)
+				}
+				return
+			}
+			lineSHA, fileSHA := sha256.Sum256(raw), sha256.Sum256(content)
+			if err != nil || len(collector.rows) != 2 {
+				t.Fatal("history reader lost records", collector.rows, err)
+			}
+			row, tail := collector.rows[0], collector.rows[1]
+			if row.SourceID != "a.jsonl" || row.Phase != "reader" || row.Key != "event" || row.Line != 1 || row.SHA != fmt.Sprintf("%x", lineSHA) || row.Native.Thread != "thread" || row.Native.Turn != "turn" || row.Native.Call != "call" || row.Native.Response != "response" || row.Native.Usage.Input == nil || *row.Native.Usage.Input != 7 || tail.Kind != "native-history-file" || tail.SHA != fmt.Sprintf("%x", fileSHA) || tail.Line != 1 {
+				t.Fatal("history identities or original-byte hashes changed", collector.rows)
+			}
+			var output bytes.Buffer
+			if err = writeNativeEvidence(&output, collector.rows); err != nil || strings.Contains(output.String(), "SECRET_HISTORY") {
+				t.Fatal("history whitelist failed", err)
+			}
+		})
+	}
+}
+
+func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
+	root := t.TempDir()
+	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "state", "state.db")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	raw := []byte(`{"id":"record","invocation_id":"inv","origin_run_id":"run","run_id":"run","worker_id":"worker","request_id":"request","status":"active","input_tokens":7,"session_id":"session","call_id":"call","logical_invocation_id":"inv","result":{"session_id":"session","status":"succeeded"},"container":{"id":"container","labels":{"secret":"SECRET_SQL"}},"conversation":{"calls":1,"sessions":{"builder":"session"},"prompt":"SECRET_SQL"},"prompt":"SECRET_SQL"}`)
+	// Use the actual migrated schema, including foreign keys and indexed columns.
+	if _, err = db.Exec("PRAGMA foreign_keys=ON; INSERT INTO runs(id,status,record,snapshot,updated) VALUES('run','active','{}','{}','')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"INSERT INTO usage_invocations(id,origin_id,record) VALUES('inv','run',?)",
+		"INSERT INTO usage_observations VALUES('inv','observation',?)",
+		"INSERT INTO workers VALUES('worker','run','','builder','active',?)",
+		"INSERT INTO messages VALUES('message','worker','request',1,'active',?)",
+		"INSERT INTO attempts VALUES('attempt','run','job','step',0,1,'active',?)",
+		"INSERT INTO invocations VALUES('inv','run',1,'active',?,0)",
+		"INSERT INTO tool_calls VALUES('run',1,'inv','call','engine','lookup','fingerprint','done',?)",
+		"INSERT INTO usage_session_counters VALUES('run','scope',?)",
+	} {
+		if _, err = db.Exec(query, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := &managedNativeEvidence{t: t, root: root}
+	if err = collector.snapshot("populated"); err != nil || len(collector.rows) != 9 || collector.rows[8].Kind != "store-checkpoint" || len(collector.rows[8].Tables) != 8 {
+		t.Fatal("populated snapshot incomplete", collector.rows, err)
+	}
+	sum, reply, labels := sha256.Sum256(raw), sha256.Sum256([]byte(`{"session_id":"session","status":"succeeded"}`)), sha256.Sum256([]byte(`{"secret":"SECRET_SQL"}`))
+	ids := []string{"inv", "inv", "message", "attempt", "worker", "inv", "inv", "run"}
+	keys := []string{"", "observation", "", "", "", "", "call", "scope"}
+	for i, row := range collector.rows[:8] {
+		d := row.Document
+		if row.SourceID != ids[i] || row.Key != keys[i] || row.Phase != "populated" || row.SHA != fmt.Sprintf("%x", sum) || d == nil || collector.rows[8].Tables[i].Kind != row.Kind || collector.rows[8].Tables[i].Rows != 1 {
+			t.Fatal("SQL source identity, digest or table count lost", row)
+		}
+		valid := []bool{
+			d.UsageIdentity.ID == "inv",
+			d.InputTokens != nil && *d.InputTokens == 7,
+			d.Worker == "worker" && d.Request == "request",
+			d.Conversation != nil && d.Conversation.Calls == 1 && len(d.Conversation.Sessions) == 1 && d.Conversation.Sessions[0].Session == "session",
+			d.ID == "record" && d.Status == "active",
+			d.Logical == "inv" && d.Container != nil && d.Container.ID == "container" && d.Container.LabelsSHA == fmt.Sprintf("%x", labels),
+			d.Call == "call" && d.ReplySHA == fmt.Sprintf("%x", reply),
+			d.Counter != nil && d.Counter.Session == "session" && d.Counter.InputTokens != nil && *d.Counter.InputTokens == 7,
+		}
+		if !valid[i] {
+			t.Fatal("populated typed projection lost", row.Kind, d)
+		}
+	}
+	var output bytes.Buffer
+	after, readErr := os.ReadFile(file)
+	final, statErr := os.Stat(file)
+	if err = writeNativeEvidence(&output, collector.rows); err != nil || strings.Contains(output.String(), "SECRET_SQL") || readErr != nil || statErr != nil || !bytes.Equal(before, after) || info.Mode() != final.Mode() || !info.ModTime().Equal(final.ModTime()) {
+		t.Fatal("readonly SQL preservation or whitelist failed", err, readErr, statErr)
+	}
+}
+
+// Diagnostic only: the fixture's independent fallback still joins actual owners.
+func nativeEvidenceCloseOrder(order <-chan bool, budget time.Duration) error {
+	select {
+	case joined := <-order:
+		if !joined {
+			return errors.New("gateway close preceded actual request/capture joins")
+		}
+		return nil
+	case <-time.After(budget):
+		return errors.New("gateway close callback missing after cleanup completed")
+	}
+}
+func TestManagedNativeEvidenceMissingCloseDiagnostic(t *testing.T) {
+	for _, mode := range []string{"joined", "unjoined", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			order := make(chan bool, 1)
+			if mode != "missing" {
+				order <- mode == "joined"
+			}
+			budget := map[string]time.Duration{"joined": 5 * time.Second, "unjoined": 5 * time.Second, "missing": time.Millisecond}[mode]
+			want := map[string]string{"joined": "", "unjoined": "gateway close preceded actual request/capture joins", "missing": "gateway close callback missing after cleanup completed"}[mode]
+			if err := nativeEvidenceCloseOrder(order, budget); (err == nil) != (want == "") || err != nil && err.Error() != want {
+				t.Fatal("missing or premature callback diagnostic lost", err)
 			}
 		})
 	}
