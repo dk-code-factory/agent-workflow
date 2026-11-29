@@ -157,3 +157,85 @@ func (r *Runner) verifyPlanRoleSnapshot(c *capturedPlan, roles json.RawMessage, 
 	}
 	return nil
 }
+
+// BindNativePlan captures this engine's actual request and compares the caller's
+// expected structural identity. A public report is never accepted as authority.
+func BindNativePlan(ctx context.Context, request PlanAdmissionRequest, expected string) (*workflows.NativePlanExecution, error) {
+	if !managedHex(expected, 64) {
+		return nil, invalidPlanVerification()
+	}
+	capture, err := capturePlan(ctx, request)
+	if err != nil || capture.identity != expected {
+		return nil, invalidPlanVerification()
+	}
+	raw, err := capture.verificationRecord(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &workflows.NativePlanExecution{ExpectedIdentity: expected, Entry: request.Workflow, Capture: capture.sources, Engine: raw}, nil
+}
+
+// NativePlanControls derives the exact pure projection while comparing this
+// actual runner's complete configuration, before any pinning or discovery.
+func (r *Runner) NativePlanControls(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage) (workflows.NativePlanStructuralControls, json.RawMessage, runtimeexec.Policy, error) {
+	var controls workflows.NativePlanStructuralControls
+	capture, err := restorePlanVerification(ctx, source, raw)
+	if err != nil || r == nil || r.Workspace != capture.request.Workspace {
+		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
+	}
+	original, err := capture.executionConfig()
+	if err != nil {
+		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
+	}
+	projected, err := capture.projectedRoleConfig()
+	if err != nil || !reflect.DeepEqual(r.Config, original) && !reflect.DeepEqual(r.Config, projected) {
+		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
+	}
+	role, err := nativeTaskRole(projected, projected.NativeRole())
+	if err != nil {
+		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
+	}
+	controls.Task = func(definition *workflows.AgentDefinition) (*workflows.AgentDefinition, error) { return admitNativeTaskControls(role, definition) }
+	controls.Output = func(contract *workflows.AgentOutputContract) error { return admitNativeOutputControls(projected.NativeRole(), role, contract) }
+	controls.Skill = func(plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) { return admitSkillTaskControls(role, plan) }
+	roles, err := json.Marshal(projected)
+	return controls, roles, projected.CommandExecutionPolicy(), err
+}
+
+// VerifyNativePlan is the actual engine's complete retained-source comparison.
+// Runtime availability stays separate; ordinary execution prerequisites still run.
+func (r *Runner) VerifyNativePlan(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
+	capture, err := restorePlanVerification(ctx, source, raw)
+	if err != nil || capture.identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != capture.identity {
+		return invalidPlanVerification()
+	}
+	controls, roles, policy, err := r.NativePlanControls(ctx, source, raw)
+	if err != nil || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
+		return invalidPlanVerification()
+	}
+	// This first bound envelope supports the ordinary four-slot engine, with
+	// no external event/package/action/credential routing. Other declarations
+	// remain available through legacy admission and require a future bound model.
+	if snap.Parallel != 4 || snap.Package != nil || len(snap.Event) != 0 || snap.RequestID != "" || len(snap.SecretRefs) != 0 || len(snap.CredentialAliases) != 0 || len(snap.RequiredSecrets) != 0 || len(snap.ActionContracts) != 0 || !workflows.JSONValuesEqual(snap.Metadata, map[string]any{"origin_run_id": run.OriginID}) {
+		return invalidPlanVerification()
+	}
+	return source.VerifySnapshot(ctx, capture.request.Workflow, run, snap, controls)
+}
+
+// NativePlanRunner derives the complete ordinary configuration from exact owned
+// capture bytes, after actual-engine recapture. It performs no runtime lookup;
+// Run/Prepare/Resume still apply their ordinary execution prerequisites.
+func NativePlanRunner(ctx context.Context, bound *workflows.NativePlanExecution) (*Runner, error) {
+	if bound == nil {
+		return nil, invalidPlanVerification()
+	}
+	capture, err := restorePlanVerification(ctx, bound.Capture, bound.Engine)
+	if err != nil || capture.identity != bound.ExpectedIdentity || capture.request.Workflow != bound.Entry {
+		return nil, invalidPlanVerification()
+	}
+	cfg, err := capture.executionConfig()
+	if err != nil {
+		return nil, invalidPlanVerification()
+	}
+	return &Runner{Config: cfg, Workspace: capture.request.Workspace}, nil
+}

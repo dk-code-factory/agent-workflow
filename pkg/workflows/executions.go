@@ -34,6 +34,9 @@ func (s *SQLiteStore) QueueResume(ctx context.Context, id, requestID string, ret
 	return s.queueResume(ctx, id, requestID, retry, maxQueued, false)
 }
 func (s *SQLiteStore) queueResume(ctx context.Context, id, requestID string, retry bool, maxQueued int, automatic bool) (*Run, error) {
+	if err := s.verifyNativePlan(ctx, id, s.nativePlanVerifier()); err != nil {
+		return nil, err
+	}
 	if len(requestID) > 128 {
 		return nil, fmt.Errorf("request_id exceeds 128 bytes")
 	}

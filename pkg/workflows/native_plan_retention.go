@@ -308,29 +308,6 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	if err != nil || rootOrigin != origin {
 		return nativePlanInvalid()
 	}
-	if snap.NativePlan == nil && rootSnap.NativePlan == nil {
-		return nil
-	} // Historical unbound records.
-	if verifier == nil || rootSnap.NativePlan == nil || root.NativePlanSHA != run.NativePlanSHA || rootSnap.ReusableInvocation != nil {
-		return nativePlanInvalid()
-	}
-	capture, record, err := s.restoreNativePlan(ctx, rootSnap.NativePlan)
-	if err != nil {
-		return err
-	}
-	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
-	if err != nil || root.WorkflowRef != record.Entry {
-		return nativePlanInvalid()
-	}
-	plan, err := capture.Inspect(ctx, record.Entry)
-	if err != nil {
-		return nativePlanInvalid()
-	}
-	for _, task := range plan.Tasks {
-		if task.Reason != "" {
-			return nativePlanInvalid()
-		}
-	}
 	rows, err := s.db.QueryContext(ctx, "SELECT id FROM runs WHERE id=? OR origin_id=? ORDER BY rowid", origin, origin)
 	if err != nil {
 		return err
@@ -352,6 +329,57 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	closeErr := rows.Close()
 	if err != nil || closeErr != nil {
 		return nativePlanInvalid()
+	}
+	if snap.NativePlan == nil && rootSnap.NativePlan == nil {
+		// A family is historical only when every descendant and owned asset
+		// reference agrees. Stripping root markers cannot hide bound children.
+		for _, member := range ids {
+			r, child, memberOrigin, err := s.loadNativePlanCheckpoint(ctx, member)
+			if err != nil || memberOrigin != origin || r.NativePlanSHA != "" || child.NativePlan != nil || child.Version == nativePlanSnapshotVersion {
+				return nativePlanInvalid()
+			}
+		}
+		boundReference, err := s.hasNativePlanReferences(ctx, origin)
+		if err != nil || boundReference {
+			return nativePlanInvalid()
+		}
+		return nil
+	} // Genuine historical unbound records only.
+	if verifier == nil || rootSnap.NativePlan == nil || root.NativePlanSHA != run.NativePlanSHA || rootSnap.ReusableInvocation != nil {
+		return nativePlanInvalid()
+	}
+	capture, record, err := s.restoreNativePlan(ctx, rootSnap.NativePlan)
+	if err != nil {
+		return err
+	}
+	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
+	if err != nil || root.WorkflowRef != record.Entry {
+		return nativePlanInvalid()
+	}
+	plan, err := capture.Inspect(ctx, record.Entry)
+	if err != nil {
+		return nativePlanInvalid()
+	}
+	for _, task := range plan.Tasks {
+		if task.Reason != "" {
+			return nativePlanInvalid()
+		}
+	}
+	known := map[string]bool{}
+	for _, id := range ids { known[id] = true }
+	callIDs := make([]string, len(plan.calls))
+	for i, call := range plan.calls {
+		callIDs[i] = origin
+		if call.parent >= 0 {
+			callIDs[i] = reusableChildID(callIDs[call.parent], call.job, 0)
+		}
+		if known[callIDs[i]] { continue }
+		var storedOrigin string
+		lookup := s.db.QueryRowContext(ctx, "SELECT origin_id FROM runs WHERE id=?", callIDs[i]).Scan(&storedOrigin)
+		if lookup == sql.ErrNoRows { continue }
+		if lookup != nil || storedOrigin != origin { return nativePlanInvalid() }
+		ids = append(ids, callIDs[i])
+		known[callIDs[i]] = true
 	}
 	type checkpoint struct {
 		run  *Run
@@ -439,4 +467,92 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		}
 	}
 	return nil
+}
+
+// The configured verifier is a process-owned engine object, not storage data.
+// Installation is once per store lifetime; requests cannot replace its policy.
+func (s *SQLiteStore) configureNativePlanVerifier(verifier NativePlanVerifier) {
+	s.nativePlanMu.Lock()
+	defer s.nativePlanMu.Unlock()
+	if s.nativePlanEngine == nil {
+		s.nativePlanEngine = verifier
+	}
+}
+
+func (s *SQLiteStore) nativePlanVerifier() NativePlanVerifier {
+	s.nativePlanMu.RLock()
+	defer s.nativePlanMu.RUnlock()
+	return s.nativePlanEngine
+}
+
+func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.manifest FROM helper_assets a JOIN run_helper_assets h ON h.asset_origin=a.origin_id AND h.asset_id=a.id JOIN runs r ON r.id=h.run_id WHERE r.id=? OR r.origin_id=?`, origin, origin)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+		if count > MaxHelperFiles || ctx.Err() != nil {
+			return false, nativePlanInvalid()
+		}
+		var raw []byte
+		if rows.Scan(&raw) != nil {
+			return false, nativePlanInvalid()
+		}
+		var bundle AssetBundle
+		if json.Unmarshal(raw, &bundle) != nil {
+			return false, nativePlanInvalid()
+		}
+		if len(bundle.Entries) == 1 && bundle.Entries[0].Path == "native-plan.json" && bundle.Entries[0].Mode == 0600 {
+			entries, readErr := s.readNativePlanBundle(&bundle)
+			if readErr != nil {
+				return false, nativePlanInvalid()
+			}
+			var fields map[string]json.RawMessage
+			if len(entries) == 1 && json.Unmarshal(entries[0].Data, &fields) == nil && fields["identity"] != nil && fields["entry"] != nil && fields["selection"] != nil && fields["engine"] != nil {
+				return true, nil
+			}
+			// A genuine historical helper may use this filename; a filename
+			// alone is not a native-plan marker or a new reserved path.
+		}
+	}
+	return false, rows.Err()
+}
+
+func (s *SQLiteStore) verifyAllNativePlans(ctx context.Context) error {
+	cursor := ""
+	for {
+		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT origin_id FROM runs WHERE origin_id>? ORDER BY origin_id LIMIT 64", cursor)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) != nil {
+				rows.Close()
+				return nativePlanInvalid()
+			}
+			ids = append(ids, id)
+		}
+		err = rows.Err()
+		closeErr := rows.Close()
+		if err != nil || closeErr != nil {
+			return nativePlanInvalid()
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := s.verifyNativePlan(ctx, id, s.nativePlanVerifier()); err != nil {
+				return err
+			}
+		}
+		cursor = ids[len(ids)-1]
+	}
 }

@@ -91,6 +91,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err = s.Store.Migrate(ctx, lock); err != nil {
 		return err
 	}
+	if err = s.Executor.ConfigureNativePlanVerification(); err != nil {
+		return err
+	}
 	if err = s.validateDispatcherAdmissions(ctx); err != nil {
 		return err
 	}
@@ -478,6 +481,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[1]
+	if err := s.Executor.VerifyNativePlan(r.Context(), id); err != nil {
+		http.Error(w, "run verification failed", http.StatusConflict)
+		return
+	}
 	run, snap, err := s.Store.Load(r.Context(), id)
 	if err != nil {
 		if r.Method == "POST" && len(parts) == 3 && parts[2] == "cancel" {

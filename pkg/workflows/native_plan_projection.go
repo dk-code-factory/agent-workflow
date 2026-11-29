@@ -63,17 +63,51 @@ func (c *NativePlanCapture) VerifySnapshot(ctx context.Context, entry string, ru
 	if occurrence == nil {
 		return nativePlanInvalid()
 	}
-	all, err := (&Executor{}).loadCaptured(ctx, c, entry, controls.Task, controls.Output)
+	all, sources, err := c.executionProjection(ctx, entry, origin, controls)
 	if err != nil {
 		return nativePlanInvalid()
+	}
+	req := RunRequest{Inputs: occurrence.inputs}
+	if occurrence.parent < 0 {
+		req.skillInputs = SkillInputIdentities(sources)
+	} // execute's reusable childReq deliberately has no entry SkillInputs.
+	expected, err := snapshotFor(all, req, nil, 0)
+	if err != nil {
+		return nativePlanInvalid()
+	}
+	// Compare the production JSON representation, including omitempty fields
+	// and precise JSON numbers, without treating other snapshot fields as proof.
+	project := func(s Snapshot) any {
+		return struct {
+			Definitions map[string]*Workflow `json:"definitions"`
+			Hashes      map[string]string    `json:"hashes"`
+			Inputs      map[string]any       `json:"inputs,omitempty"`
+			Skills      map[string]string    `json:"skill_inputs,omitempty"`
+		}{s.Definitions, s.Hashes, s.Inputs, s.SkillInputs}
+	}
+	if !JSONValuesEqual(project(expected), project(snap)) {
+		return nativePlanInvalid()
+	}
+	return nil
+}
+
+// executionProjection is shared by exact snapshot verification and fresh bound
+// execution. It derives only from the immutable capture and pure engine controls.
+func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, origin string, controls NativePlanStructuralControls) (map[string]*Workflow, map[string]*SkillSource, error) {
+	if c == nil || ctx.Err() != nil || controls.Task == nil || controls.Output == nil || controls.Skill == nil {
+		return nil, nil, nativePlanInvalid()
+	}
+	all, err := (&Executor{}).loadCaptured(ctx, c, entry, controls.Task, controls.Output)
+	if err != nil {
+		return nil, nil, nativePlanInvalid()
 	}
 	inputs, err := resolveInputs(all[entry].On.WorkflowCall, c.selection.Inputs, nil)
 	if err != nil {
-		return nativePlanInvalid()
+		return nil, nil, nativePlanInvalid()
 	}
 	sources, err := capturedPlanSkills(ctx, all[entry], inputs, c.sources, c.selection)
 	if err != nil {
-		return nativePlanInvalid()
+		return nil, nil, nativePlanInvalid()
 	}
 	err = admitSkillSteps(all, entry, sources, inputs, func() bool { return true }, func(source *SkillSource, selection *SkillSelection, _ bool) (*SkillBinding, error) {
 		entries, err := projectSkillAssets(source, selection)
@@ -108,28 +142,7 @@ func (c *NativePlanCapture) VerifySnapshot(ctx context.Context, entry string, ru
 		return step, nil
 	})
 	if err != nil || ctx.Err() != nil {
-		return nativePlanInvalid()
+		return nil, nil, nativePlanInvalid()
 	}
-	req := RunRequest{Inputs: occurrence.inputs}
-	if occurrence.parent < 0 {
-		req.skillInputs = SkillInputIdentities(sources)
-	} // execute's reusable childReq deliberately has no entry SkillInputs.
-	expected, err := snapshotFor(all, req, nil, 0)
-	if err != nil {
-		return nativePlanInvalid()
-	}
-	// Compare the production JSON representation, including omitempty fields
-	// and precise JSON numbers, without treating other snapshot fields as proof.
-	project := func(s Snapshot) any {
-		return struct {
-			Definitions map[string]*Workflow `json:"definitions"`
-			Hashes      map[string]string    `json:"hashes"`
-			Inputs      map[string]any       `json:"inputs,omitempty"`
-			Skills      map[string]string    `json:"skill_inputs,omitempty"`
-		}{s.Definitions, s.Hashes, s.Inputs, s.SkillInputs}
-	}
-	if !JSONValuesEqual(project(expected), project(snap)) {
-		return nativePlanInvalid()
-	}
-	return nil
+	return all, sources, nil
 }

@@ -71,35 +71,7 @@ func planAdmissionCommand(ctx context.Context, args []string, stdin io.Reader, s
 	if ctx.Err() != nil {
 		return fail("canceled")
 	}
-	input := stdin
-	if requestPath != "-" {
-		file, err := os.OpenFile(requestPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return fail("request_unreadable")
-		}
-		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			return fail("request_unreadable")
-		}
-		input = file
-	}
-	if input == nil {
-		return fail("request_unreadable")
-	}
-	// Close the active CLI request descriptor on cancellation so a pipe waiting
-	// for EOF cannot keep the command alive. Join an already-started callback
-	// before returning; it must not close a descriptor reused by another command.
-	if file, ok := input.(*os.File); ok {
-		done := make(chan struct{})
-		stop := context.AfterFunc(ctx, func() { _ = file.Close(); close(done) })
-		defer func() {
-			if !stop() {
-				<-done
-			}
-		}()
-	}
-	request, code := readPlanAdmissionRequest(ctx, input)
+	request, code := openPlanAdmissionRequest(ctx, requestPath, stdin)
 	if code != "" {
 		return fail(code)
 	}
@@ -114,6 +86,38 @@ func planAdmissionCommand(ctx context.Context, args []string, stdin io.Reader, s
 		return errPlanUnadmitted
 	}
 	return nil
+}
+
+func openPlanAdmissionRequest(ctx context.Context, requestPath string, stdin io.Reader) (clirunner.PlanAdmissionRequest, string) {
+	input := stdin
+	if requestPath != "-" {
+		file, err := os.OpenFile(requestPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return clirunner.PlanAdmissionRequest{}, "request_unreadable"
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			return clirunner.PlanAdmissionRequest{}, "request_unreadable"
+		}
+		input = file
+	}
+	if input == nil {
+		return clirunner.PlanAdmissionRequest{}, "request_unreadable"
+	}
+	// Close the active CLI request descriptor on cancellation so a pipe waiting
+	// for EOF cannot keep the command alive. Join an already-started callback
+	// before returning; it must not close a descriptor reused by another command.
+	if file, ok := input.(*os.File); ok {
+		done := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { _ = file.Close(); close(done) })
+		defer func() {
+			if !stop() {
+				<-done
+			}
+		}()
+	}
+	return readPlanAdmissionRequest(ctx, input)
 }
 
 type planRequestReader struct {
