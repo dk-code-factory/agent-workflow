@@ -385,7 +385,7 @@ func TestPluginFixtureChildAdmissionAndSchemaRestrictions(t *testing.T) {
 			}
 		})
 	}
-	for _, variant := range []string{"union", "null", "identity", "raw", "parent", "observe-permit", "forged-read", "metadata", "overflow", "unknown"} {
+	for _, variant := range []string{"union", "null", "identity", "raw", "parent", "observe-permit", "forged-read", "metadata", "overflow", "unknown", "raw-fraction", "parent-fraction", "raw-tagged-integer", "parent-tagged-integer", "raw-overflow", "parent-overflow", "raw-timestamp", "parent-timestamp", "raw-key", "parent-key"} {
 		t.Run("schema/"+variant, func(t *testing.T) {
 			root := fixtureChildProject(t, fixtureChildScript())
 			editFixtureChildCase(t, root, func(c *FixtureCase) {
@@ -409,7 +409,7 @@ func TestPluginFixtureChildAdmissionAndSchemaRestrictions(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(data)
-			targets := map[string][3]string{"null": {"authorize", "!!null", "null"}, "identity": {"parent-call-id", "!!int", "123"}, "raw": {"raw", "!!null", "null"}, "parent": {"parent-message", "!!bool", "false"}}
+			targets := map[string][2]string{"null": {"authorize", "null"}, "identity": {"parent-call-id", "123"}, "raw": {"raw", "null"}, "parent": {"parent-message", "false"}, "raw-fraction": {"raw", "{nested: [{counter: 80.000000000000000001}]}"}, "parent-fraction": {"parent-message", "{nested: [{counter: 80.000000000000000001}]}"}, "raw-tagged-integer": {"raw", "{nested: [{counter: !!float 9007199254740993}]}"}, "parent-tagged-integer": {"parent-message", "{nested: [{counter: !!float 9007199254740993}]}"}, "raw-overflow": {"raw", "{nested: [{counter: 18446744073709551617}]}"}, "parent-overflow": {"parent-message", "{nested: [{counter: 18446744073709551617}]}"}, "raw-timestamp": {"raw", "{nested: [{counter: 2026-11-28}]}"}, "parent-timestamp": {"parent-message", "{nested: [{counter: 2026-11-28}]}"}, "raw-key": {"raw", "{nested: [{counter: {true: value}}]}"}, "parent-key": {"parent-message", "{nested: [{counter: {true: value}}]}"}}
 			if target, exists := targets[variant]; exists {
 				var document yaml.Node
 				if err := yaml.Unmarshal(data, &document); err != nil {
@@ -436,7 +436,10 @@ func TestPluginFixtureChildAdmissionAndSchemaRestrictions(t *testing.T) {
 				if field == nil {
 					t.Fatal("missing authored child schema field", target[0])
 				}
-				*field = yaml.Node{Kind: yaml.ScalarNode, Tag: target[1], Value: target[2]}
+				if err := yaml.Unmarshal([]byte(target[1]), field); err != nil {
+					t.Fatal(err)
+				}
+				*field = *field.Content[0]
 				encoded, err := yaml.Marshal(&document)
 				if err != nil {
 					t.Fatal(err)

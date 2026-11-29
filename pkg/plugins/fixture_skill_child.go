@@ -128,6 +128,9 @@ func fixtureChildEventNodes(node *yaml.Node) error {
 				if value.Kind != yaml.MappingNode {
 					return fmt.Errorf("child raw and parent-message require mappings")
 				}
+				if err := fixtureSkillRawNode(value); err != nil {
+					return err
+				}
 			} else if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
 				return fmt.Errorf("child observation identities require YAML strings")
 			}

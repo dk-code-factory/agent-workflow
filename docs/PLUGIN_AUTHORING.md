@@ -571,8 +571,8 @@ exactly one of these mapping variants per item:
 
 Child observation fields are `key`, `kind`, `session`, `parent-call-id`, optional
 `child-id`, `name`, `type`, `raw`, and optional `parent-message`. All identities
-are explicit strings; raw envelopes require JSON-representable mappings. Only
-`session: current`, `raw.session_id: current` and `parent-message.session_id:
+are explicit strings; raw mappings must preserve exact JSON values at admission.
+Only `session: current`, `raw.session_id: current` and `parent-message.session_id:
 current` bind the original session. Names, types, model, prompts, call/child IDs,
 foreground controls and other raw data stay literal. Unknown/null/coerced variants
 and oversized evidence reject; callback cancellation stops the remaining script.
