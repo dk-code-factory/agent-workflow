@@ -330,9 +330,9 @@ func TestDispatcherOrdinaryBuildPreservesDirectRoute(t *testing.T) {
 }
 
 func TestDispatcherManifestVersionOneEncoding(t *testing.T) {
-	manifest := HostDispatcherManifest{Version: 1, ProtocolVersion: 1, Skill: "demo", Entrypoint: "host/main.py", Entries: []PackageEntry{{Path: "host/main.py", Kind: "file", Mode: 0644, Size: 0, SHA256: strings.Repeat("0", 64)}}}
+	manifest := HostDispatcherManifest{Version: 1, ProtocolVersion: 1, Skill: "demo", Entrypoint: "host/main.py", ModuleRoot: "host", Entries: []PackageEntry{{Path: "host/main.py", Kind: "file", Mode: 0644, Size: 0, SHA256: strings.Repeat("0", 64)}}}
 	encoded, err := json.Marshal(manifest)
-	const want = `{"version":1,"protocol_version":1,"skill":"demo","entrypoint":"host/main.py","entries":[{"path":"host/main.py","kind":"file","mode":420,"size":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}`
+	const want = `{"version":1,"protocol_version":1,"skill":"demo","entrypoint":"host/main.py","module_root":"host","entries":[{"path":"host/main.py","kind":"file","mode":420,"size":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}`
 	if err != nil || string(encoded) != want {
 		t.Fatalf("version-1 host identity encoding changed: %s, %v", encoded, err)
 	}

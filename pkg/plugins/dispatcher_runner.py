@@ -1,0 +1,159 @@
+"""Internal isolated loader for trusted developer Python, not a security sandbox."""
+import base64
+import hashlib
+import importlib.abc
+import importlib.util
+import json
+import sys
+import types
+
+LIMIT = 1 << 20
+wire_in, wire_out = sys.stdin, sys.stdout
+# Developer prints must not become protocol frames.
+sys.stdout = sys.stderr
+
+
+def send(value):
+    encoded = json.dumps(value, separators=(",", ":"), allow_nan=False)
+    if len(encoded.encode()) > LIMIT:
+        raise ValueError("dispatcher frame exceeds 1 MiB")
+    wire_out.write(encoded + "\n")
+    wire_out.flush()
+
+
+def load():
+    if sys.version_info < (3, 11):
+        raise ValueError("Python 3.11+ is required")
+    # Captures are bounded at 32 MiB; base64 expansion and metadata remain bounded.
+    line = wire_in.buffer.readline(48 << 20)
+    if not line.endswith(b"\n"):
+        raise ValueError("invalid dispatcher capture envelope")
+    envelope = json.loads(line)
+    manifest = envelope["manifest"]
+    root = manifest["module_root"]
+    entry = manifest["entrypoint"]
+    if manifest["version"] != 1 or manifest["protocol_version"] != 1:
+        raise ValueError("unsupported dispatcher manifest")
+    if root != (entry.rsplit("/", 1)[0] if "/" in entry else "."):
+        raise ValueError("dispatcher module root differs from entrypoint parent")
+    files = {name: base64.b64decode(data, validate=True)
+             for name, data in envelope["files"].items()}
+    selected = {item["path"]: item for item in manifest["entries"]
+                if item["kind"] == "file"}
+    if files.keys() != selected.keys():
+        raise ValueError("dispatcher files differ from manifest")
+    for name, data in files.items():
+        item = selected[name]
+        if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise ValueError("dispatcher file identity mismatch")
+    prefix = "" if root == "." else root + "/"
+    modules, namespaces = {}, set()
+    for name in files:
+        if not name.endswith(".py"):
+            continue
+        # Reject syntax failures anywhere in the declared executable closure
+        # before running entrypoint or dependency top-level statements.
+        compile(files[name], "captured:" + name, "exec")
+        if not name.startswith(prefix):
+            raise ValueError("Python source is outside the dispatcher module root")
+        relative = name[len(prefix):-3]
+        parts = relative.split("/")
+        package = parts[-1] == "__init__"
+        if package:
+            parts.pop()
+        if not parts or any(not part.isidentifier() for part in parts):
+            raise ValueError("invalid dispatcher Python module path")
+        if parts[0] in sys.stdlib_module_names or parts[0] in sys.builtin_module_names:
+            raise ValueError("dispatcher module collides with Python standard library")
+        module = ".".join(parts)
+        if module in modules:
+            raise ValueError("ambiguous dispatcher Python module")
+        modules[module] = (name, package)
+        namespaces.update(".".join(parts[:i]) for i in range(1, len(parts)))
+    if any(name in modules and not modules[name][1] for name in namespaces):
+        raise ValueError("dispatcher module conflicts with package namespace")
+    if entry not in files:
+        raise ValueError("dispatcher entrypoint is absent")
+    return envelope, types.MappingProxyType(files), modules, namespaces
+
+
+class CapturedModules(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def __init__(self, files, modules, namespaces):
+        self.files, self.modules, self.namespaces = files, modules, namespaces
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.modules:
+            name, package = self.modules[fullname]
+            return importlib.util.spec_from_loader(fullname, self, origin="captured:" + name,
+                                                  is_package=package)
+        if fullname in self.namespaces:
+            spec = importlib.util.spec_from_loader(fullname, loader=None, is_package=True)
+            spec.submodule_search_locations = []
+            return spec
+        return None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        name, _ = self.modules[module.__name__]
+        module.__file__ = "captured:" + name
+        exec(compile(self.files[name], module.__file__, "exec"), module.__dict__)
+
+
+class Engine:
+    def __init__(self, files):
+        self._files = files
+
+    def read_asset(self, name):
+        # Exact manifest names only; directories, aliases and traversal reject.
+        if name not in self._files:
+            raise ValueError("asset is not a declared dispatcher file")
+        return self._files[name]
+
+    def _call(self, operation, payload):
+        send({"kind": "call", "call": {"version": 1, "operation": operation,
+                                      "payload": payload}})
+        line = wire_in.buffer.readline(LIMIT + 1)
+        if len(line) > LIMIT + 1 or not line.endswith(b"\n"):
+            raise ValueError("invalid dispatcher engine response")
+        response = json.loads(line)
+        if response.get("error"):
+            # A start error can represent an uncertain POST. Never retry here.
+            raise RuntimeError(response["error"])
+        return response["result"]
+
+    def package_identity(self, *, root):
+        return self._call("package_identity", {"root": root})
+
+    def lookup_request(self, *, request_id):
+        return self._call("lookup_request", {"request_id": request_id})
+
+    def start(self, *, intent):
+        return self._call("start", intent)
+
+    def inspect_run(self, *, run_id):
+        return self._call("inspect_run", {"run_id": run_id})
+
+
+def main():
+    envelope, files, modules, namespaces = load()
+    # -I -S supplies only interpreter-owned stdlib paths. Captured modules are
+    # resolved in memory and never enter sys.path or a target filesystem.
+    sys.meta_path.insert(0, CapturedModules(files, modules, namespaces))
+    entry = envelope["manifest"]["entrypoint"]
+    module = types.ModuleType("__dispatcher__")
+    module.__file__, module.__package__ = "captured:" + entry, ""
+    exec(compile(files[entry], module.__file__, "exec"), module.__dict__)
+    context = {"version": 1, "skill": envelope["manifest"]["skill"],
+               "module_root": envelope["manifest"]["module_root"],
+               "package_digest": envelope["package_digest"],
+               "host_digest": envelope["host_digest"], "request": envelope["request"]}
+    send({"kind": "result", "result": module.dispatch(context, Engine(files))})
+
+
+try:
+    main()
+except Exception as error:
+    print("host dispatcher: " + str(error), file=sys.stderr)
+    sys.exit(1)
