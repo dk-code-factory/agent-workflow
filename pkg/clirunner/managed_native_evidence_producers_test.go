@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -553,17 +555,72 @@ func TestManagedNativeEvidenceSemanticWhitelist(t *testing.T) {
 
 // This runner is entirely in-process. It exercises scheduler restart and
 // durable session/allowance ownership without SDK/native/provider processes.
-type nativeEvidenceRestartRunner struct{ sessions []string }
+type nativeEvidenceRestartRunner struct {
+	sessions    []string
+	blockedJoin string
+}
 
 func (*nativeEvidenceRestartRunner) Capabilities(string) (workflows.ProviderCapabilities, error) {
 	return workflows.ProviderCapabilities{Sessions: true, Resume: true, ManagedPolicy: true}, nil
 }
-func (r *nativeEvidenceRestartRunner) RunTurn(_ context.Context, req workflows.SessionRequest, _ func(workflows.ProviderEvent)) (workflows.SessionResult, error) {
+func (r *nativeEvidenceRestartRunner) RunTurn(ctx context.Context, req workflows.SessionRequest, _ func(workflows.ProviderEvent)) (workflows.SessionResult, error) {
+	if r.blockedJoin != "" {
+		<-ctx.Done()
+		if err := os.WriteFile(r.blockedJoin, []byte("worker observed cancellation"), 0600); err != nil {
+			return workflows.SessionResult{}, err
+		}
+		select {} // Only the owned child's local deadline contains this fault.
+	}
 	r.sessions = append(r.sessions, req.SessionID)
 	return workflows.SessionResult{SessionID: "same-actual-session", Status: workflows.RunStatusSucceeded, Outputs: map[string]any{"text": "owned fake", "usage": map[string]any{"input_tokens": 1, "output_tokens": 1}}}, nil
 }
 func TestManagedNativeEvidenceIdleServeCheckpointRestart(t *testing.T) {
-	root := t.TempDir()
+	const selector = "-test.run=^TestManagedNativeEvidenceIdleServeCheckpointRestart$"
+	if len(os.Args) != 6 || os.Args[1] != selector || os.Args[2] != "-test.v=true" || os.Args[3] != "--" {
+		for _, mode := range []string{"restart", "blocked-shutdown"} {
+			t.Run(mode, func(t *testing.T) {
+				root := t.TempDir()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				command := exec.CommandContext(ctx, os.Args[0], selector, "-test.v=true", "--", mode, root)
+				command.Env = append(os.Environ(), "TMPDIR="+root, "TMP="+root, "TEMP="+root)
+				command.WaitDelay = time.Second
+				killed := make(chan error, 1)
+				command.Cancel = func() error {
+					err := command.Process.Kill()
+					killed <- err
+					return err
+				}
+				// The child starts no processes. CombinedOutput kills on deadline and
+				// actually Waits before this parent's fixture-root cleanup can run.
+				output, err := command.CombinedOutput()
+				if command.Process == nil || command.ProcessState == nil {
+					t.Fatal("owned fixture did not complete its process wait", err)
+				}
+				if mode == "blocked-shutdown" {
+					select {
+					case killErr := <-killed:
+						if killErr != nil {
+							t.Fatal("parent could not terminate its blocked fixture", killErr)
+						}
+					default:
+						t.Fatal("blocked fixture exited before parent deadline termination")
+					}
+					marker, readErr := os.ReadFile(filepath.Join(root, "blocked-join"))
+					if !errors.Is(ctx.Err(), context.DeadlineExceeded) || err == nil || readErr != nil || string(marker) != "worker observed cancellation" || !strings.Contains(string(output), "managed fixture Serve join overdue after 1s") {
+						t.Fatalf("blocked worker did not exercise bounded join containment: context=%v wait=%v marker=%q read=%v\n%s", ctx.Err(), err, marker, readErr, output)
+					}
+				} else if ctx.Err() != nil || err != nil {
+					t.Fatalf("scheduler fixture failed: context=%v wait=%v\n%s", ctx.Err(), err, output)
+				}
+			})
+		}
+		return
+	}
+	mode, root := os.Args[4], os.Args[5]
+	if mode != "restart" && mode != "blocked-shutdown" {
+		t.Fatal("unknown owned scheduler fixture mode", mode)
+	}
 	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
 	if err != nil {
 		t.Fatal(err)
@@ -579,6 +636,9 @@ func TestManagedNativeEvidenceIdleServeCheckpointRestart(t *testing.T) {
 	}
 	owner, generation := run.Owner, run.Generation
 	runner := &nativeEvidenceRestartRunner{}
+	if mode == "blocked-shutdown" {
+		runner.blockedJoin = filepath.Join(root, "blocked-join")
+	}
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1)}
 	manager := &workflows.WorkerManager{Store: store, Capacity: pool, Factory: func(context.Context, string, string, []string) (workflows.SessionRunner, []string, map[string]string, error) {
 		return runner, []string{}, nil, nil
@@ -603,7 +663,8 @@ func TestManagedNativeEvidenceIdleServeCheckpointRestart(t *testing.T) {
 		serveCtx, stop := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { defer close(done); manager.Serve(serveCtx) }()
-		// Installed before any assertion: actual completion precedes Store/TempDir.
+		// Success/assertion paths join Serve; a stuck join is contained by the
+		// owning parent's local deadline and actual child Wait before root cleanup.
 		defer func() { stop(); _ = managedFixtureJoin(done, time.Second, func(err error) { t.Error(err) }) }()
 		var saved workflows.WorkerMessage
 		for ctx.Err() == nil {
