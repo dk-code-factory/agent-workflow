@@ -178,9 +178,9 @@ func TestNativePlanCalleeScopeAndAggregateAllowances(t *testing.T) {
 func TestNativePlanCallsShareRetainedOutputAllowance(t *testing.T) {
 	entry := "workflows/main.yml"
 	files := map[string][]byte{
-		entry: []byte("jobs: {a: {uses: workflows/a.yml}, b: {uses: workflows/b.yml}}"),
-		"workflows/a.yml": []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, output: {format: json, schema: Review, repair-attempts: 0}}}]}}\nschemas: {Review: {type: string}}"),
-		"workflows/b.yml": []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, output: {format: json, schema: Review, repair-attempts: 0}}}]}}\nschemas: {Review: {type: boolean}}"),
+		entry:                     []byte("jobs: {a: {uses: workflows/a.yml}, b: {uses: workflows/b.yml}}"),
+		"workflows/a.yml":         []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, output: {format: json, schema: Review, repair-attempts: 0}}}]}}\nschemas: {Review: {type: string}}"),
+		"workflows/b.yml":         []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, output: {format: json, schema: Review, repair-attempts: 0}}}]}}\nschemas: {Review: {type: boolean}}"),
 		"workflows/reviewer.yaml": []byte("name: reviewer\ndescription: Review\ninstructions: Review\n"),
 	}
 	validation := newNativePlanValidation(t.Context())

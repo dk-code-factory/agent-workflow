@@ -428,11 +428,17 @@ func TestInspectPlanCalledCatalogUsesEffectiveEngineScope(t *testing.T) {
 		t.Run(control, func(t *testing.T) {
 			request := reusableCatalogPlanFixture()
 			if control == "high-role-33" {
-				replacePlanSource(&request, request.Config, func(s string) string { return strings.Replace(s, "    model: reader-model", "    limits: {max-turns: 100}\n    model: reader-model", 1) })
-				replacePlanSource(&request, "workflows/sub/child.yml", func(s string) string { return strings.Replace(s, "prompt: Work", "prompt: Work\n          turns: 33", 1) })
+				replacePlanSource(&request, request.Config, func(s string) string {
+					return strings.Replace(s, "    model: reader-model", "    limits: {max-turns: 100}\n    model: reader-model", 1)
+				})
+				replacePlanSource(&request, "workflows/sub/child.yml", func(s string) string {
+					return strings.Replace(s, "prompt: Work", "prompt: Work\n          turns: 33", 1)
+				})
 			}
 			if strings.HasPrefix(control, "scoped-") {
-				replacePlanSource(&request, request.Config, func(s string) string { return strings.Replace(s, "    model: reader-model", "    workspace: safe\n    model: reader-model", 1) })
+				replacePlanSource(&request, request.Config, func(s string) string {
+					return strings.Replace(s, "    model: reader-model", "    workspace: safe\n    model: reader-model", 1)
+				})
 				if control != "scoped-default" {
 					workspace := "safe/child"
 					if control == "scoped-sibling" {
