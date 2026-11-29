@@ -75,17 +75,9 @@ func TestNativePlanUnreadableCheckpointStillStopsActiveWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			var before []byte
-			if err = db.QueryRow("SELECT snapshot FROM runs WHERE id=?", run.ID).Scan(&before); err != nil {
-				t.Fatal(err)
-			}
-			// Restore this disposable checkpoint before fixture cleanup. The
-			// cancellation observation must not depend on that restoration.
-			defer func() {
-				if _, err := db.Exec("UPDATE runs SET snapshot=? WHERE id=?", before, run.ID); err != nil {
-					t.Error(err)
-				}
-			}()
+			// The corrupt checkpoint is disposable. Keep it corrupt through every
+			// assertion and let fixture cleanup cancel/join writers, close the store
+			// and remove its TempDir; restoring here would race worker persistence.
 			if _, err = db.Exec("UPDATE runs SET snapshot=? WHERE id=?", []byte(`{"PRIVATE_CHECKPOINT_CANARY":`), run.ID); err != nil {
 				t.Fatal(err)
 			}
