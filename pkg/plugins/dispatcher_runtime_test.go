@@ -276,7 +276,7 @@ func TestDispatcherRuntimeCaptureEnvelope(t *testing.T) {
 			root, d := dispatcherFixture(t)
 			const largeData = (32 << 20) - (64 << 10)
 			name, count, size := "host/bulk/data.bin", 1, largeData
-			request, requestLength := json.RawMessage(`"` + strings.Repeat("<", dispatcherFrameLimit-2) + `"`), dispatcherFrameLimit-2
+			request, requestLength := json.RawMessage(`"`+strings.Repeat("<", dispatcherFrameLimit-2)+`"`), dispatcherFrameLimit-2
 			if control == "path metadata" {
 				name = "host/bulk/" + strings.Repeat(strings.Repeat("a", 200)+"/", 4)
 				count = 4000
