@@ -34,7 +34,7 @@ func fixtureChildContinuationProject(t *testing.T, third bool) string {
 	}
 	workflow := string(data) + `      - id: approval
         uses: input/wait
-        with: {prompt: Continue?, evidence-id: original-child}
+        with: {prompt: 'Continue?', evidence-id: original-child}
       - id: continued
         uses: agent/run
         with: {agent: '${{ steps.selected.outputs.agent }}', prompt: Continue.}
@@ -42,7 +42,7 @@ func fixtureChildContinuationProject(t *testing.T, third bool) string {
 	if third {
 		workflow += `      - id: next
         uses: input/wait
-        with: {prompt: Again?, evidence-id: later-child}
+        with: {prompt: 'Again?', evidence-id: later-child}
       - id: later
         uses: agent/run
         with: {agent: '${{ steps.selected.outputs.agent }}', prompt: Later.}
@@ -499,8 +499,9 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 				switch variant {
 				case "missing-terminal":
 					usage, err := engine.store.Usage(t.Context(), prepared.ID)
-					if err != nil || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.InputTokens == nil || *usage.Summary.InputTokens != 32 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens != 6 || usage.Summary.KnownCostUSD != nil {
-						t.Fatal("missing terminal lost known child floor or invented cost", usage, err)
+					if err != nil || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.InputTokens == nil || *usage.Summary.InputTokens != 32 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens != 6 || usage.Summary.CostUSD != nil || usage.Summary.KnownCostUSD == nil || *usage.Summary.KnownCostUSD != 0 {
+						encoded, encodeErr := json.Marshal(usage)
+						t.Fatal("missing terminal lost known child floor or invented cost", string(encoded), err, encodeErr)
 					}
 				case "later-turn":
 					requireFixtureChildTotals(t, engine, prepared.ID, 96, 18, 0.000558, true)
