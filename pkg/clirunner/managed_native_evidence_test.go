@@ -479,7 +479,7 @@ func validateNativeEvidence(rows []nativeEvidenceRow) error {
 	apiIDs := map[string]bool{}
 	apiCalls := map[string]map[string]bool{}
 	ordinals := map[int]bool{}
-	admissions := map[string]*nativeEvidenceDocument{}
+	admissions := map[string][]*nativeEvidenceDocument{}
 	observationKeys := map[string]bool{}
 	for _, row := range rows {
 		if row.API != nil {
@@ -499,7 +499,7 @@ func validateNativeEvidence(rows []nativeEvidenceRow) error {
 			}
 		}
 		if row.Document != nil && row.Document.Admission != nil {
-			admissions[row.SourceID] = row.Document
+			admissions[row.SourceID] = append(admissions[row.SourceID], row.Document)
 		}
 		if row.Kind == "usage-observation" {
 			key := row.Phase + "/" + row.SourceID + "/" + row.Key
@@ -527,12 +527,12 @@ func validateNativeEvidence(rows []nativeEvidenceRow) error {
 					return errors.New("native batch call lacks actual API identity")
 				}
 			}
-			if admissions[row.SourceID] == nil {
+			if len(admissions[row.SourceID]) == 0 {
 				return errors.New("native witness lacks original admission checkpoint")
 			}
-			if admission := admissions[row.SourceID]; admission != nil {
+			for _, admission := range admissions[row.SourceID] {
 				a := admission.Admission
-				if a.Invocation != row.SourceID || a.Generation <= 0 || a.Session != "" && a.Session != w.Session || a.Turn != "" && a.Turn != w.Turn {
+				if a.Invocation != row.SourceID || a.Generation <= 0 || row.Generation > 0 && a.Generation != row.Generation || a.Session != "" && a.Session != w.Session || a.Turn != "" && a.Turn != w.Turn {
 					return errors.New("foreign native admission witness")
 				}
 			}
@@ -617,7 +617,7 @@ func TestManagedNativeEvidenceForeignReorderedAndRepeatedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := nativeEvidenceAPI{Ordinal: 1, Responses: []string{"response"}, Completed: true}
-	original := nativeEvidenceRow{Kind: "usage-observation", Phase: "joined", SourceID: "original", Key: "response", Document: document}
+	original := nativeEvidenceRow{Kind: "usage-observation", Phase: "joined", SourceID: "original", Generation: 1, Key: "response", Document: document}
 	// Concurrent completion order is not API request order. Independent IDs join both orders.
 	rows := []nativeEvidenceRow{original, {API: &api}, evidenceAdmission(t)}
 	if err = validateNativeEvidence(rows); err != nil {
@@ -656,6 +656,46 @@ func TestManagedNativeEvidenceForeignReorderedAndRepeatedRows(t *testing.T) {
 				t.Fatal("foreign/duplicate evidence accepted")
 			}
 		})
+	}
+	for _, mode := range []string{"invocation", "generation", "missing-generation", "thread", "turn", "valid"} {
+		for _, order := range []string{"first", "last"} {
+			t.Run("repeated-admission-"+mode+"-"+order, func(t *testing.T) {
+				first, last := evidenceAdmission(t), evidenceAdmission(t)
+				first.Kind, last.Kind = "usage-observation", "usage-observation"
+				first.Key, last.Key = "codex-managed-admission", "codex-managed-admission"
+				first.Phase, last.Phase = "joined", "later-checkpoint"
+				for _, checkpoint := range []nativeEvidenceRow{first, last} {
+					checkpoint.Document.Admission.Session = document.Witness.Session
+					checkpoint.Document.Admission.Turn = document.Witness.Turn
+				}
+				changed := first.Document.Admission
+				if order == "last" {
+					changed = last.Document.Admission
+				}
+				switch mode {
+				case "invocation":
+					changed.Invocation = "foreign"
+				case "generation":
+					changed.Generation = 2
+				case "missing-generation":
+					changed.Generation = 0
+				case "thread":
+					changed.Session = "foreign"
+				case "turn":
+					changed.Turn = "foreign"
+				case "valid":
+					changed.Session, changed.Turn = "", ""
+				}
+				checkpoints := []nativeEvidenceRow{first, rows[0], rows[1], last}
+				if e := validateNativeEvidence(checkpoints); mode == "valid" {
+					if e != nil {
+						t.Fatal("valid repeated admissions rejected", e)
+					}
+				} else if e == nil {
+					t.Fatal("foreign admission checkpoint masked by valid checkpoint")
+				}
+			})
+		}
 	}
 	again := original
 	again.Phase = "later-checkpoint"
