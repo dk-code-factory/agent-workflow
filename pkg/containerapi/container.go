@@ -234,6 +234,12 @@ func Running(ctx context.Context, owner Owner) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if !exists && owner.ID != "" {
+			_, retained, probeErr := r.Inspect(ctx, owner.ID)
+			if probeErr != nil || retained {
+				return false, fmt.Errorf("retained container absence is unconfirmed: exists=%v err=%v", retained, probeErr)
+			}
+		}
 		if exists && !object.RunningKnown {
 			return false, fmt.Errorf("container running state is unknown")
 		}

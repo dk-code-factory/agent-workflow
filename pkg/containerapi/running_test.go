@@ -62,29 +62,38 @@ func selectedRunningFixture(t *testing.T, backend, scenario, raw string) Selecti
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "inspect.json"), []byte("["+raw+"]"), 0600); err != nil {
-			t.Fatal(err)
+		files := map[string]string{"inspect.json": "[" + raw + "]"}
+		if scenario == "absent" || scenario == "api-unavailable" || scenario == "absent-id-error" {
+			files["fail-inspect"] = ""
 		}
-		if scenario == "absent" || scenario == "api-unavailable" {
-			if err := os.WriteFile(filepath.Join(dir, "fail-inspect"), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if scenario == "api-unavailable" {
-				if err := os.WriteFile(filepath.Join(dir, "fail-list"), nil, 0600); err != nil {
+		if scenario == "api-unavailable" {
+			files["fail-list"] = ""
+		}
+		if strings.HasPrefix(scenario, "absent-") {
+			files["listing"] = strings.Repeat("a", 64) + " renamed\n"
+			if scenario != "absent-id-error" {
+				script, err := os.ReadFile(fixture.Runtime)
+				if err != nil {
 					t.Fatal(err)
 				}
+				files["podman"] = strings.Replace(string(script), "test ! -e fail-inspect;", `test "$3" != owned;`, 1)
+			}
+		}
+		for name, value := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0700); err != nil {
+				t.Fatal(err)
 			}
 		}
 	} else {
 		selection = fakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "GET" || r.URL.Path != "/containers/owned/json" {
+			if r.Method != "GET" || r.URL.Path != "/containers/owned/json" && r.URL.Path != "/containers/"+strings.Repeat("a", 64)+"/json" {
 				t.Errorf("unexpected runtime call %s %s", r.Method, r.URL)
 				http.Error(w, "unexpected", 500)
 				return
 			}
-			if scenario == "absent" {
+			if scenario == "absent" || strings.HasPrefix(scenario, "absent-") && r.URL.Path == "/containers/owned/json" {
 				http.Error(w, `{"message":"No such container"}`, 404)
-			} else if scenario == "api-unavailable" {
+			} else if scenario == "api-unavailable" || scenario == "absent-id-error" {
 				http.Error(w, "unavailable", 500)
 			} else {
 				fmt.Fprint(w, raw)
@@ -97,11 +106,11 @@ func selectedRunningFixture(t *testing.T, backend, scenario, raw string) Selecti
 func TestSelectedRunningRequiresKnownStateAndExactOwner(t *testing.T) {
 	for _, backend := range []string{"podman", "docker"} {
 		t.Run(backend, func(t *testing.T) {
-			for _, scenario := range []string{"running", "stopped", "absent", "missing-state", "null-state", "empty-state", "null-running", "malformed", "nonboolean", "foreign-owner", "foreign-id", "foreign-name", "api-unavailable", "daemon-changed"} {
+			for _, scenario := range []string{"running", "stopped", "absent", "absent-renamed", "absent-foreign-id", "absent-foreign-owner", "absent-id-error", "missing-state", "null-state", "empty-state", "null-running", "malformed", "nonboolean", "foreign-owner", "foreign-id", "foreign-name", "api-unavailable", "daemon-changed"} {
 				t.Run(scenario, func(t *testing.T) {
 					state := `,"State":{"Running":false}`
 					switch scenario {
-					case "running":
+					case "running", "absent-renamed":
 						state = `,"State":{"Running":true}`
 					case "missing-state":
 						state = ""
@@ -115,13 +124,13 @@ func TestSelectedRunningRequiresKnownStateAndExactOwner(t *testing.T) {
 						state = `,"State":{"Running":"false"}`
 					}
 					id, name, token := strings.Repeat("a", 64), "/owned", "ours"
-					if scenario == "foreign-id" {
+					if strings.HasSuffix(scenario, "foreign-id") {
 						id = strings.Repeat("b", 64)
 					}
-					if scenario == "foreign-name" {
-						name = "/another"
+					if scenario == "foreign-name" || scenario == "absent-renamed" {
+						name = "/renamed"
 					}
-					if scenario == "foreign-owner" {
+					if strings.HasSuffix(scenario, "foreign-owner") {
 						token = "theirs"
 					}
 					raw := fmt.Sprintf(`{"Id":%q,"Name":%q,"Config":{"Labels":{"token":%q}}%s}`, id, name, token, state)
