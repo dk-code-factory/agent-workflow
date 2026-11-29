@@ -447,9 +447,10 @@ stored workers and include original worker/session/plan identity, the synthetic
 profile, source digest, retained observation count and evidence completeness.
 They do not expose raw observation bodies or imply live-provider acceptance.
 Synthetic secret values are rejected in skill sources/evidence and redacted
-from returned summaries and diagnostics. The separate native read-only profile
-and its typed task-policy receipt still apply when that policy is declared;
-selected-skill evidence cannot supply or widen the native tool grant.
+from returned summaries and diagnostics. Native read-only tasks reject supplied
+skills before dispatch. Their separate synthetic profile requires its typed
+task-policy receipt; selected-skill events and model output cannot supply or
+widen that native tool grant.
 
 Reusable/catalog recovery qualification and scripted child authorization,
 lifecycle and accounting coverage are separate follow-up work. This fixture
