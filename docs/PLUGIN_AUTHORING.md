@@ -535,7 +535,8 @@ delete caller-owned sources; source-removal tests use disposable Go test inputs.
 Storage rejects manifest mutations without changing original records; the
 unchanged admitted fixture can still recover normally. Retained-byte, profile,
 plan, occurrence, session and evidence corruption must reject recovery before
-claiming another turn, including while an input gate remains unanswered.
+claiming another turn. Occurrence, session and evidence integrity checks also run
+while an input gate remains unanswered.
 
 Scripted child authorization, lifecycle and accounting remain separate follow-up
 work. These profiles still reject child delegation and child events.
