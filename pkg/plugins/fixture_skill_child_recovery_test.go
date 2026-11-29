@@ -410,8 +410,11 @@ func TestPluginFixtureChildContinuationRequiresOriginalEvidenceAndStrictSchema(t
 }
 
 func TestPluginFixtureChildLostLocalCompletionReconcilesOnlyOriginal(t *testing.T) {
-	for _, variant := range []string{"complete", "missing-stop", "missing-terminal", "api-error", "incomplete-accounting", "later-turn"} {
+	for _, variant := range []string{"complete", "missing-stop", "missing-terminal", "api-error", "incomplete-accounting", "later-turn", "missing-error", "null-error", "string-error", "number-error"} {
 		t.Run(variant, func(t *testing.T) {
+			if fixtureSubprocess(t, 15*time.Second) {
+				return
+			}
 			root := fixtureChildProject(t, fixtureChildScript())
 			calls := 1
 			if variant == "later-turn" {
@@ -420,6 +423,10 @@ func TestPluginFixtureChildLostLocalCompletionReconcilesOnlyOriginal(t *testing.
 				editFixtureChildCase(t, root, func(c *FixtureCase) {
 					events := c.Operations[0].SkillChildEvents
 					switch variant {
+					case "missing-error":
+						delete(events[9].Observe.Raw, "is_error")
+					case "null-error", "string-error", "number-error":
+						events[9].Observe.Raw["is_error"] = map[string]any{"null-error": nil, "string-error": "false", "number-error": 0}[variant]
 					case "missing-stop":
 						events = append(events[:6], events[7:]...)
 					case "missing-terminal":
@@ -464,7 +471,8 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 					case <-done:
 					case <-time.After(3 * time.Second):
 						t.Error("original executor did not join")
-						<-done
+						// The parent waits for process death before deleting its resources.
+						os.Exit(1)
 					}
 				}
 			}()
@@ -496,6 +504,12 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 				if w.SkillEvidence.Complete(w.Skill) != nil {
 					t.Fatal("completion fault preceded real original evidence", w)
 				}
+			}
+			if strings.HasSuffix(variant, "-error") && variant != "api-error" {
+				if w.SkillEvidence.Complete(w.Skill) == nil {
+					t.Fatal("malformed original success flag completed the ledger")
+				}
+				requireFixtureChildTotals(t, engine, prepared.ID, 80, 15, 0.000465, false)
 			}
 			originalEvidence, originalPermit := w.SkillEvidence, w.SkillChildPermits[0]
 			originalRows, rowErr := engine.store.ToolCalls(t.Context(), prepared.ID, false)

@@ -6,6 +6,12 @@ import (
 	"math"
 )
 
+// skillChildTerminalSuccess requires the original SDK's explicit success flag.
+func skillChildTerminalSuccess(raw map[string]any) bool {
+	failed, ok := raw["is_error"].(bool)
+	return raw["type"] == "result" && raw["subtype"] == "success" && ok && !failed && raw["api_error"] == nil && raw["api_error_status"] == nil
+}
+
 // SkillChildUsage interprets only the exact pinned SDK modelUsage surface.
 // Parent usage is retained separately: it excludes native child calls. Even a
 // malformed/incomplete receipt returns the known cumulative charges alongside
@@ -17,8 +23,8 @@ func SkillChildUsage(raw map[string]any) (UsageUpdate, error) {
 	if raw["type"] != "result" || update.SessionID == "" || len(models) != 1 || models[update.Model] == nil {
 		problems = append(problems, fmt.Errorf("native child accounting omitted exact original model/session"))
 	}
-	if raw["is_error"] == true || raw["api_error"] != nil || raw["api_error_status"] != nil {
-		problems = append(problems, fmt.Errorf("native child original parent terminal reports an API failure"))
+	if !skillChildTerminalSuccess(raw) {
+		problems = append(problems, fmt.Errorf("native child original parent terminal is not an explicit success"))
 	}
 	total := map[string]any{}
 	for target, source := range map[string]string{"input_tokens": "inputTokens", "output_tokens": "outputTokens", "cache_read_input_tokens": "cacheReadInputTokens", "cache_creation_input_tokens": "cacheCreationInputTokens"} {

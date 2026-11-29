@@ -250,7 +250,7 @@ func (e *SkillEvidence) completeChildren(plan *SkillInvocation) error {
 			if _, err := SkillChildUsage(raw); err != nil {
 				return err
 			}
-			parent = raw["subtype"] == "success" && raw["is_error"] != true && raw["api_error"] == nil && raw["api_error_status"] == nil
+			parent = skillChildTerminalSuccess(raw)
 		}
 	}
 	fullOutput := false

@@ -396,10 +396,6 @@ func fixtureChildTerminalUsage(ctx context.Context, q workflows.SessionRequest, 
 		return map[string]any{"usage_incomplete": true}, errors.Join(parentErr, err)
 	}
 	update, usageErr := workflows.SkillChildUsage(raw)
-	if raw["subtype"] != "success" || raw["is_error"] != false {
-		update.Incomplete = true
-		usageErr = errors.Join(usageErr, fmt.Errorf("fixture child accounting terminal is not an explicit success"))
-	}
 	if missingRead {
 		update.Incomplete = true
 		usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read and a final accounting terminal"))
