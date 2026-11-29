@@ -26,6 +26,7 @@ type FixtureResult struct {
 	Invocations     []FixtureInvocation `json:"invocations"`
 	Outputs         map[string]any      `json:"outputs,omitempty"`
 	WorkerRemaining []int               `json:"worker-remaining,omitempty"`
+	Skills          []FixtureSkillState `json:"skills,omitempty"`
 }
 type TestReport struct {
 	CheckReport
@@ -82,6 +83,7 @@ type fixtureEngine struct {
 type fixtureRoleSnapshot struct {
 	Config              clirunner.Config `json:"config"`
 	NativePolicyProfile string           `json:"native-policy-profile"`
+	SkillProfile        string           `json:"skill-profile,omitempty"`
 }
 
 func (f *fixtureEngine) start(ctx context.Context) error {
@@ -134,7 +136,7 @@ func (f *fixtureEngine) restore(raw json.RawMessage) (*fixtureNative, error) {
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, err
 	}
-	profile := ""
+	profile, skillProfile := "", ""
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if _, ok := envelope["config"]; ok {
@@ -142,8 +144,8 @@ func (f *fixtureEngine) restore(raw json.RawMessage) (*fixtureNative, error) {
 		if err := decoder.Decode(&snapshot); err != nil {
 			return nil, err
 		}
-		cfg, profile = snapshot.Config, snapshot.NativePolicyProfile
-		if profile != fixtureReadOnlyProfile {
+		cfg, profile, skillProfile = snapshot.Config, snapshot.NativePolicyProfile, snapshot.SkillProfile
+		if profile != "" && profile != fixtureReadOnlyProfile || profile == "" && skillProfile == "" {
 			return nil, f.ports.fail(fmt.Errorf("unsupported retained synthetic native-policy-profile"))
 		}
 	} else if err := decoder.Decode(&cfg); err != nil {
@@ -155,12 +157,15 @@ func (f *fixtureEngine) restore(raw json.RawMessage) (*fixtureNative, error) {
 	if !fixtureRuntime(provider) || provider == "" {
 		return nil, f.ports.fail(fmt.Errorf("unsupported retained fixture runtime"))
 	}
+	if skillProfile != "" && skillProfile != fixtureSkillProfile(provider) {
+		return nil, f.ports.fail(fmt.Errorf("unsupported retained synthetic skill-profile"))
+	}
 	expected, _ := json.Marshal(fixtureConfig(provider))
 	actual, _ := json.Marshal(cfg)
 	if !bytes.Equal(actual, expected) {
 		return nil, f.ports.fail(fmt.Errorf("retained fixture runtime configuration changed"))
 	}
-	return &fixtureNative{ports: f.ports, config: cfg, policyProfile: profile}, nil
+	return &fixtureNative{ports: f.ports, config: cfg, policyProfile: profile, skillProfile: skillProfile}, nil
 }
 func (f *fixtureEngine) close() error {
 	if f.stop != nil {
@@ -208,7 +213,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 	if err != nil {
 		return result, err
 	}
-	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime), policyProfile: test.NativePolicyProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports}
+	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports}
 	e.Capacity = &workflows.Capacity{Slots: e.Slots}
 	engine := &fixtureEngine{dir: dir, executor: e, ports: ports}
 	e.RoleRunner = func(raw json.RawMessage) (workflows.AgentRunner, error) { return engine.restore(raw) }
@@ -284,7 +289,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 				run, _, controlErr = engine.store.Load(ctx, id)
 			}
 		case "configure-runtime":
-			e.Agents = &fixtureNative{ports: ports, config: fixtureConfig(control.Runtime), policyProfile: test.NativePolicyProfile}
+			e.Agents = &fixtureNative{ports: ports, config: fixtureConfig(control.Runtime), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}
 		}
 		if err := checkFixtureControl(i, control, run, runErr, controlErr, ports.count()); err != nil {
 			return result, err
@@ -301,6 +306,13 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 		workers, workerErr := e.Workers.List(ctx, run.ID)
 		err = errors.Join(err, workerErr)
 		for _, w := range workers {
+			if w.Skill != nil {
+				state := FixtureSkillState{Worker: w.ID, Session: w.SessionID, Plan: w.Skill.ID, Profile: w.Skill.Profile, SourceDigest: w.Skill.Binding.SourceDigest, Complete: w.SkillEvidence.Complete(w.Skill) == nil}
+				if w.SkillEvidence != nil {
+					state.Observations = len(w.SkillEvidence.Observations)
+				}
+				result.Skills = append(result.Skills, state)
+			}
 			result.WorkerRemaining = append(result.WorkerRemaining, w.Remaining)
 			if w.SessionID != "" {
 				sessions[w.SessionID] = true
@@ -355,6 +367,13 @@ func redactFixtureResult(result FixtureResult, err error, secrets map[string]str
 	result.Name = workflows.Redact(result.Name, secrets)
 	result.State = workflows.Redact(result.State, secrets)
 	result.Outputs, _ = workflows.RedactValue(result.Outputs, secrets).(map[string]any)
+	result.Skills = append([]FixtureSkillState(nil), result.Skills...)
+	for i := range result.Skills {
+		state := &result.Skills[i]
+		for _, value := range []*string{&state.Worker, &state.Session, &state.Plan, &state.Profile, &state.SourceDigest} {
+			*value = workflows.Redact(*value, secrets)
+		}
+	}
 	for i, invocation := range result.Invocations {
 		for _, value := range []*string{&invocation.Uses, &invocation.Phase, &invocation.Job, &invocation.Step, &invocation.Prompt, &invocation.Role, &invocation.Runtime, &invocation.Worker, &invocation.Session, &invocation.RequestedSession, &invocation.Invocation} {
 			*value = workflows.Redact(*value, secrets)

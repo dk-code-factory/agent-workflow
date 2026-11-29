@@ -45,6 +45,7 @@ type FixtureCase struct {
 	Skill               string             `yaml:"skill"`
 	Runtime             string             `yaml:"runtime,omitempty"`
 	NativePolicyProfile string             `yaml:"native-policy-profile,omitempty"`
+	SkillProfile        string             `yaml:"skill-profile,omitempty"`
 	Inputs              map[string]any     `yaml:"inputs,omitempty"`
 	Secrets             map[string]string  `yaml:"secrets,omitempty"`
 	Actions             map[string]string  `yaml:"actions,omitempty"`
@@ -53,19 +54,20 @@ type FixtureCase struct {
 	Expect              FixtureExpect      `yaml:"expect"`
 }
 type FixtureOperation struct {
-	Uses       string                    `yaml:"uses"`
-	Phase      string                    `yaml:"phase,omitempty"`
-	Call       fixtureInteger            `yaml:"call,omitempty"`
-	Job        string                    `yaml:"job,omitempty"`
-	Step       string                    `yaml:"step,omitempty"`
-	Prompt     string                    `yaml:"prompt,omitempty"`
-	Role       string                    `yaml:"role,omitempty"`
-	Result     map[string]any            `yaml:"result,omitempty"`
-	Error      string                    `yaml:"error,omitempty"`
-	Evidence   map[string]any            `yaml:"evidence,omitempty"`
-	Receipt    map[string]any            `yaml:"receipt,omitempty"`
-	Outcome    string                    `yaml:"outcome,omitempty"`
-	TaskPolicy *FixtureTaskPolicyReceipt `yaml:"task-policy,omitempty"`
+	Uses        string                    `yaml:"uses"`
+	Phase       string                    `yaml:"phase,omitempty"`
+	Call        fixtureInteger            `yaml:"call,omitempty"`
+	Job         string                    `yaml:"job,omitempty"`
+	Step        string                    `yaml:"step,omitempty"`
+	Prompt      string                    `yaml:"prompt,omitempty"`
+	Role        string                    `yaml:"role,omitempty"`
+	Result      map[string]any            `yaml:"result,omitempty"`
+	Error       string                    `yaml:"error,omitempty"`
+	Evidence    map[string]any            `yaml:"evidence,omitempty"`
+	Receipt     map[string]any            `yaml:"receipt,omitempty"`
+	Outcome     string                    `yaml:"outcome,omitempty"`
+	TaskPolicy  *FixtureTaskPolicyReceipt `yaml:"task-policy,omitempty"`
+	SkillEvents []FixtureSkillEvent       `yaml:"skill-events,omitempty"`
 }
 
 // FixtureTaskPolicyReceipt is separate from model result data. Identity fields
@@ -191,6 +193,9 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 				}
 			}
 		}
+		if profile := field(test, "skill-profile"); profile != nil && (profile.Kind != yaml.ScalarNode || profile.Tag != "!!str") {
+			return fmt.Errorf("cases[%d].skill-profile requires a YAML string", i)
+		}
 		if profile := field(test, "native-policy-profile"); profile != nil && (profile.Kind != yaml.ScalarNode || profile.Tag != "!!str") {
 			return fmt.Errorf("cases[%d].native-policy-profile requires a YAML string", i)
 		}
@@ -210,6 +215,9 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 					return err
 				}
 				if group.name == "operations" {
+					if err := fixtureSkillEventNodes(field(entry, "skill-events")); err != nil {
+						return fmt.Errorf("cases[%d].operations[%d]: %w", i, j, err)
+					}
 					if err := fixtureTaskPolicyNodes(field(entry, "task-policy")); err != nil {
 						return fmt.Errorf("cases[%d].operations[%d].task-policy: %w", i, j, err)
 					}
@@ -369,6 +377,9 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 	}
 	values := []jsonField{{"inputs", c.Inputs}, {"expect.outputs", c.Expect.Outputs}}
 	for i, operation := range c.Operations {
+		for j, event := range operation.SkillEvents {
+			values = append(values, jsonField{fmt.Sprintf("operations[%d].skill-events[%d].raw", i, j), event.Raw})
+		}
 		for _, field := range []jsonField{{"result", operation.Result}, {"evidence", operation.Evidence}, {"receipt", operation.Receipt}} {
 			values = append(values, jsonField{fmt.Sprintf("operations[%d].%s", i, field.name), field.value})
 		}
@@ -395,6 +406,9 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(value) == "" {
 			return fmt.Errorf("secrets requires nonempty string names and values")
 		}
+	}
+	if c.SkillProfile != "" && c.SkillProfile != fixtureSkillProfile(c.Runtime) {
+		return fmt.Errorf("unsupported synthetic skill-profile for fixture runtime")
 	}
 	if c.NativePolicyProfile != "" && c.NativePolicyProfile != fixtureReadOnlyProfile {
 		return fmt.Errorf("unsupported synthetic native-policy-profile")
@@ -425,6 +439,20 @@ func validateFixture(c FixtureCase, captured *CapturedPackage) error {
 		}
 	}
 	for _, op := range c.Operations {
+		if op.SkillEvents != nil && (op.Uses != "agent/run" || c.SkillProfile == "" || op.Phase != "" && op.Phase != "execute") {
+			return fmt.Errorf("skill-events require agent/run execute and an explicit skill-profile")
+		}
+		if len(op.SkillEvents) > workflows.MaxSkillObservations {
+			return fmt.Errorf("skill-events exceed observation limit")
+		}
+		for _, event := range op.SkillEvents {
+			if event.Kind != "invocation" && event.Kind != "result" && event.Kind != "consumption" {
+				return fmt.Errorf("unsupported fixture skill event kind")
+			}
+			if event.Raw == nil {
+				return fmt.Errorf("skill-events require explicit raw mappings")
+			}
+		}
 		if op.TaskPolicy != nil {
 			p := op.TaskPolicy
 			if op.Uses != "agent/run" || c.NativePolicyProfile == "" {

@@ -252,13 +252,14 @@ type fixtureNative struct {
 	ports         *fixturePorts
 	config        clirunner.Config
 	policyProfile string
+	skillProfile  string
 }
 
 func (f *fixtureNative) validator() *clirunner.Runner { return &clirunner.Runner{Config: f.config} }
 func (f *fixtureNative) NativeTaskRole() string       { return f.config.NativeRole() }
 func (f *fixtureNative) PinRoles(context.Context) (json.RawMessage, error) {
-	if f.policyProfile != "" {
-		return json.Marshal(fixtureRoleSnapshot{Config: f.config, NativePolicyProfile: f.policyProfile})
+	if f.policyProfile != "" || f.skillProfile != "" {
+		return json.Marshal(fixtureRoleSnapshot{Config: f.config, NativePolicyProfile: f.policyProfile, SkillProfile: f.skillProfile})
 	}
 	return json.Marshal(f.config)
 }
@@ -322,6 +323,12 @@ func (f *fixtureNative) RunTurn(ctx context.Context, q workflows.SessionRequest,
 		return workflows.SessionResult{}, f.ports.fail(fmt.Errorf("fixture task-policy receipt has no admitted native policy"))
 	}
 	emit(workflows.ProviderEvent{Type: "session", SessionID: session})
+	if ctx.Err() != nil {
+		return workflows.SessionResult{}, ctx.Err()
+	}
+	if err == nil {
+		err = f.emitSkillEvents(ctx, q, session, op.SkillEvents, emit)
+	}
 	status := workflows.RunStatusSucceeded
 	if err != nil {
 		status = workflows.RunStatusFailed

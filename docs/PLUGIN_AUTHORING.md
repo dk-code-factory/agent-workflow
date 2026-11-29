@@ -372,6 +372,89 @@ runtime configuration cannot widen them.
 These receipts establish deterministic contract and recovery behavior, not live
 provider policy enforcement.
 
+### Supplied-skill fixture evidence
+
+A workflow with a declared `type: skill` input and `with.skill` needs an explicit
+synthetic `skill-profile` in each fixture case. Select
+`fixture-local-claude-skill-v1` with `runtime: claude-sdk`, or
+`fixture-local-codex-skill-v1` with `runtime: codex-app-server` (the default).
+These names identify deterministic fixture behavior, not certified provider
+profiles. Set the selected YAML agent's `model` explicitly; fixtures never invent
+one. Both profiles reject children, reasoning effort and additional authority.
+The Codex profile also rejects nonempty skill arguments. Container execution and
+host/provider discovery remain unavailable.
+
+For example, a workflow can declare and select one supplied directory:
+
+```yaml
+on: {workflow_call: {inputs: {selected: {type: skill, required: true}}}}
+jobs:
+  main:
+    steps:
+      - uses: agent/run
+        with:
+          agent: agents/task.yaml # Include an explicit model in this definition.
+          prompt: Work.
+          skill: {input: selected, arguments: exact, evidence: {invocation: required}}
+```
+
+The directory below must be an explicitly supplied absolute local directory with
+a portable `SKILL.md`. Its frontmatter and selected bytes use normal engine
+admission and durable asset storage. Script observations separately from results:
+
+```yaml
+schema-version: 1
+cases:
+  - name: selected
+    skill: example-plugin
+    runtime: claude-sdk
+    skill-profile: fixture-local-claude-skill-v1
+    inputs: {selected: {directory: /absolute/path/to/synthetic-skill}}
+    operations:
+      - uses: agent/run
+        result: {text: Done}
+        skill-events:
+          - {key: original-call, kind: invocation, session: current, call-id: call-1, name: probe, arguments: exact, raw: {fixture: invocation}}
+          - {key: original-result, kind: result, session: current, call-id: call-1, name: probe, arguments: exact, raw: {fixture: result}}
+    expect: {state: succeeded, invocation-count: 1, sessions: 1}
+```
+
+Here the supplied skill's metadata name is `probe`. `skill-events` is an ordered,
+bounded list of typed `invocation`, `result` or `consumption` observations on
+`agent/run` execute responses. Identity fields require YAML strings and `raw`
+requires an explicit JSON-representable mapping. Unknown keys, null entries,
+unsupported kinds and lossy scalar coercions reject before case execution.
+Only `session: current` binds to the controller's original retained session.
+Names, arguments, call/turn IDs and raw data stay exactly as authored; literal
+foreign identities can exercise rejection. Raw `current` strings are unchanged.
+
+An explicit consumption observation can replace the invocation/result pair:
+
+```yaml
+skill-events:
+  - {key: original-consumption, kind: consumption, session: current, turn-id: turn-1, name: probe, arguments: exact, body-sha256: retained-entry, raw: {fixture: consumption}}
+```
+
+`body-sha256: retained-entry` reads and hashes the verified run-owned entry and
+checks its manifest. It never reopens the caller's original skill directory.
+A literal hash can exercise mismatched-byte rejection. No observation is added
+implicitly: result text, an unmatched call, missing evidence or a foreign
+session/name/argument/hash cannot complete a selected skill. Worker rejection
+cancels the remaining scripted observations.
+
+Reports keep `evidence: fixture-control-flow`. Their `skills` summaries come from
+stored workers and include original worker/session/plan identity, the synthetic
+profile, source digest, retained observation count and evidence completeness.
+They do not expose raw observation bodies or imply live-provider acceptance.
+Synthetic secret values are rejected in skill sources/evidence and redacted
+from returned summaries and diagnostics. The separate native read-only profile
+and its typed task-policy receipt still apply when that policy is declared;
+selected-skill evidence cannot supply or widen the native tool grant.
+
+Reusable/catalog recovery qualification and scripted child authorization,
+lifecycle and accounting coverage are separate follow-up work. This fixture
+contract does not admit child events or certify those scenarios.
+
 Supported operation ports are `agent/run`, `command/run`, the controller effects
 (`workspace/create`, `workspace/snapshot`, `workspace/integrate`, `git/commit`,
 `github/pr`), explicitly declared registered actions, `action-v1` helpers and
