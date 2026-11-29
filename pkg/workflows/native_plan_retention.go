@@ -310,9 +310,72 @@ func (s *SQLiteStore) loadNativePlanCheckpoint(ctx context.Context, id string) (
 	return run, snap, origin, nil
 }
 
+// nativePlanFamilyHasMarkers classifies headers with the standard decoder.
+// Unknown ordinary payloads are scanned, not decoded into Workflow/Run graphs.
+// This is only a legacy fast path: any reserved marker or retained reference
+// still enters the complete source-derived family verifier below.
+func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT record,snapshot FROM runs WHERE id=? OR origin_id=?", origin, origin)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		var record, snapshot []byte
+		if err := rows.Scan(&record, &snapshot); err != nil {
+			return false, err
+		}
+		var run struct {
+			Owner json.RawMessage `json:"native_plan_owner"`
+			Plan json.RawMessage `json:"native_plan_sha"`
+		}
+		var snap struct {
+			Plan json.RawMessage `json:"native_plan"`
+			Version json.RawMessage `json:"version"`
+		}
+		if json.Unmarshal(record, &run) != nil || json.Unmarshal(snapshot, &snap) != nil {
+			return false, nativePlanInvalid()
+		}
+		version := 0
+		// Only the existing bound snapshot version is a marker. Ordinary
+		// version/type validation remains the actual consumer's responsibility.
+		versionMarker := json.Unmarshal(snap.Version, &version) == nil && version == nativePlanSnapshotVersion
+		if len(run.Owner) != 0 || len(run.Plan) != 0 || len(snap.Plan) != 0 || versionMarker {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 // verifyNativePlan performs only owned reads and the configured engine's pure
 // verification. It never queues, restores, claims, invokes a factory or writes.
 func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier NativePlanVerifier) error {
+	var familyOrigin string
+	if err := s.db.QueryRowContext(ctx, "SELECT origin_id FROM runs WHERE id=?", id).Scan(&familyOrigin); err != nil {
+		return err
+	}
+	if familyOrigin == "" {
+		familyOrigin = id
+	}
+	bound, err := s.nativePlanFamilyHasMarkers(ctx, familyOrigin)
+	if err != nil {
+		return err
+	}
+	if !bound {
+		// Historical helper cache hits must not materialize every sibling's
+		// workflow/results. Independent owned evidence still prevents stripping
+		// all checkpoint markers from turning a bound family into legacy data.
+		reference, err := s.hasNativePlanReferences(ctx, familyOrigin)
+		if err != nil {
+			return err
+		}
+		if !reference {
+			return nil
+		}
+	}
 	run, snap, origin, err := s.loadNativePlanCheckpoint(ctx, id)
 	if err != nil {
 		return err
