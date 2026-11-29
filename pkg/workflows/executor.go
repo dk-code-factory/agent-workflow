@@ -302,6 +302,7 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	if err != nil {
 		return nil, err
 	}
+	if req.NativePlan!=nil && nativePlanCredentialMaterial(inputs) {return nil,fmt.Errorf("input_identity_unverified")}
 	if req.NativePlan!=nil && req.nativeSkillText==nil {
 		if e.nativePlanText==nil {e.nativePlanText=newNativeBoundSkillText(ctx)}
 		req.nativeSkillText,err=e.nativePlanText.newContext(inputs)

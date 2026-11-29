@@ -116,6 +116,7 @@ func (c *NativePlanCapture) Inspect(ctx context.Context, ref string) (*NativePla
 	if err != nil {
 		return nil, fmt.Errorf("unresolved_workflow_inputs")
 	}
+	if nativePlanCredentialMaterial(resolved) {return nil, fmt.Errorf("input_identity_unverified")}
 	// Build every capture view from these exact owned/hashed bytes, once.
 	for i := range sources { sources[i].Input.Data = files[sources[i].Input.Path] }
 	skills, err := capturedOwnedPlanSkills(ctx, w, resolved, sources, selection)

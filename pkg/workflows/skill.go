@@ -459,6 +459,7 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 	// detached headers against one request table; ordinary admission stays full.
 	var boundBindings *nativeBoundSkillBindings
 	if e.nativePlan != nil {
+		if nativePlanCredentialMaterial(entryInputs) {return fmt.Errorf("input_identity_unverified")}
 		boundBindings=&nativeBoundSkillBindings{table:&NativePlanSkillBindings{},keys:map[string]string{}}
 		if e.nativePlanText==nil {e.nativePlanText=newNativeBoundSkillText(ctx)}
 		req.nativeSkillText,err=e.nativePlanText.newContext(entryInputs)

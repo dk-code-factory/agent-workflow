@@ -3,7 +3,6 @@ package workflows
 import (
  "context"
  "sync"
- "fmt"
 )
 
 // Bound executors may run independent jobs concurrently. The renderer/cache
@@ -29,12 +28,10 @@ func (e *Executor) buildAdmittedSkillInvocation(step Step,w *Workflow,binding *S
  }
  return buildSkillInvocation(step,w,binding,selection,ec,func()(string,error){
   if ec.skillText!=nil {
-   // The bound structural subset has only declared literal workspace paths;
-   // the shared request constructor reserves before path materialization.
-   value:=""
-   if authored,exists:=step.With["workspace"];exists&&authored!=nil {
-    var ok bool;value,ok=authored.(string);if !ok||containsExpression(value){return "",fmt.Errorf("invalid_workspace_identity")}
-   }
+   // Use the actual shared authored/rendered text guard before the cached
+   // request-wide join. The declared base has its independent source bound.
+   value,err:=skillInvocationWorkspaceText(step,ec)
+   if err!=nil{return "",err}
    return ec.skillText.workspace(e.WorkspaceDir,value)
   }
   return skillInvocationWorkspace(e.WorkspaceDir,step,ec)

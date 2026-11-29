@@ -144,3 +144,22 @@ func TestNativeBoundCalledSelectedTextUsesActualInvocationInputs(t *testing.T){
  if err=store.verifyAllNativePlans(t.Context());err!=nil{t.Fatal("selected root/child source binding failed",err)}
  for _,job:=range []string{"left","right"}{if _,_,err=store.Load(t.Context(),reusableChildID(run.ID,job,0));err!=nil{t.Fatal("called selected snapshot did not recover",err)}}
 }
+
+func TestNativeBoundWorkspaceUsesSharedAuthoredControlLimits(t *testing.T){
+ _,_,_,snap:=compactSelectedSnapshotFixture(t,1)
+ template:=snap.Definitions["workflows/main.yml"].Jobs["direct"].Steps[0]
+ for _,variant:=range []string{"exact","over","large-base"}{t.Run(variant,func(t *testing.T){
+  base:="/declared";authored:=strings.Repeat("w",64<<10)
+  if variant=="over"{authored+="w"}
+  if variant=="large-base"{base+="/"+strings.Repeat("b",(64<<10)+1);authored=""}
+  owner:=newNativeBoundSkillText(t.Context());scope,err:=owner.newContext(nil);if err!=nil{t.Fatal(err)}
+  step:=template;step.With=cloneJSONMap(template.With);step.With["workspace"]=authored
+  selection,err:=parseSkillSelection(step.With["skill"]);if err!=nil{t.Fatal(err)}
+  ec:=expressionContext{skillText:scope}
+  _,sharedErr:=skillInvocationWorkspaceText(step,ec)
+  e:=&Executor{WorkspaceDir:base,nativePlanText:owner}
+  plan,err:=e.buildAdmittedSkillInvocation(step,nil,&template.Skill.Binding,selection,ec)
+  if variant=="over"{if sharedErr==nil||err==nil||plan!=nil{t.Fatal("bound workspace bypassed shared authored text limit",sharedErr,err)};return}
+  if sharedErr!=nil||err!=nil||plan==nil||plan.Workspace!=filepath.Join(base,authored){t.Fatal("valid shared workspace changed",sharedErr,err)}
+ })}
+}

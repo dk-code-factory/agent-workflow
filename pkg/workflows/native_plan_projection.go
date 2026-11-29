@@ -89,6 +89,7 @@ func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, orig
 	if err != nil {
 		return nil, nil, nativePlanInvalid()
 	}
+	if nativePlanCredentialMaterial(inputs) {return nil, nil, nativePlanInvalid()}
 	sources, err := capturedOwnedPlanSkills(ctx, all[entry], inputs, c.sources, c.selection)
 	if err != nil {
 		return nil, nil, nativePlanInvalid()
@@ -111,8 +112,8 @@ func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, orig
 		}
 		ec := expressionContext{Inputs: inputs, skillText:text}
 		plan, err := buildSkillInvocation(step, w, binding, selection, ec, func() (string, error) {
-			declared:=""
-			if authored,exists:=step.With["workspace"];exists&&authored!=nil {var ok bool;declared,ok=authored.(string);if !ok||containsExpression(declared){return "",nativePlanInvalid()}}
+			declared,err:=skillInvocationWorkspaceText(step,ec)
+			if err!=nil{return "",err}
 			return text.workspace(workspace,declared)
 		})
 		if err != nil {
