@@ -1494,6 +1494,13 @@ func (m *WorkerManager) Resume(ctx context.Context, run, id string) error {
 	return tx.Commit()
 }
 
+// EffectiveWorkerTurnCeiling applies the same role cap as Spawn to an initialized
+// manager's turn ceiling. Callers describing the standard engine use
+// DefaultWorkerLimits; custom manager policies must supply their actual ceiling.
+func EffectiveWorkerTurnCeiling(managerCeiling, roleCeiling int) int {
+	return capWorkerLimits(WorkerLimits{MaxTurns: managerCeiling}, WorkerLimits{MaxTurns: roleCeiling}).MaxTurns
+}
+
 // ResolveWorkerTurns applies the worker's default and effective turn ceiling.
 func ResolveWorkerTurns(turns, ceiling int) (int, error) {
 	if turns == 0 {

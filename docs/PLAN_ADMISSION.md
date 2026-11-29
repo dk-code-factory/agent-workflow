@@ -46,7 +46,24 @@ Identities use the fixed policy revision, domain-separated SHA256 over canonical
 JSON, sorted role/source ordering, exact nonsecret source content/modes and
 resolved occurrence controls. The manifest includes every supplied artifact;
 changing even an unused captured artifact conservatively invalidates role and
-whole-plan identities. Exact config and definition bytes remain bound. These
-identities are comparison evidence, not signatures or permission tokens.
+whole-plan identities. Exact config and definition bytes, the selected config
+reference and resolved nonsecret role controls (including captured instruction
+text) remain bound. Credential references are never resolved to credential values
+for identity. These identities are comparison evidence, not signatures or
+permission tokens.
 Execution must independently bind/revalidate its actual retained capture before
 any effects; the later execution integration must never trust submitted reports.
+
+Occurrence turn evidence uses the standard engine's `DefaultWorkerLimits` capped
+by the selected role, through the same pure ceiling rule as worker admission.
+`worker_policy: standard-engine-defaults` identifies this envelope; `turns` is the
+effective defaulted budget and `turn_ceiling` is its effective maximum. Custom
+worker-manager policies are outside this request and remain unverified; this
+report cannot authorize execution under an unspecified custom policy.
+
+Workspace scope checks share the runner's pure containment predicate. Inspection
+applies it to declared paths, rejecting lexical siblings and traversal outside
+the role scope without reading the filesystem. Runtime still resolves realpaths
+before applying that predicate: a structural result does not verify existence,
+symlink targets or filesystem access. Absolute instruction references map only
+inside the declared captured workspace, including the root workspace `/`.

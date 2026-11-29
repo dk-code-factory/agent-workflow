@@ -65,6 +65,7 @@ type PlanOccurrenceEvidence struct {
 	OutputDigest     string                      `json:"output_digest,omitempty"`
 	Workspace        string                      `json:"workspace"`
 	Turns            int                         `json:"turns"`
+	TurnCeiling      int                         `json:"turn_ceiling"`
 	Skill            string                      `json:"skill"`
 }
 
@@ -78,6 +79,7 @@ type PlanAdmissionReport struct {
 	Build              map[string]string        `json:"build"`
 	ExecutionAuthority string                   `json:"execution_authority"`
 	LocalRuntime       string                   `json:"local_runtime"`
+	WorkerPolicy       string                   `json:"worker_policy"`
 	LiveConformance    string                   `json:"live_conformance"`
 	Admitted           bool                     `json:"admitted"`
 	Identity           string                   `json:"identity,omitempty"`
@@ -106,7 +108,7 @@ func InspectPlan(ctx context.Context, request PlanAdmissionRequest) PlanAdmissio
 }
 
 func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[string]string) PlanAdmissionReport {
-	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: "native-plan-structural-v1", EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", LiveConformance: "not_checked"}
+	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: "native-plan-structural-v1", EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
 	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
 		report.EngineIdentity = "verified_from_build_metadata"
 	}
@@ -208,7 +210,7 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	var selected PlanRoleEvidence
 	for _, id := range ids {
 		role := cfg.Agents[id]
-		evidence := PlanRoleEvidence{Scope: "configured-role-candidate", Role: id, Provider: role.Provider, Identity: planDigest([]string{report.ConfigDigest, plan.Sources.ID, id, planDigest(build)}), Selected: id == cfg.NativeRole(), Structural: "supported", Prerequisites: "unverified", Model: role.Model, Workspace: role.Workspace, Limits: role.Limits, Execution: role.Execution, ToolsSpecified: role.Tools != nil, NativeTools: append([]string(nil), role.Tools...), BrokerGrants: append([]workflows.ToolGrant(nil), role.MCPGrants...)}
+		evidence := PlanRoleEvidence{Scope: "configured-role-candidate", Role: id, Provider: role.Provider, Identity: planRoleIdentity(request, report.ConfigDigest, plan.Sources.ID, id, role, build), Selected: id == cfg.NativeRole(), Structural: "supported", Prerequisites: "unverified", Model: role.Model, Workspace: role.Workspace, Limits: role.Limits, Execution: role.Execution, ToolsSpecified: role.Tools != nil, NativeTools: append([]string(nil), role.Tools...), BrokerGrants: append([]workflows.ToolGrant(nil), role.MCPGrants...)}
 		if report.EngineIdentity == "unverified" {
 			evidence.Identity = ""
 		}
@@ -243,19 +245,19 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 			if err != nil {
 				evidence.Reason = "unsupported_native_role"
 			} else {
-				evidence.Workspace = role.Workspace
-				if evidence.Workspace == "" {
-					evidence.Workspace = request.Workspace
-				} else if !path.IsAbs(evidence.Workspace) {
-					evidence.Workspace = path.Join(request.Workspace, path.Dir(request.Config), evidence.Workspace)
-				}
+				evidence.Workspace = planRoleWorkspace(request, role)
+				roleWorkspace := evidence.Workspace
 				if task.Workspace != "" {
 					evidence.Workspace = task.Workspace
 					if !path.IsAbs(evidence.Workspace) {
 						evidence.Workspace = path.Join(request.Workspace, evidence.Workspace)
 					}
 				}
-				evidence = inspectNativeOccurrence(evidence, role, task)
+				if strings.ContainsAny(evidence.Workspace, "\x00\\") || !workerWorkspaceWithinScope(roleWorkspace, evidence.Workspace) {
+					evidence.Reason = "unsupported_workspace_controls"
+				} else {
+					evidence = inspectNativeOccurrence(evidence, role, task)
+				}
 			}
 		}
 		if evidence.Status == "admitted" && report.EngineIdentity == "unverified" {
@@ -296,11 +298,11 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 		e.Reason = "unsupported_policy_output_controls"
 		return e
 	}
-	if role.Limits.MaxTurns > 0 {
-		if _, err := workflows.ResolveWorkerTurns(task.Turns, role.Limits.MaxTurns); err != nil {
-			e.Reason = "unsupported_turn_controls"
-			return e
-		}
+	ceiling := workflows.EffectiveWorkerTurnCeiling(workflows.DefaultWorkerLimits().MaxTurns, role.Limits.MaxTurns)
+	turns, err := workflows.ResolveWorkerTurns(task.Turns, ceiling)
+	if err != nil {
+		e.Reason = "unsupported_turn_controls"
+		return e
 	}
 	e.Model = definition.Model
 	if task.Model != "" {
@@ -319,7 +321,7 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 		e.Reason = "broker_catalog_unverified"
 		return e
 	}
-	e.Status, e.Reason, e.Turns = "admitted", "", task.Turns
+	e.Status, e.Reason, e.Turns, e.TurnCeiling = "admitted", "", turns, ceiling
 	e.Definition, e.DefinitionDigest = definition.Source, planDigest(definition.Bytes)
 	e.FormattingTool = task.Output != nil && task.Output.Schema != nil
 	e.OutputDigest = planDigest(task.Output)
@@ -329,9 +331,46 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 	return e
 }
 
+func planRoleWorkspace(request PlanAdmissionRequest, role Agent) string {
+	if role.Workspace == "" {
+		return request.Workspace
+	}
+	if path.IsAbs(role.Workspace) {
+		return path.Clean(role.Workspace)
+	}
+	return path.Join(request.Workspace, path.Dir(request.Config), role.Workspace)
+}
+
+func planRoleIdentity(request PlanAdmissionRequest, configDigest, sources, id string, role Agent, build map[string]string) string {
+	// Only declared nonsecret config and captured instruction bytes reach here;
+	// credential references are retained, never resolved to credential values.
+	role.Workspace = planRoleWorkspace(request, role)
+	for _, ref := range []*string{&role.Bridge, &role.Authentication.CredentialFile} {
+		if *ref != "" && !path.IsAbs(*ref) {
+			*ref = path.Join(request.Workspace, path.Dir(request.Config), *ref)
+		}
+	}
+	return planDigest(struct {
+		ConfigReference string
+		ConfigDigest    string
+		Sources         string
+		Role            string
+		ResolvedRole    Agent
+		Build           map[string]string
+	}{request.Config, configDigest, sources, id, role, build})
+}
+
 func planSourceReference(request PlanAdmissionRequest, ref string) string {
+	if strings.ContainsAny(ref, "\x00\\") {
+		return ""
+	}
 	if path.IsAbs(ref) {
-		return strings.TrimPrefix(ref, request.Workspace+"/")
+		ref = path.Clean(ref)
+		prefix := strings.TrimSuffix(request.Workspace, "/") + "/"
+		if !strings.HasPrefix(ref, prefix) {
+			return "" // An absolute resource outside the declared capture has no source.
+		}
+		return strings.TrimPrefix(ref, prefix)
 	}
 	return path.Join(path.Dir(request.Config), ref)
 }
