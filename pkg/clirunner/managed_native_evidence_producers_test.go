@@ -576,13 +576,15 @@ func (r *nativeEvidenceRestartRunner) RunTurn(ctx context.Context, req workflows
 }
 func TestManagedNativeEvidenceIdleServeCheckpointRestart(t *testing.T) {
 	const selector = "-test.run=^TestManagedNativeEvidenceIdleServeCheckpointRestart$"
-	if len(os.Args) != 6 || os.Args[1] != selector || os.Args[2] != "-test.v=true" || os.Args[3] != "--" {
+	// Keep a child runtime timer live beyond the authoritative parent deadline.
+	const childTimeout = "-test.timeout=20s"
+	if len(os.Args) != 7 || os.Args[1] != selector || os.Args[2] != "-test.v=true" || os.Args[3] != childTimeout || os.Args[4] != "--" {
 		for _, mode := range []string{"restart", "blocked-shutdown"} {
 			t.Run(mode, func(t *testing.T) {
 				root := t.TempDir()
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				command := exec.CommandContext(ctx, os.Args[0], selector, "-test.v=true", "--", mode, root)
+				command := exec.CommandContext(ctx, os.Args[0], selector, "-test.v=true", childTimeout, "--", mode, root)
 				command.Env = append(os.Environ(), "TMPDIR="+root, "TMP="+root, "TEMP="+root)
 				command.WaitDelay = time.Second
 				killed := make(chan error, 1)
@@ -617,7 +619,7 @@ func TestManagedNativeEvidenceIdleServeCheckpointRestart(t *testing.T) {
 		}
 		return
 	}
-	mode, root := os.Args[4], os.Args[5]
+	mode, root := os.Args[5], os.Args[6]
 	if mode != "restart" && mode != "blocked-shutdown" {
 		t.Fatal("unknown owned scheduler fixture mode", mode)
 	}
