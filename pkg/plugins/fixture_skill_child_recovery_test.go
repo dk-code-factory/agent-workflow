@@ -98,7 +98,8 @@ func requireFixtureChildTotals(t *testing.T, engine *fixtureEngine, run string, 
 	usage, err := engine.store.Usage(t.Context(), run)
 	s := usage.Summary
 	if err != nil || s.Complete != complete || s.CostComplete != complete || s.InputTokens == nil || *s.InputTokens != input || s.OutputTokens == nil || *s.OutputTokens != output || s.KnownCostUSD == nil || math.Abs(*s.KnownCostUSD-cost) > 1e-12 {
-		t.Fatal("original accounting changed", usage, err)
+		encoded, encodeErr := json.Marshal(usage)
+		t.Fatal("original accounting changed", string(encoded), err, encodeErr)
 	}
 	return usage
 }
@@ -223,6 +224,29 @@ func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing
 				}
 				answerFixtureChildGate(t, engine, prepared.ID)
 			}
+			diagnose := func(message string, value any, err error) {
+				t.Helper()
+				encoded, encodeErr := json.Marshal(value)
+				t.Fatal(message, string(encoded), err, encodeErr)
+			}
+			originalUsage := requireFixtureChildTotals(t, engine, prepared.ID, 96, 18, 0.000558, true)
+			originalWorker, originalMessages := fixtureChildWorker(t, engine, prepared.ID)
+			if len(originalUsage.Invocations) != 2 || len(originalMessages) != 2 {
+				diagnose("missing original invocation baseline", originalUsage, nil)
+			}
+			for i, want := range []struct {
+				input, output, deltaInput, deltaOutput int64
+				cost, deltaCost                        float64
+			}{{80, 15, 80, 15, 0.000465, 0.000465}, {96, 18, 16, 3, 0.000558, 0.000093}} {
+				invocation := originalUsage.Invocations[i]
+				final := invocation.Observations["final"]
+				if invocation.ID != originalMessages[i].ID || invocation.RunID != prepared.ID || invocation.WorkerID != originalWorker.ID || invocation.SessionID != originalWorker.SessionID {
+					diagnose("original usage invocation ownership changed", invocation, nil)
+				}
+				if !final.Complete || final.CounterReset || final.CostIncomplete || final.CounterBasis != workflows.ClaudeChildUsageBasis || final.InputTokens == nil || *final.InputTokens != want.input || final.OutputTokens == nil || *final.OutputTokens != want.output || final.CostUSD == nil || math.Abs(*final.CostUSD-want.cost) > 1e-12 || final.DeltaInputTokens == nil || *final.DeltaInputTokens != want.deltaInput || final.DeltaOutputTokens == nil || *final.DeltaOutputTokens != want.deltaOutput || final.DeltaCostUSD == nil || math.Abs(*final.DeltaCostUSD-want.deltaCost) > 1e-12 || final.ReceiptFingerprint == "" || !reflect.DeepEqual(final, invocation.Observations["native-receipt:"+final.ReceiptFingerprint]) {
+					diagnose("original receipt or exact delta missing", invocation, nil)
+				}
+			}
 			before, err := engine.store.ToolCalls(t.Context(), prepared.ID, false)
 			if err != nil || len(before) != 1 || before[0].Status != "completed" {
 				t.Fatal(before, err)
@@ -236,25 +260,60 @@ func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing
 			if len(messages) != 3 || messages[2].Status != workflows.RunStatusFailed || w.SkillActiveMessageID != messages[2].ID || !w.SkillTurnUncertain || w.Remaining != 29 || len(w.SkillChildPermits) != 1 || w.SkillChildPermits[0].InvocationID != messages[0].ID {
 				t.Fatal("older successful child healed a later failed original", w, messages)
 			}
-			usage, err := engine.store.Usage(t.Context(), prepared.ID)
-			if err != nil || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.InputTokens == nil || *usage.Summary.InputTokens < 96 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens < 18 || usage.Summary.KnownCostUSD == nil || *usage.Summary.KnownCostUSD < 0.000558-1e-12 {
-				t.Fatal("later failure erased original highwater", usage, err)
-			}
-			if variant == "old-as-new" || variant == "reset" || variant == "cost-reset" {
-				reset := false
-				for _, invocation := range usage.Invocations {
-					reset = reset || invocation.ID == messages[2].ID && invocation.Observations["final"].CounterReset
+			conflict := variant == "old-as-new" || variant == "reset" || variant == "cost-reset"
+			inspectUsage := func() (workflows.UsageReport, string) {
+				usage, err := engine.store.Usage(t.Context(), prepared.ID)
+				if err != nil || usage.Summary.Overflow || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.CostUSD != nil || usage.Summary.KnownCostUSD == nil || math.Abs(*usage.Summary.KnownCostUSD-0.000558) > 1e-12 || len(usage.Invocations) != 3 || !reflect.DeepEqual(originalUsage.Invocations, usage.Invocations[:2]) {
+					diagnose("later failure changed original receipts or known charges", usage, err)
 				}
-				if !reset {
-					t.Fatal("new-counter replay/reset was accepted as original receipt", usage)
+				if conflict && (usage.Summary.InputTokens != nil || usage.Summary.CachedInputTokens != nil || usage.Summary.OutputTokens != nil) {
+					diagnose("conflicting aggregate counters became known", usage, nil)
 				}
+				if !conflict && (usage.Summary.InputTokens == nil || *usage.Summary.InputTokens < 96 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens < 18) {
+					diagnose("nonreset failure erased known aggregate floor", usage, nil)
+				}
+				db, err := sql.Open("sqlite", filepath.Join(engine.dir, "state/state.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				var raw []byte
+				scope := "claude-sdk\x00" + w.ID + "\x00" + w.SessionID + "\x00" + workflows.ClaudeChildUsageBasis
+				if err := db.QueryRow("SELECT record FROM usage_session_counters WHERE origin_id=? AND scope_key=?", prepared.ID, scope).Scan(&raw); err != nil {
+					diagnose("original session highwater missing", usage, err)
+				}
+				var counter workflows.UsageObservation
+				if err := json.Unmarshal(raw, &counter); err != nil {
+					diagnose("invalid durable session highwater", string(raw), err)
+				}
+				if conflict {
+					deltaInput, deltaOutput := int64(16), int64(3)
+					if variant == "old-as-new" {
+						deltaInput, deltaOutput = 48, 9
+					}
+					later := usage.Invocations[2]
+					final := later.Observations["final"]
+					if later.ID != messages[2].ID || later.WorkerID != w.ID || later.SessionID != w.SessionID || !reflect.DeepEqual(counter, final) || final.CounterBasis != workflows.ClaudeChildUsageBasis || !final.Final || !final.CounterReset || final.Complete || !final.CostIncomplete || final.InputTokens == nil || *final.InputTokens != 96+deltaInput || final.OutputTokens == nil || *final.OutputTokens != 18+deltaOutput || final.CachedInputTokens == nil || *final.CachedInputTokens != 0 || final.CostUSD == nil || math.Abs(*final.CostUSD-0.000558) > 1e-12 || final.DeltaInputTokens == nil || *final.DeltaInputTokens != deltaInput || final.DeltaOutputTokens == nil || *final.DeltaOutputTokens != deltaOutput || final.DeltaCachedInputTokens == nil || *final.DeltaCachedInputTokens != 0 || final.DeltaCostUSD == nil || *final.DeltaCostUSD != 0 || final.ReceiptFingerprint == "" || !reflect.DeepEqual(final, later.Observations["native-receipt:"+final.ReceiptFingerprint]) {
+						diagnose("conflict lost exact retained highwater/delta/receipt", usage, nil)
+					}
+				}
+				return usage, string(raw)
 			}
+			if w.ID != originalWorker.ID || w.SessionID != originalWorker.SessionID || !reflect.DeepEqual(w.SkillChildPermits, originalWorker.SkillChildPermits) || !reflect.DeepEqual(w.SkillEvidence, originalWorker.SkillEvidence) || !reflect.DeepEqual(messages[:2], originalMessages) {
+				diagnose("later failure replaced original authority or messages", w, nil)
+			}
+			usage, counter := inspectUsage()
 			if _, err := engine.executor.Workers.Send(t.Context(), prepared.ID, w.ID, "replacement", "Retry"); err == nil {
 				t.Fatal("later failed original admitted replacement")
 			}
 			reopenSkillFixture(t, engine)
 			if _, err := engine.executor.Resume(t.Context(), prepared.ID, nil, true); err == nil || engine.ports.count() != 3 {
 				t.Fatal("reopen retried a held later turn", err)
+			}
+			reopenedUsage, reopenedCounter := inspectUsage()
+			reopenedWorker, reopenedMessages := fixtureChildWorker(t, engine, prepared.ID)
+			if !reflect.DeepEqual(usage, reopenedUsage) || counter != reopenedCounter || reopenedWorker.ID != w.ID || reopenedWorker.SessionID != w.SessionID || reopenedWorker.Remaining != w.Remaining || reopenedWorker.SkillActiveMessageID != w.SkillActiveMessageID || !reopenedWorker.SkillTurnUncertain || !reflect.DeepEqual(w.SkillChildPermits, reopenedWorker.SkillChildPermits) || !reflect.DeepEqual(w.SkillEvidence, reopenedWorker.SkillEvidence) || !reflect.DeepEqual(messages, reopenedMessages) {
+				diagnose("reopen changed retained charges or original held authority", reopenedUsage, nil)
 			}
 			after, err := engine.store.ToolCalls(t.Context(), prepared.ID, false)
 			if err != nil || !reflect.DeepEqual(before, after) {

@@ -120,12 +120,18 @@ func TestSkillUsagePartialFloorCannotHideSuppliedTokenReset(t *testing.T) {
 			}
 			defer reopened.Close()
 			report, err := reopened.Usage(t.Context(), run.ID)
-			if err != nil || len(report.Invocations) != 2 || report.Invocations[1].ID != later.ID || report.Summary.Complete || report.Summary.CostComplete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 127 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 21 || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD != 0.000558 {
-				t.Fatal(report, err)
+			if err != nil || len(report.Invocations) != 2 || report.Invocations[1].ID != later.ID || report.Summary.Overflow || report.Summary.Complete || report.Summary.CostComplete || report.Summary.CostUSD != nil || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD != 0.000558 {
+				encoded, encodeErr := json.Marshal(report)
+				t.Fatal(string(encoded), err, encodeErr)
+			}
+			if wantConflict && (report.Summary.InputTokens != nil || report.Summary.CachedInputTokens != nil || report.Summary.OutputTokens != nil || report.Summary.CostUSD != nil) || !wantConflict && (report.Summary.InputTokens == nil || *report.Summary.InputTokens != 127 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 21) {
+				encoded, encodeErr := json.Marshal(report)
+				t.Fatal("reset aggregate became known or nonreset floor changed", string(encoded), encodeErr)
 			}
 			final := report.Invocations[1].Observations["final"]
 			if final.CounterReset != wantConflict || final.Complete || !final.CostIncomplete || final.InputTokens == nil || *final.InputTokens != 127 || final.CachedInputTokens == nil || *final.CachedInputTokens != 10 || final.OutputTokens == nil || *final.OutputTokens != 21 || final.DeltaInputTokens == nil || *final.DeltaInputTokens != 19 || final.DeltaCachedInputTokens == nil || *final.DeltaCachedInputTokens != 2 || final.DeltaOutputTokens == nil || *final.DeltaOutputTokens != 3 {
-				t.Fatal("known original floor/delta/conflict did not survive", final)
+				encoded, encodeErr := json.Marshal(final)
+				t.Fatal("known original floor/delta/conflict did not survive", string(encoded), encodeErr)
 			}
 			if err := reopened.ObserveUsage(t.Context(), first, original); err != nil {
 				t.Fatal("original receipt lost deduplication after conflict", err)
