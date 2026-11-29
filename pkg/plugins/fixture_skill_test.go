@@ -289,6 +289,9 @@ func TestPluginFixtureSelectedSkillRawYAMLIsDurable(t *testing.T) {
 				if err := engine.close(); err != nil {
 					t.Error(err)
 				}
+				if err := removeFixtureDirectory(engine.dir); err != nil {
+					t.Error(err)
+				}
 			}()
 			admission, err := captured.Admission(test.Skill)
 			if err != nil {
