@@ -108,6 +108,12 @@ type FixtureSkillChildEvent struct {
 	Authorize    *FixtureChildObservation `yaml:"authorize,omitempty"`
 	Observe      *FixtureChildObservation `yaml:"observe,omitempty"`
 	RetainedRead *FixtureChildRead        `yaml:"retained-read,omitempty"`
+	Terminal     *FixtureChildTerminal    `yaml:"terminal,omitempty"`
+}
+
+type FixtureChildTerminal struct {
+	Session string         `yaml:"session"`
+	Raw     map[string]any `yaml:"raw"`
 }
 
 func fixtureChildEventNodes(node *yaml.Node) error {
@@ -177,6 +183,13 @@ func validateFixtureChildEvents(c FixtureCase, op FixtureOperation) error {
 	}
 	for _, event := range op.SkillChildEvents {
 		count, o := 0, event.Observe
+		if event.Terminal != nil {
+			count++
+			o = &FixtureChildObservation{Session: event.Terminal.Session, Raw: event.Terminal.Raw}
+			if len(op.SkillChildEvents) != 1 || len(op.SkillEvents) != 0 || o.Session == "" {
+				return fmt.Errorf("child continuation terminal requires one accounting event without replayed evidence")
+			}
+		}
 		if event.Observe != nil {
 			count++
 		}
@@ -295,6 +308,15 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 		if err := ctx.Err(); err != nil {
 			return outputs, err
 		}
+		if event.Terminal != nil {
+			o := FixtureChildObservation{Session: event.Terminal.Session, Raw: event.Terminal.Raw}
+			bound, raw, err := o.bound(session)
+			if err != nil || len(events) != 1 || q.SessionID == "" || q.SessionID != session || bound.SessionID != session || raw["session_id"] != session || q.SkillEvidence == nil || q.SkillEvidence.Complete(q.Skill) != nil {
+				return outputs, fmt.Errorf("child continuation terminal requires complete original evidence and the same retained session")
+			}
+			outputs, err = fixtureChildTerminalUsage(ctx, q, session, "continuation", raw, false)
+			return outputs, errors.Join(err, ctx.Err())
+		}
 		o := event.Observe
 		if event.Authorize != nil {
 			o = event.Authorize
@@ -351,14 +373,8 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 			}
 			if observation.Kind == "parent_terminal" {
 				terminal = true
-				parentErr := q.ObserveUsage(workflows.UsageUpdate{Key: "fixture-parent:" + observation.Key, Provider: "claude-sdk", Model: q.Skill.Model, SessionID: session, Usage: fixtureObject(raw["usage"]), Incomplete: true})
-				update, usageErr := workflows.SkillChildUsage(raw)
-				if completedReads != 1 || index != len(events)-1 {
-					update.Incomplete = true
-					usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read and a final accounting terminal"))
-				}
-				usageErr = errors.Join(parentErr, usageErr, q.ObserveUsage(update))
-				outputs = map[string]any{"usage": update.Usage, "cost_usd": update.CostUSD, "usage_counter_basis": update.CounterBasis, "usage_incomplete": update.Incomplete, "provider": update.Provider, "model": update.Model, "session_id": update.SessionID}
+				var usageErr error
+				outputs, usageErr = fixtureChildTerminalUsage(ctx, q, session, observation.Key, raw, completedReads != 1 || index != len(events)-1)
 				if usageErr != nil {
 					return outputs, usageErr
 				}
@@ -372,4 +388,18 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 		return outputs, fmt.Errorf("fixture child original accounting terminal is missing")
 	}
 	return outputs, nil
+}
+
+func fixtureChildTerminalUsage(ctx context.Context, q workflows.SessionRequest, session, key string, raw map[string]any, missingRead bool) (map[string]any, error) {
+	parentErr := q.ObserveUsage(workflows.UsageUpdate{Key: "fixture-parent:" + key, Provider: "claude-sdk", Model: q.Skill.Model, SessionID: session, Usage: fixtureObject(raw["usage"]), Incomplete: true})
+	if err := ctx.Err(); err != nil {
+		return map[string]any{"usage_incomplete": true}, errors.Join(parentErr, err)
+	}
+	update, usageErr := workflows.SkillChildUsage(raw)
+	if missingRead {
+		update.Incomplete = true
+		usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read and a final accounting terminal"))
+	}
+	usageErr = errors.Join(parentErr, usageErr, q.ObserveUsage(update))
+	return map[string]any{"usage": update.Usage, "cost_usd": update.CostUSD, "usage_counter_basis": update.CounterBasis, "usage_incomplete": update.Incomplete, "provider": update.Provider, "model": update.Model, "session_id": update.SessionID}, errors.Join(usageErr, ctx.Err())
 }
