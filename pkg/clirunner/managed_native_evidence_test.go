@@ -810,6 +810,9 @@ func (c *managedNativeEvidence) nativeHistory(phase string) error {
 	})
 }
 func validateNativeEvidence(rows []nativeEvidenceRow) error {
+	if err := validateNativeProducerEvidence(rows); err != nil {
+		return err
+	}
 	apiIDs := map[string]bool{}
 	apiCalls := map[string]map[string]bool{}
 	ordinals := map[int]bool{}
