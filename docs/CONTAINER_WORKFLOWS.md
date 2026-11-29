@@ -369,3 +369,36 @@ archives together privately. Before resume, restore application state into the
 same engine-selected namespace with compatible ownership, then restore the engine
 bundle/database using the stopped-owner recovery procedure. If the checkout or
 state-home path changes, migrate the application tree to the new namespace first.
+
+
+## Optional container-free read-only dispatcher fixture
+
+`TestGeneratedDispatcherRoutesOnReadOnlyBind` is a Linux-only deterministic
+fixture. It uses the private user/mount namespace pattern maintained by the
+filesystem fault tests, with existing owned process supervision. It does not
+launch containers, real providers, credentials or publication effects. Existing
+Python 3.11+ and util-linux `unshare`, with private user/mount namespaces enabled,
+are explicit prerequisites. Missing selected prerequisites fail qualification.
+No installation, elevated setup or host mount change is performed.
+
+```sh
+AGENT_WORKFLOW_TEST_READONLY_DISPATCH=1 go test -count=1 -timeout=3m ./pkg/plugins -run '^TestGeneratedDispatcherRoutesOnReadOnlyBind$' -v
+```
+
+Each generated Codex/Claude package is relocated to a disposable path with
+spaces. The helper verifies an actual namespace distinct from the inherited
+parent namespace and private propagation before binding only that owned package
+read-only. A normal-mode owned file overwrite and nested creation must each
+raise `EROFS`, while separate workspace/cache writes succeed. After the owned
+helper and descendants join, the host mount table for the fixture and its full
+physical entry/byte/mode inventory plus captured manifest/digest must remain
+unchanged. No package chmod substitutes for a read-only mount.
+
+The declared procedure executes through `Dispatch` with fake engine operations.
+Separately, the generated isolated launcher uses the existing fake-engine
+archive and local gh-help fixture to verify exact argv and Python identity.
+These are distinct fixture observations, not end-to-end real-engine execution.
+Hostile workspace imports/environment must not replace either interpreter or
+the package bootstrap. An unselected skip is not qualification; a failed or
+uncertain selected helper stops the sequence and retains its disposable fixture
+for inspection. Actual namespace execution remains a separately selected check.
