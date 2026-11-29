@@ -365,25 +365,72 @@ func TestPluginFixtureSelectedSkillRejectsCredentialEvidence(t *testing.T) {
 
 func TestPluginFixtureSelectedSkillCannotReplaceNativePolicyReceipt(t *testing.T) {
 	for _, receipt := range []bool{true, false} {
-		t.Run(strconv.FormatBool(receipt), func(t *testing.T) {
+		t.Run("mixed/"+strconv.FormatBool(receipt), func(t *testing.T) {
 			operations := fixtureSkillOperation(fixtureSkillPair)
-			expect := "{state: succeeded, invocation-count: 1}"
 			if receipt {
 				operations += "        " + strings.Replace(fixturePolicyReceipt, "formatting-tool: true", "formatting-tool: false", 1) + "\n"
-			} else {
-				expect = "{error: native task grant, invocation-count: 1}"
 			}
-			root := fixtureSkillProject(t, "claude-sdk", "exact", operations, expect)
+			root := fixtureSkillProject(t, "claude-sdk", "exact", operations, "{error: 'native read-only tasks cannot invoke supplied skills', invocation-count: 0, sessions: 0}")
 			put(t, root, "workflows/agents/task.yaml", exampleAgent+"model: fixture-model\ntool-policy: read-only\n")
 			data, err := os.ReadFile(filepath.Join(root, "fixtures/example.yaml"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			put(t, root, "fixtures/example.yaml", strings.Replace(string(data), "    skill-profile:", "    native-policy-profile: "+fixtureReadOnlyProfile+"\n    skill-profile:", 1))
-			r := fixtureReport(t, root)
-			result := r.Cases[0]
-			if len(result.Skills) != 1 || !result.Skills[0].Complete || len(result.Invocations) != 1 || result.Invocations[0].NativePolicy == nil || result.Invocations[0].NativePolicy.NativeTools == nil || len(result.Invocations[0].NativePolicy.NativeTools) != 0 || !receipt && result.State == workflows.RunStatusSucceeded {
-				t.Fatal("skill evidence replaced or widened native grant evidence", r)
+			r := Test(t.Context(), root)
+			if r.Passed || len(r.Cases) != 1 || len(r.Diagnostics) != 1 || !strings.Contains(r.Diagnostics[0].Reason, "native read-only tasks cannot invoke supplied skills") || !strings.Contains(r.Diagnostics[0].Reason, "unused fixture operation 1") || r.Cases[0].InvocationCount != 0 || len(r.Cases[0].Skills) != 0 {
+				t.Fatal("mixed native policy and supplied skill reached dispatch", r)
+			}
+		})
+	}
+	for _, variant := range []string{"typed-receipt", "model-only", "skill-events", "skill-events-with-receipt"} {
+		t.Run("native/"+variant, func(t *testing.T) {
+			operations := "    operations:\n      - uses: agent/run\n        result: {text: done, tool_policy: {grant: {mode: MODEL_FORGED}}}\n"
+			expect := "{state: succeeded, invocation-count: 1, sessions: 1}"
+			if variant == "typed-receipt" || variant == "skill-events-with-receipt" {
+				operations += "        " + strings.Replace(fixturePolicyReceipt, "formatting-tool: true", "formatting-tool: false", 1) + "\n"
+			} else {
+				expect = "{error: 'native task grant', invocation-count: 1, sessions: 1}"
+			}
+			if strings.HasPrefix(variant, "skill-events") {
+				operations += fixtureSkillPair
+			}
+			root := fixturePolicyProject(t, `on:
+  workflow_call:
+    outputs: {policy: {value: '${{ jobs.main.outputs.policy }}'}}
+jobs:
+  main:
+    outputs: {policy: '${{ steps.native.outputs.tool_policy }}'}
+    steps:
+      - id: native
+        uses: agent/run
+        with: {agent: agents/task.yaml, prompt: Work.}
+`, "schema-version: 1\ncases:\n  - name: native\n    skill: sample\n    runtime: claude-sdk\n    native-policy-profile: "+fixtureReadOnlyProfile+"\n    skill-profile: "+fixtureClaudeSkillProfile+"\n"+operations+"    expect: "+expect+"\n")
+			r := Test(t.Context(), root)
+			if strings.HasPrefix(variant, "skill-events") {
+				if r.Passed || len(r.Diagnostics) != 1 || !strings.Contains(r.Diagnostics[0].Reason, "fixture skill events have no admitted selected skill") {
+					t.Fatal("unbound skill events supplied native authority", r)
+				}
+			} else if !r.Passed {
+				t.Fatal("native receipt control failed", r)
+			}
+			if len(r.Cases) != 1 || len(r.Cases[0].Skills) != 0 || len(r.Cases[0].Invocations) != 1 {
+				t.Fatal("native control did not reach exactly one original turn", r)
+			}
+			policy := r.Cases[0].Invocations[0].NativePolicy
+			if policy == nil || policy.Mode != "read-only" || policy.Provider != "claude-sdk" || policy.Profile != fixtureReadOnlyProfile || policy.NativeTools == nil || len(policy.NativeTools) != 0 {
+				t.Fatal("native control changed admitted empty authority", policy)
+			}
+			if variant == "typed-receipt" {
+				raw, err := json.Marshal(r.Cases[0].Outputs["policy"])
+				var evidence workflows.NativeTaskPolicyEvidence
+				if err != nil || json.Unmarshal(raw, &evidence) != nil || !reflect.DeepEqual(evidence.Grant, *policy) || evidence.Agent != r.Cases[0].Invocations[0].Worker || evidence.InvocationID != r.Cases[0].Invocations[0].Invocation || evidence.TaskAttemptID == "" || evidence.SessionFingerprint != workflows.NativeTaskSessionFingerprint(r.Cases[0].Invocations[0].Session) || evidence.FormattingTool {
+					t.Fatal("typed receipt lost its exact original authority or turn", string(raw), err)
+				}
+			}
+			encoded, err := json.Marshal(r.Cases[0].Outputs)
+			if err != nil || strings.Contains(string(encoded), "MODEL_FORGED") || variant != "typed-receipt" && r.Cases[0].State == workflows.RunStatusSucceeded {
+				t.Fatal("model output or skill events fabricated a policy receipt", r, err)
 			}
 		})
 	}
