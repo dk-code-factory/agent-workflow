@@ -32,7 +32,7 @@ func TestNativePlanClosureAndOccurrenceBounds(t *testing.T) {
 	const entry = "workflows/main.yml"
 	for _, variant := range []string{"cycle", "depth", "closure", "occurrences", "canceled"} {
 		t.Run(variant, func(t *testing.T) {
-			files := map[string][]byte{entry: []byte("jobs: {work: {steps: [{run: echo bounded}]}}\n")}
+			files := map[string][]byte{entry: []byte("jobs: {work: {steps: [{run: echo bounded, shell: sh}]}}\n")}
 			switch variant {
 			case "cycle":
 				files[entry] = []byte("on: {workflow_call: {}}\njobs: {again: {uses: workflows/main.yml}}\n")
@@ -48,7 +48,7 @@ func TestNativePlanClosureAndOccurrenceBounds(t *testing.T) {
 				for i := 0; i <= maxWorkflowDefinitions; i++ {
 					name := fmt.Sprintf("workflows/call%d.yml", i)
 					fmt.Fprintf(&jobs, "  job%d: {uses: %s}\n", i, name)
-					files[name] = []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{run: echo bounded}]}}\n")
+					files[name] = []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{run: echo bounded, shell: sh}]}}\n")
 				}
 				files[entry] = []byte(jobs.String())
 			case "occurrences":
@@ -56,7 +56,7 @@ func TestNativePlanClosureAndOccurrenceBounds(t *testing.T) {
 					name := fmt.Sprintf("workflows/call%d.yml", i)
 					files[name] = []byte(fmt.Sprintf("on: {workflow_call: {}}\njobs: {first: {uses: workflows/call%d.yml}, second: {uses: workflows/call%d.yml}}\n", i+1, i+1))
 				}
-				files["workflows/call13.yml"] = []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{run: echo bounded}]}}\n")
+				files["workflows/call13.yml"] = []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{run: echo bounded, shell: sh}]}}\n")
 				files[entry] = []byte("jobs: {next: {uses: workflows/call0.yml}}\n")
 			}
 			var sources []NativePlanSource
@@ -147,6 +147,14 @@ func TestNativePlanCalleeScopeAndAggregateAllowances(t *testing.T) {
 			switch control {
 			case "validation-scope":
 				second.Schemas["Review"]["type"] = "invalid"
+				// Named type constraints belong to the actual declaration pass.
+				if err := validation.schemas(second); err == nil {
+					t.Fatal("invalid callee named schema passed declaration validation")
+				}
+				// Step parsing retains legacy inline type semantics. A malformed
+				// pattern reaches its real shared compiler and proves cache scope.
+				second.Schemas["Review"]["type"] = "string"
+				second.Schemas["Review"]["pattern"] = "["
 				if err := validation.step(second, step); err == nil || validation.allowed(second, step) {
 					t.Fatal("callee borrowed validation of another Review schema", err)
 				}

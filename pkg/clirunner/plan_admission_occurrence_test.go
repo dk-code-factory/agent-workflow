@@ -407,7 +407,7 @@ func TestInspectPlanCalledSkillsRetainTurnAndLifecycleGuards(t *testing.T) {
 				if control == "explicit-handler" {
 					input = "input: {literal: true}, "
 				}
-				return "on: {workflow_call: {inputs: {chosen: {type: skill}, choice: {type: string}, subject: {type: string}}}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Parent, output: {format: json, repair-attempts: 0}}, onError: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, " + input + "skill: {input: chosen, arguments: Review, resources: [note.txt]}}}]}]}}"
+				return "on: {workflow_call: {inputs: {chosen: {type: skill}, choice: {type: string}, subject: {type: string}}}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Parent, output: {format: json, repair-attempts: 0}}, onError: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, " + input + "skill: {input: chosen, arguments: Review, resources: [note.txt], evidence: {invocation: required}}}}]}]}}"
 			})
 			report := inspectTestPlan(t, request)
 			admitted := control != "exceeds" && control != "implicit-handler"
