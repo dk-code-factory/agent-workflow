@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -42,5 +43,35 @@ func TestWorkerSpawnAppliesRoleTurnCeilingAndDefaults(t *testing.T) {
 				t.Fatal("worker default or role cap changed", worker, err)
 			}
 		})
+	}
+}
+
+func TestWorkerSpawnAppliesStandardEngineTurnPolicy(t *testing.T) {
+	for _, roleCeiling := range []int{0, 100, 31} {
+		for _, turns := range []int{0, 31, 32, 33} {
+			t.Run(fmt.Sprintf("role-%d/turns-%d", roleCeiling, turns), func(t *testing.T) {
+				manager, run := workerFixture(t, &fakeSession{})
+				if manager.Limits.MaxTurns != DefaultWorkerLimits().MaxTurns {
+					t.Fatal("fixture did not initialize the ordinary engine policy", manager.Limits)
+				}
+				manager.Factory = func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
+					return &cappedTurnSession{ceiling: roleCeiling}, []string{"Read"}, nil, nil
+				}
+				ceiling := EffectiveWorkerTurnCeiling(DefaultWorkerLimits().MaxTurns, roleCeiling)
+				want, policyErr := ResolveWorkerTurns(turns, ceiling)
+				worker, err := manager.Spawn(t.Context(), WorkerSpec{RunID: run, Role: "reviewer", Turns: turns})
+				if policyErr != nil {
+					if err == nil || err.Error() != policyErr.Error() {
+						t.Fatal("shared policy disagreed with actual Spawn denial", worker, err, policyErr)
+					}
+					workers, listErr := manager.List(t.Context(), run)
+					if listErr != nil || len(workers) != 0 {
+						t.Fatal("turn denial retained a worker", workers, listErr)
+					}
+				} else if err != nil || worker.Remaining != want {
+					t.Fatal("shared policy disagreed with actual Spawn turns", worker, err, want, ceiling)
+				}
+			})
+		}
 	}
 }

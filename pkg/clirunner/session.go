@@ -598,6 +598,14 @@ func (r *Runner) WorkerAccess(id string) (workflows.WorkerAccess, error) {
 	return access, nil
 }
 
+// workerWorkspaceWithinScope is the lexical scope rule applied after runtime
+// realpath resolution. Inspection shares this rule without claiming that the
+// supplied paths exist or that symlinks preserve their lexical relationship.
+func workerWorkspaceWithinScope(scope, target string) bool {
+	rel, err := filepath.Rel(scope, target)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func (r *Runner) WithWorkerWorkspace(role, workspace string) (workflows.SessionRunner, error) {
 	access, err := r.WorkerAccess(role)
 	if err != nil {
@@ -607,8 +615,7 @@ func (r *Runner) WithWorkerWorkspace(role, workspace string) (workflows.SessionR
 	if err != nil {
 		return nil, err
 	}
-	rel, err := filepath.Rel(access.Workspace, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !workerWorkspaceWithinScope(access.Workspace, target) {
 		return nil, fmt.Errorf("child workspace exceeds role workspace scope")
 	}
 	cfg := r.Config
