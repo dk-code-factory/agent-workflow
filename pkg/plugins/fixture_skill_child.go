@@ -288,7 +288,7 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 	reads := map[string]string{}
 	authorized, terminal := false, false
 	completedReads := 0
-	for _, event := range events {
+	for index, event := range events {
 		if err := ctx.Err(); err != nil {
 			return outputs, err
 		}
@@ -350,9 +350,9 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 				terminal = true
 				parentErr := q.ObserveUsage(workflows.UsageUpdate{Key: "fixture-parent:" + observation.Key, Provider: "claude-sdk", Model: q.Skill.Model, SessionID: session, Usage: fixtureObject(raw["usage"]), Incomplete: true})
 				update, usageErr := workflows.SkillChildUsage(raw)
-				if completedReads != 1 {
+				if completedReads != 1 || index != len(events)-1 {
 					update.Incomplete = true
-					usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read"))
+					usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read and a final accounting terminal"))
 				}
 				usageErr = errors.Join(parentErr, usageErr, q.ObserveUsage(update))
 				outputs = map[string]any{"usage": update.Usage, "cost_usd": update.CostUSD, "usage_counter_basis": update.CounterBasis, "usage_incomplete": update.Incomplete, "provider": update.Provider, "model": update.Model, "session_id": update.SessionID}

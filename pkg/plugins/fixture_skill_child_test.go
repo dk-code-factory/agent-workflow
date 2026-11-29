@@ -166,7 +166,7 @@ func TestPluginFixtureChildOriginalDurableCompletion(t *testing.T) {
 }
 
 func TestPluginFixtureChildMissingOrChangedEvidenceRetainsOriginalHold(t *testing.T) {
-	variants := []string{"permit", "start", "task-start", "read-call", "read-output", "final-message", "stop", "task-end", "result", "parent_terminal", "summary", "model", "effort", "parent", "session", "child", "task-run", "background", "extra-turn", "extra-tool", "read-resource", "read-call-id", "second-permit", "second-call", "second-options", "permit-parent", "permit-model", "permit-options", "permit-session", "authorization-before-skill", "credential"}
+	variants := []string{"permit", "start", "task-start", "read-call", "read-output", "trailing-read", "final-message", "stop", "task-end", "result", "parent_terminal", "summary", "model", "effort", "parent", "session", "child", "task-run", "background", "extra-turn", "extra-tool", "read-resource", "read-call-id", "second-permit", "second-call", "second-options", "permit-parent", "permit-model", "permit-options", "permit-session", "authorization-before-skill", "credential"}
 	for _, variant := range variants {
 		t.Run(variant, func(t *testing.T) {
 			events := fixtureChildScript()
@@ -204,6 +204,10 @@ func TestPluginFixtureChildMissingOrChangedEvidenceRetainsOriginalHold(t *testin
 				events[4].RetainedRead.Resource = "../outside.txt"
 			case "read-call-id":
 				fixtureObject(fixtureArray(fixtureObject(events[4].RetainedRead.Observation.Raw["message"])["content"])[0])["tool_use_id"] = "foreign-read"
+			case "trailing-read":
+				duplicate := fixtureChildScript()[4]
+				duplicate.RetainedRead.Observation.Key = "read-result-2"
+				events = append(events, duplicate)
 			case "second-permit", "second-call", "second-options":
 				duplicate := fixtureChildScript()[0]
 				if variant == "second-call" {
@@ -255,10 +259,10 @@ func TestPluginFixtureChildMissingOrChangedEvidenceRetainsOriginalHold(t *testin
 			if err != nil || len(w.SkillChildPermits) != want || len(rows) != want || want == 1 && (rows[0].Status == "completed" || rows[0].InvocationID != messages[0].ID || rows[0].CallID != "agent-call") {
 				t.Fatal("original authorization replaced or falsely completed", w, rows, err)
 			}
-			if variant == "read-output" {
+			if variant == "read-output" || variant == "trailing-read" {
 				usage, err := engine.store.Usage(t.Context(), prepared.ID)
 				if err != nil || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.InputTokens == nil || *usage.Summary.InputTokens != 80 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens != 15 || usage.Summary.KnownCostUSD == nil || *usage.Summary.KnownCostUSD != 0.000465 {
-					t.Fatal("missing retained Read lost known terminal charges or cleared incomplete hold", usage, err)
+					t.Fatal("invalid retained Read script lost known terminal charges or cleared incomplete hold", usage, err)
 				}
 			}
 			if variant == "credential" {
