@@ -135,14 +135,20 @@ class Engine:
     def package_identity(self, *, root):
         return self._call("package_identity", {"root": root})
 
-    def lookup_request(self, *, request_id):
-        return self._call("lookup_request", {"request_id": request_id})
+    def lookup_request(self, *, request_id, derived_digest=None):
+        payload = {"request_id": request_id}
+        if derived_digest is not None:
+            payload["derived_digest"] = derived_digest
+        return self._call("lookup_request", payload)
 
     def start(self, *, intent):
         return self._call("start", intent)
 
-    def inspect_run(self, *, run_id):
-        return self._call("inspect_run", {"run_id": run_id})
+    def inspect_run(self, *, run_id, derived_digest=None):
+        payload = {"run_id": run_id}
+        if derived_digest is not None:
+            payload["derived_digest"] = derived_digest
+        return self._call("inspect_run", payload)
 
 
 def main():

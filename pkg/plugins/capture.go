@@ -158,13 +158,17 @@ func (p *CapturedPackage) Admission(name string) (*workflows.PackageSource, erro
 	if skill.HostDispatcher != nil {
 		return nil, fmt.Errorf("skill %s: host-dispatcher runtime integration is unavailable; direct workflow admission would bypass the dispatcher", name)
 	}
+	return p.admission(skill), nil
+}
+
+func (p *CapturedPackage) admission(skill Skill) *workflows.PackageSource {
 	d := p.descriptor
 	out := &workflows.PackageSource{Binding: workflows.PackageBinding{Version: 1, Name: d.Name, PackageVersion: d.Version, EngineVersion: d.EngineVersion, Skill: skill.Name, Workflow: skill.Workflow, Digest: p.digest}}
 	for _, entry := range p.manifest.Entries {
 		source := p.files[entry.Path]
 		out.Entries = append(out.Entries, workflows.AssetInput{Path: entry.Path, Mode: source.mode, Data: bytes.Clone(source.data)})
 	}
-	return out, nil
+	return out
 }
 
 // ReadFile returns a copy of a declared file's captured bytes. It never reads the

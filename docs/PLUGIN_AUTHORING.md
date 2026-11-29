@@ -131,9 +131,11 @@ frames. Its initial capture read uses the exact encoded length supplied by the
 engine, including repeated metadata, base64 padding and JSON escaping expansion.
 Captured bytes, path counts and request limits still apply before serialization.
 Its internal transport recognizes only package identity, original
-request lookup, start and retained-run inspection operation names. Typed engine
-payload validation, independently verified controller provenance, generated
-manifest records and the usable invocation route remain outstanding. A transport
+request lookup, start and retained-run inspection operation names. A private
+version-1 bridge validates typed scopes/intents, rejects unknown or duplicate JSON
+fields and binds exact original request bytes, request ID, skill, workspace and
+source/host/derived identities. It accepts named secret environment references;
+it does not carry arbitrary commands, engine arguments or permissions. A transport
 callback is not admission evidence or engine/provider authority. The consumer
 Python is trusted developer code: dependency containment is not a sandbox against
 malicious code or arbitrary filesystem/process operations performed by that code.
@@ -145,6 +147,27 @@ protocol or diagnostic pipes. Linux also adopts and reaps descendants through
 the existing guardian. Its documented macOS limitation for detached process trees
 still applies. A bounded wait limits inherited-pipe cleanup; the primitive adds
 no separate process supervisor and does not retry interrupted host effects.
+
+Private admission preparation independently captures original and derived
+packages, verifies each selected host manifest against its declared generated
+record, and requires an unchanged host closure. The controller preparation
+helper repeats this capture and checks its workspace and exact engine version;
+caller digests cannot attest bytes to the controller. Generated records identify
+content, not publisher authentication or proof that semantic admission ran.
+Normal packaged Admission still rejects host-bound bindings. Public command/HTTP
+wiring, generated records and coherent invocation guidance remain unavailable.
+
+Dispatcher provenance is copied into the existing immutable admitted package
+snapshot. A safe retained projection contains only run ID/status, selected
+package identity and original request/content/workspace/source/host identities.
+It omits source bytes, asset paths, inputs, outputs, secrets, roles and provider
+settings, and verifies retained package assets without consulting the old
+installation or running host code. Ordinary status behavior is unchanged.
+The typed lookup/inspection operations require the journal's expected derived
+digest. Missing lookup returns missing and never starts work; a failed or
+mismatched start acknowledgement is uncertain and the bridge does not repeat
+that start. Reopen must query the original request and reconcile retained
+identities. The private bridge is not a durable consumer journal.
 
 The consumer owns its durable pre-admission journal,
 configuration single writer and uncertain-effect decisions. The protocol must

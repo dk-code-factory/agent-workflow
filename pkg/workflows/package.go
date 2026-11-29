@@ -15,14 +15,15 @@ import (
 // workspace permissions or credentials. Installation paths are deliberately
 // absent: recovery uses Assets and the controller's target workspace.
 type PackageBinding struct {
-	Version        int          `json:"version"`
-	Name           string       `json:"name"`
-	PackageVersion string       `json:"package_version"`
-	EngineVersion  string       `json:"engine_version"`
-	Skill          string       `json:"skill"`
-	Workflow       string       `json:"workflow"`
-	Digest         string       `json:"digest"`
-	Assets         *AssetBundle `json:"assets,omitempty"`
+	Version        int                 `json:"version"`
+	Name           string              `json:"name"`
+	PackageVersion string              `json:"package_version"`
+	EngineVersion  string              `json:"engine_version"`
+	Skill          string              `json:"skill"`
+	Workflow       string              `json:"workflow"`
+	Digest         string              `json:"digest"`
+	Assets         *AssetBundle        `json:"assets,omitempty"`
+	Dispatch       *DispatchProvenance `json:"dispatch,omitempty"`
 }
 
 // PackageSource is a validated in-memory closure for fresh admission only.
@@ -39,8 +40,10 @@ func SamePackage(a, b *PackageBinding) bool {
 		return a == nil && b == nil
 	}
 	x, y := *a, *b
+	ad, bd := x.Dispatch, y.Dispatch
+	x.Dispatch, y.Dispatch = nil, nil
 	x.Assets, y.Assets = nil, nil
-	return x == y
+	return x == y && (ad == nil && bd == nil || ad != nil && bd != nil && *ad == *bd)
 }
 
 func (e *Executor) sourceRoot() string {
@@ -59,6 +62,13 @@ func (e *Executor) pinPackage(ctx context.Context, source *PackageSource) error 
 		return fmt.Errorf("package execution requires durable owned storage")
 	}
 	b := source.Binding
+	if b.Dispatch != nil {
+		copy := *b.Dispatch
+		b.Dispatch = &copy
+		if err := copy.Validate(b.Skill); err != nil {
+			return err
+		}
+	}
 	canonical, err := CanonicalLocalRef(b.Workflow)
 	if err != nil || canonical != b.Workflow || b.Version != 1 || b.Name == "" || b.PackageVersion == "" || b.EngineVersion == "" || b.Skill == "" || len(b.Digest) != 64 || !hexID(b.Digest) || b.Assets != nil {
 		return fmt.Errorf("invalid package admission identity")
@@ -141,6 +151,14 @@ func (e *Executor) packageContext() map[string]any {
 func (s *SQLiteStore) linkPackageAssets(ctx context.Context, tx *sql.Tx, run *Run, snap Snapshot) error {
 	if snap.Package == nil {
 		return nil
+	}
+	if p := snap.Package.Dispatch; p != nil {
+		if err := p.Validate(snap.Package.Skill); err != nil {
+			return err
+		}
+		if snap.RequestID != "" && snap.RequestID != p.RequestID {
+			return fmt.Errorf("dispatcher journal request identity differs")
+		}
 	}
 	b := snap.Package.Assets
 	if b == nil || b.OriginID != originID(run, snap) || b.ID != snap.Package.Digest {

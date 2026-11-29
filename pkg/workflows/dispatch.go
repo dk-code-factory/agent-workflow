@@ -1,0 +1,105 @@
+package workflows
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// DispatchProvenance correlates immutable sources and consumer intent. It is
+// neither evidence that developer code ran nor execution/provider authority.
+// Installation paths and caller payloads are deliberately absent.
+type DispatchProvenance struct {
+	Version         int    `json:"version"`
+	RequestID       string `json:"request_id"`
+	RequestDigest   string `json:"request_digest"`
+	WorkspaceDigest string `json:"workspace_digest"`
+	SourceDigest    string `json:"source_digest"`
+	HostDigest      string `json:"host_digest"`
+	Skill           string `json:"skill"`
+}
+
+func (p DispatchProvenance) Validate(skill string) error {
+	if p.Version != 1 || p.RequestID == "" || len(p.RequestID) > 128 || !utf8.ValidString(p.RequestID) || strings.ContainsAny(p.RequestID, "\x00\r\n") || p.Skill != skill || skill == "" {
+		return fmt.Errorf("invalid dispatcher request/skill identity")
+	}
+	for _, digest := range []string{p.RequestDigest, p.WorkspaceDigest, p.SourceDigest, p.HostDigest} {
+		if len(digest) != 64 || !hexID(digest) {
+			return fmt.Errorf("invalid dispatcher content identity")
+		}
+	}
+	return nil
+}
+
+// DispatchPackageIdentity omits asset storage paths and source manifests.
+type DispatchPackageIdentity struct {
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	EngineVersion string `json:"engine_version"`
+	Skill         string `json:"skill"`
+	Workflow      string `json:"workflow"`
+	Digest        string `json:"digest"`
+	HostDigest    string `json:"host_digest"`
+}
+
+// DispatchProjection is intentionally smaller than Run or Snapshot: no outputs,
+// input values, secrets, source bytes, roles, budgets or provider configuration.
+type DispatchProjection struct {
+	Version    int                     `json:"version"`
+	RunID      string                  `json:"run_id"`
+	Status     string                  `json:"status"`
+	Package    DispatchPackageIdentity `json:"package"`
+	Provenance DispatchProvenance      `json:"provenance"`
+}
+
+func (p *DispatchProjection) Validate() error {
+	if p == nil || p.Version != 1 || len(p.RunID) != 32 || !hexID(p.RunID) || p.Status == "" || p.Package.Name == "" || p.Package.Version == "" || p.Package.EngineVersion == "" || len(p.Package.Digest) != 64 || !hexID(p.Package.Digest) || p.Package.HostDigest != p.Provenance.HostDigest {
+		return fmt.Errorf("invalid retained dispatcher projection")
+	}
+	canonical, err := CanonicalLocalRef(p.Package.Workflow)
+	if err != nil || canonical != p.Package.Workflow {
+		return fmt.Errorf("invalid retained dispatcher workflow identity")
+	}
+	return p.Provenance.Validate(p.Package.Skill)
+}
+
+func (s *SQLiteStore) dispatchProjection(ctx context.Context, run *Run, snap Snapshot) (*DispatchProjection, error) {
+	if snap.Package == nil || snap.Package.Dispatch == nil {
+		return nil, fmt.Errorf("run has no retained dispatcher provenance")
+	}
+	b, p := snap.Package, *snap.Package.Dispatch
+	if err := p.Validate(b.Skill); err != nil {
+		return nil, err
+	}
+	if snap.RequestID != "" && snap.RequestID != p.RequestID {
+		return nil, fmt.Errorf("retained dispatcher request identity differs")
+	}
+	if err := s.verifyPackageAssets(ctx, run.ID, snap); err != nil {
+		return nil, err
+	}
+	projection := &DispatchProjection{Version: 1, RunID: run.ID, Status: run.Status, Package: DispatchPackageIdentity{Name: b.Name, Version: b.PackageVersion, EngineVersion: b.EngineVersion, Skill: b.Skill, Workflow: b.Workflow, Digest: b.Digest, HostDigest: p.HostDigest}, Provenance: p}
+	return projection, projection.Validate()
+}
+
+// DispatchRequest uses the existing durable admission journal. sql.ErrNoRows is
+// a missing lookup, never permission to launch a new request. No installation
+// or developer code is consulted, so recovery survives source removal.
+func (s *SQLiteStore) DispatchRequest(ctx context.Context, requestID string) (*DispatchProjection, error) {
+	run, snap, err := s.AdmissionRequest(ctx, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if snap.RequestID != requestID {
+		return nil, fmt.Errorf("retained admission request identity differs")
+	}
+	return s.dispatchProjection(ctx, run, snap)
+}
+
+func (s *SQLiteStore) DispatchRun(ctx context.Context, runID string) (*DispatchProjection, error) {
+	run, snap, err := s.Load(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	return s.dispatchProjection(ctx, run, snap)
+}
