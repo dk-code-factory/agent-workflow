@@ -266,7 +266,7 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 			case "no completion":
 				body = "import os\ndef dispatch(context, engine):\n    os._exit(0)\n"
 			case "interrupted":
-				body = "import time\ndef dispatch(context, engine):\n    time.sleep(30)\n"
+				body = "import threading\ndef dispatch(context, engine):\n    engine.lookup_request(request_id='original')\n    threading.Event().wait()\n"
 			}
 			put(t, root, "host/main.py", body)
 			p, err := Capture(root)
@@ -276,11 +276,7 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 			manifest, _ := p.DispatcherManifest("demo")
 			calls := 0
 			var diagnostic bytes.Buffer
-			timeout := 5 * time.Second
-			if control == "interrupted" {
-				timeout = 100 * time.Millisecond
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			result, err := p.runDispatcher(ctx, python, "demo", *manifest, json.RawMessage(`{}`), &diagnostic, func(_ context.Context, call dispatcherCall) (json.RawMessage, error) {
 				calls++
@@ -293,6 +289,12 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 				if call.Operation != "lookup_request" || string(call.Payload) != `{"request_id":"original"}` {
 					t.Fatalf("incorrect lookup: %+v", call)
 				}
+				if control == "interrupted" {
+					if ctx.Err() != nil {
+						t.Fatal("dispatcher entry missed startup deadline", ctx.Err())
+					}
+					cancel()
+				}
 				return json.RawMessage(`{"run_id":"retained"}`), nil
 			})
 			if control == "lookup" {
@@ -301,8 +303,11 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 				}
 			} else {
 				wantCalls := 0
-				if control == "uncertain start" || control == "oversized response" {
+				if control == "uncertain start" || control == "oversized response" || control == "interrupted" {
 					wantCalls = 1
+				}
+				if control == "interrupted" && ctx.Err() != context.Canceled {
+					t.Fatal("dispatcher was not canceled after entry", ctx.Err())
 				}
 				if err == nil || calls != wantCalls {
 					t.Fatalf("protocol rejection/no retry: err=%v calls=%d diagnostic=%s", err, calls, &diagnostic)
