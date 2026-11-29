@@ -335,6 +335,18 @@ func TestPlanAdmissionCLICancellationUnblocksStdinAndJoinsCleanup(t *testing.T) 
 }
 
 func TestPlanAdmissionCLIHasNoConfiguredProcessProviderOrStateEffects(t *testing.T) {
+	planAdmissionCLIHasNoConfiguredProcessProviderOrStateEffects(t)
+}
+
+func TestPlanAdmissionCLIRecordedEngineHasNoConfiguredProcessProviderOrStateEffects(t *testing.T) {
+	if !planCLIRecordedEngine() {
+		t.Skip("requires a test build carrying actual reviewed clean source metadata")
+	}
+	planAdmissionCLIHasNoConfiguredProcessProviderOrStateEffects(t)
+}
+
+func planAdmissionCLIHasNoConfiguredProcessProviderOrStateEffects(t *testing.T) {
+	t.Helper()
 	root := t.TempDir()
 	t.Chdir(root)
 	t.Setenv("PATH", "")
@@ -392,8 +404,10 @@ func TestPlanAdmissionCLIHasNoConfiguredProcessProviderOrStateEffects(t *testing
 		err := command(t.Context(), []string{"plan-admission", "--request", path}, &out, &stderr)
 		encoded := out.String()
 		report := planCLIReport(t, &out)
-		wantAdmitted := variant == "captured" && planCLIRecordedEngine()
-		if report.Admitted != wantAdmitted || (err == nil) != wantAdmitted || calls.Load() != 0 || strings.Contains(encoded+stderr.String(), "ENV_SECRET_CANARY") {
+		// Missing runtime SDK metadata does not change structural support. The
+		// recorded wrapper exercises both supported variants and secret refusal.
+		wantAdmitted := variant != "secret" && planCLIRecordedEngine()
+		if report.Admitted != wantAdmitted || (err == nil) != wantAdmitted || !wantAdmitted && !errors.Is(err, errPlanUnadmitted) || calls.Load() != 0 || strings.Contains(encoded+stderr.String(), "ENV_SECRET_CANARY") {
 			t.Fatal("report used runtime/provider/credential authority", variant, err, encoded, calls.Load())
 		}
 		for _, name := range []string{marker, ".agent-workflow", request.Workspace, "agents.yml"} {

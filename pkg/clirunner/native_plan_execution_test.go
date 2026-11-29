@@ -2,6 +2,7 @@ package clirunner
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -158,15 +159,42 @@ func TestNativeExecutionActualVerifierChecksHydratedControlsAndEnvelope(t *testi
 	}
 }
 
+// Only runtime availability is replaced in this storage integration fixture.
+// Capture, controls, role projection, engine codec and verifier remain actual.
+// Prepare never executes an agent turn or probes an SDK/provider boundary.
+type nativeStoragePrerequisiteBoundary struct {
+	*Runner
+	preflights *int
+}
+
+func (r nativeStoragePrerequisiteBoundary) Preflight(ctx context.Context, ids []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(ids) != 1 || ids[0] != r.NativeTaskRole() {
+		return invalidPlanVerification()
+	}
+	*r.preflights++
+	return nil
+}
+
+func (r nativeStoragePrerequisiteBoundary) RunnerForRoles(raw json.RawMessage) (workflows.AgentRunner, error) {
+	actual, err := r.Runner.RunnerForRoles(raw)
+	if err != nil {
+		return nil, err
+	}
+	return nativeStoragePrerequisiteBoundary{Runner: actual.(*Runner), preflights: r.preflights}, nil
+}
+
 func TestNativeExecutionActualEngineRecordSurvivesOwnedStorage(t *testing.T) {
 	requireRecordedBoundEngine(t)
 	request := nativePlanFixture()
 	request.Workspace = filepath.Join(t.TempDir(), "absent")
-	replacePlanSource(&request, request.Workflow, func(string) string {
-		return "jobs: {inspect: {steps: [{run: never-executed, shell: sh}]}}\n"
+	replacePlanSource(&request, "workflows/reviewer.yaml", func(s string) string {
+		return strings.Replace(s, "tool-policy: read-only\n", "", 1)
 	})
 	report := InspectPlan(t.Context(), request)
-	if !report.Admitted {
+	if !report.Admitted || len(report.Occurrences) != 1 {
 		t.Fatal(report)
 	}
 	bound, err := BindNativePlan(t.Context(), request, report.Identity)
@@ -193,10 +221,14 @@ func TestNativeExecutionActualEngineRecordSurvivesOwnedStorage(t *testing.T) {
 			return err
 		})
 	})
-	executor := &workflows.Executor{Store: store, Agents: runner, Workers: &workflows.WorkerManager{}, WorkspaceDir: request.Workspace, MaxParallel: 4}
+	preflights := 0
+	executor := &workflows.Executor{Store: store, Agents: nativeStoragePrerequisiteBoundary{Runner: runner, preflights: &preflights}, Workers: &workflows.WorkerManager{}, WorkspaceDir: request.Workspace, MaxParallel: 4}
 	run, err := executor.Prepare(t.Context(), workflows.RunRequest{Ref: bound.Entry, NativePlan: bound})
 	if err != nil || run == nil || run.Status != workflows.RunStatusQueued {
 		t.Fatal("actual engine capture failed durable admission", run, err)
+	}
+	if preflights != 1 {
+		t.Fatal("native occurrence did not reach the deterministic prerequisite boundary", preflights)
 	}
 	if _, _, err := store.Load(t.Context(), run.ID); err != nil {
 		t.Fatal("actual typed engine rejected its retained record", err)

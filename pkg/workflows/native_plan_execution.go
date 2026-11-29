@@ -65,6 +65,53 @@ func (e *Executor) standardNativePlanEnvelope() error {
 	if e.Actions != nil || e.ActionFactory != nil || parallel != 4 || e.Slots != nil && cap(e.Slots) != 4 || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
 		return fmt.Errorf("unsupported_native_plan_execution_envelope")
 	}
+	e.Workers.mu.Lock()
+	defer e.Workers.mu.Unlock()
+	_, _, err := e.nativePlanCapacity()
+	return err
+}
+
+// nativePlanCapacity compares configured boundaries without initializing runtime
+// work. The worker lock must be held; nil fields retain standard default setup.
+func (e *Executor) nativePlanCapacity() (chan struct{}, *Capacity, error) {
+	var slots chan struct{}
+	var pool *Capacity
+	for _, candidate := range []chan struct{}{e.Slots, e.Workers.Slots} {
+		if candidate != nil {
+			if cap(candidate) != 4 || slots != nil && candidate != slots {
+				return nil, nil, fmt.Errorf("unsupported_native_plan_execution_envelope")
+			}
+			slots = candidate
+		}
+	}
+	for _, candidate := range []*Capacity{e.Capacity, e.Workers.Capacity} {
+		if candidate != nil {
+			if candidate.Slots == nil || cap(candidate.Slots) != 4 || slots != nil && candidate.Slots != slots || pool != nil && candidate != pool {
+				return nil, nil, fmt.Errorf("unsupported_native_plan_execution_envelope")
+			}
+			slots, pool = candidate.Slots, candidate
+		}
+	}
+	return slots, pool, nil
+}
+
+// realizeNativePlanCapacity gives the standard zero/default setup the same
+// boundary as command execution, workers and suspended broker callbacks.
+func (e *Executor) realizeNativePlanCapacity() error {
+	e.Workers.mu.Lock()
+	defer e.Workers.mu.Unlock()
+	slots, pool, err := e.nativePlanCapacity()
+	if err != nil {
+		return err
+	}
+	if slots == nil {
+		slots = make(chan struct{}, 4)
+	}
+	if pool == nil {
+		pool = &Capacity{Slots: slots}
+	}
+	e.Slots, e.Capacity = slots, pool
+	e.Workers.Slots, e.Workers.Capacity = slots, pool
 	return nil
 }
 
@@ -147,6 +194,9 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	// cannot replace its trusted verification policy.
 	if err = store.nativePlanVerifier().VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
 		return nativePlanInvalid()
+	}
+	if err := e.realizeNativePlanCapacity(); err != nil {
+		return err
 	}
 	e.MaxParallel = 4
 	req.NativePlan = &bound

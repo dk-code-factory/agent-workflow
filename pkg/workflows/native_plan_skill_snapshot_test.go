@@ -221,12 +221,45 @@ func TestNativeBoundSkillAdmissionSharesCaptureWithoutSkippingPersistOrPreflight
 	if !JSONValuesEqual(all, snap.Definitions) {
 		t.Fatal("bound cache changed complete ordinary admission values")
 	}
-	// Cancellation cannot turn a cache hit into an admission after cancellation.
+	// Warm this exact source/selection/persistence key and prove that the
+	// identical uncanceled request is a hit before probing hit cancellation.
+	cache := &nativeBoundSkillBindings{table: &NativePlanSkillBindings{}, keys: map[string]string{}}
+	selection := &SkillSelection{Resources: append([]string(nil), steps[0].Skill.Resources...)}
+	persisted := 0
+	warm, err := cache.capture(t.Context(), skills["selected"], selection, true, func() (*SkillBinding, error) {
+		persisted++
+		binding := steps[0].Skill.Binding
+		return &binding, nil
+	})
+	if err != nil || warm == nil || persisted != 1 || len(cache.keys) != 1 || len(cache.table.Bindings) != 1 {
+		t.Fatal("failed to warm actual selected binding", err, persisted)
+	}
+	hit, err := cache.capture(t.Context(), skills["selected"], selection, true, func() (*SkillBinding, error) {
+		t.Fatal("identical warmed binding called persistence")
+		return nil, nil
+	})
+	if err != nil || hit == nil || !JSONValuesEqual(warm, hit) || persisted != 1 {
+		t.Fatal("identical selected binding was not a cache hit", err, persisted)
+	}
+	beforeTable, err := json.Marshal(cache.table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeKeys := map[string]string{}
+	for key, value := range cache.keys {
+		beforeKeys[key] = value
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cache := &nativeBoundSkillBindings{table: &NativePlanSkillBindings{}, keys: map[string]string{}}
-	if _, err = cache.capture(ctx, skills["selected"], &SkillSelection{}, true, func() (*SkillBinding, error) { t.Fatal("cancelled capture called persistence"); return nil, nil }); err == nil {
-		t.Fatal("cancelled capture admitted")
+	if binding, err := cache.capture(ctx, skills["selected"], selection, true, func() (*SkillBinding, error) {
+		t.Fatal("cancelled cache hit called persistence")
+		return nil, nil
+	}); err != context.Canceled || binding != nil {
+		t.Fatal("cancelled cache hit admitted", binding, err)
+	}
+	afterTable, err := json.Marshal(cache.table)
+	if err != nil || !bytes.Equal(beforeTable, afterTable) || !reflect.DeepEqual(beforeKeys, cache.keys) || persisted != 1 {
+		t.Fatal("cancelled cache hit mutated bindings or persisted", err, persisted)
 	}
 	ordinary := *first
 	entries, err := first.ManifestEntries()

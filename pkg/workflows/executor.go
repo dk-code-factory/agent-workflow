@@ -1054,6 +1054,9 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		return nil, err
 	}
 	if snap.NativePlan != nil {
+		if err := e.realizeNativePlanCapacity(); err != nil {
+			return nil, err
+		}
 		e.MaxParallel = snap.Parallel
 		if len(secrets) != 0 {
 			return nil, nativePlanInvalid()
