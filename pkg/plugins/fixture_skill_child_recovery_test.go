@@ -607,6 +607,28 @@ func TestPluginFixtureChildFailedOriginalIsNotLostCompletion(t *testing.T) {
 	}
 }
 
+const fixtureReusableAlternateAgent = `name: "alternate"
+description: "Review the second reusable task."
+instructions: "Review the second task independently. Respect the target workspace permissions."
+model: claude-sonnet-4-6
+`
+
+func assertFixtureReusableChildDefinition(t *testing.T, worker workflows.Worker) {
+	t.Helper()
+	source, data, name := "package:workflows/agents/task.yaml", exampleAgent+"model: claude-sonnet-4-6\n", "task"
+	instructions := "Complete the supplied task. Respect the target workspace permissions."
+	if worker.Skill.Arguments == "second" {
+		source, data, name = "package:workflows/agents/alternate.yaml", fixtureReusableAlternateAgent, "alternate"
+		instructions = "Review the second task independently. Respect the target workspace permissions."
+	} else if worker.Skill.Arguments != "first" {
+		t.Fatal("unknown reusable task", worker)
+	}
+	definition := worker.Definition
+	if definition == nil || definition.Source != source || definition.Bytes != data || definition.Name != name || definition.DeveloperInstructions != instructions || definition.Model != "claude-sonnet-4-6" || worker.Skill.Model != definition.Model || worker.Skill.Profile != fixtureChildProfile {
+		t.Fatal("reusable task lost its selected retained definition or child controls", worker)
+	}
+}
+
 func fixtureReusableChildProject(t *testing.T) (string, []string, map[string]string) {
 	t.Helper()
 	root := fixtureChildProject(t, fixtureChildScript())
@@ -626,7 +648,7 @@ func fixtureReusableChildProject(t *testing.T) (string, []string, map[string]str
         with: {agent: agents/task.yaml, prompt: Independent.}
 `
 	put(t, root, "workflows/native.yml", called)
-	put(t, root, "workflows/agents/alternate.yaml", exampleAgent+"model: claude-sonnet-4-6\n")
+	put(t, root, "workflows/agents/alternate.yaml", fixtureReusableAlternateAgent)
 	put(t, root, "workflows/wrapper.yml", `on: {workflow_call: {inputs: {supplied: {type: skill}, task: {type: object}}}}
 jobs: {dispatch: {uses: workflows/native.yml, with: {supplied: '${{ inputs.supplied }}', task: '${{ inputs.task }}'}}}
 `)
@@ -695,6 +717,7 @@ func TestPluginFixtureChildReusableOccurrencesKeepSiblingAuthoritySeparate(t *te
 			continue
 		}
 		selected[worker.Skill.Arguments] = worker
+		assertFixtureReusableChildDefinition(t, worker)
 		if worker.Remaining != 30 || worker.SkillTurnUncertain || worker.SkillEvidence.Complete(worker.Skill) != nil || len(worker.SkillChildPermits) != 1 {
 			t.Fatal("reusable child lost original completion or allowance", worker)
 		}
@@ -771,19 +794,33 @@ func TestPluginFixtureChildReusableRejectsSiblingSessionAndCompletion(t *testing
 					if len(w.SkillChildPermits) != 0 || w.SkillEvidence != nil {
 						t.Fatal("ordinary sibling acquired a child", w)
 					}
-				} else if w.Skill.Arguments == "first" {
-					first = w
-				} else if !w.SkillTurnUncertain || len(w.SkillChildPermits) != 0 || w.Remaining != 31 || w.SkillEvidence != nil && len(w.SkillEvidence.Children) != 0 {
-					t.Fatal("foreign original acquired or cleared child authority", w)
+				} else {
+					assertFixtureReusableChildDefinition(t, w)
+					if w.Skill.Arguments == "first" {
+						first = w
+					} else if !w.SkillTurnUncertain || len(w.SkillChildPermits) != 0 || w.Remaining != 31 || w.SkillEvidence != nil && len(w.SkillEvidence.Children) != 0 {
+						t.Fatal("foreign original acquired or cleared child authority", w)
+					}
 				}
 			}
 			if first.ID == "" || first.Remaining != 30 || first.SkillTurnUncertain || first.SkillEvidence.Complete(first.Skill) != nil || len(first.SkillChildPermits) != 1 || first.SkillChildPermits[0].InvocationID != rows[0].InvocationID {
 				t.Fatal("foreign attempt altered first original child", first, rows)
 			}
+			originalRecords := skillFixtureRecords(t, engine, prepared.ID)
+			assertRetainedAuthority := func() {
+				retained := skillFixtureRecords(t, engine, prepared.ID)
+				for _, table := range []string{"workers", "messages", "occurrences", "manifests"} {
+					if !reflect.DeepEqual(originalRecords[table], retained[table]) {
+						t.Fatal("foreign recovery changed retained authority", table, originalRecords[table], retained[table])
+					}
+				}
+			}
 			reopenSkillFixture(t, engine)
+			assertRetainedAuthority()
 			if _, err := engine.executor.Resume(t.Context(), prepared.ID, nil, true); err == nil || engine.ports.count() != 4 {
 				t.Fatal("foreign failed original recovered using sibling completion", err)
 			}
+			assertRetainedAuthority()
 			after, err := engine.store.ToolCalls(t.Context(), prepared.ID, false)
 			if err != nil || !reflect.DeepEqual(rows, after) {
 				t.Fatal("foreign recovery rewrote original child row", rows, after, err)
