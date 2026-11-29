@@ -378,7 +378,7 @@ func TestPluginFixtureSelectedSkillCannotReplaceNativePolicyReceipt(t *testing.T
 			}
 			put(t, root, "fixtures/example.yaml", strings.Replace(string(data), "    skill-profile:", "    native-policy-profile: "+fixtureReadOnlyProfile+"\n    skill-profile:", 1))
 			r := Test(t.Context(), root)
-			if r.Passed || len(r.Cases) != 1 || len(r.Diagnostics) != 1 || !strings.Contains(r.Diagnostics[0].Reason, "native read-only tasks cannot invoke supplied skills") || !strings.Contains(r.Diagnostics[0].Reason, "unused fixture operation 1") || r.Cases[0].InvocationCount != 0 || len(r.Cases[0].Skills) != 0 {
+			if r.Passed || len(r.Cases) != 1 || len(r.Diagnostics) != 1 || r.Diagnostics[0].Reason != "unused fixture operation 1 (agent/run)" || r.Cases[0].State != "" || r.Cases[0].InvocationCount != 0 || len(r.Cases[0].Invocations) != 0 || len(r.Cases[0].Skills) != 0 {
 				t.Fatal("mixed native policy and supplied skill reached dispatch", r)
 			}
 		})
