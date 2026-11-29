@@ -398,7 +398,7 @@ func TestNativePlanRetentionLegacyAndStrictMarkerDecoding(t *testing.T) {
 	}
 	b, _ := json.Marshal(f.root)
 	p, _ := json.Marshal(f.snap)
-	for _, variant := range []string{"run-duplicate", "snapshot-duplicate", "case-alias", "empty-marker", "null-marker", "unknown-version"} {
+	for _, variant := range []string{"run-duplicate", "snapshot-duplicate", "case-alias", "empty-marker", "null-marker", "empty-marker-alias", "null-marker-alias", "unknown-version"} {
 		t.Run(variant, func(t *testing.T) {
 			rawRun, rawSnap := bytes.Clone(b), bytes.Clone(p)
 			switch variant {
@@ -415,6 +415,12 @@ func TestNativePlanRetentionLegacyAndStrictMarkerDecoding(t *testing.T) {
 			case "null-marker":
 				rawRun = []byte(`{"id":"legacy"}`)
 				rawSnap = []byte(`{"version":1,"native_plan":null}`)
+			case "empty-marker-alias":
+				rawRun = []byte(`{"id":"legacy","NATIVE_PLAN_SHA":""}`)
+				rawSnap = []byte(`{"version":1}`)
+			case "null-marker-alias":
+				rawRun = []byte(`{"id":"legacy"}`)
+				rawSnap = []byte(`{"version":1,"NATIVE_PLAN":null}`)
 			case "unknown-version":
 				rawSnap = bytes.Replace(p, []byte(`"version":2`), []byte(`"version":3`), 1)
 			}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 )
 
 const nativePlanSnapshotVersion = 2
@@ -122,7 +123,15 @@ func nativePlanStrictJSON(raw []byte, value any) error {
 
 func nativePlanJSONField(raw []byte, name string) bool {
 	var fields map[string]json.RawMessage
-	return json.Unmarshal(raw, &fields) == nil && fields[name] != nil
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	for field := range fields {
+		if strings.EqualFold(field, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // stageNativePlan only retains bytes. Later activation must obtain and compare
