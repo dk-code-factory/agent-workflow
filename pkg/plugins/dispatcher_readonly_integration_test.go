@@ -260,7 +260,7 @@ func dispatcherReadOnlyNamespace(t *testing.T, fixture dispatcherReadOnlyFixture
 	cancel()
 	var declared struct {
 		Stage, Data, Python, Overwrite, Create string
-		Isolated                              bool
+		Isolated                               bool
 	}
 	if err != nil || json.Unmarshal(result, &declared) != nil || declared.Stage != "retained" || declared.Data != `{"mode":"review"}` || declared.Overwrite != "EROFS" || declared.Create != "EROFS" || !declared.Isolated {
 		t.Fatal("actual declared procedure failed under private read-only bind", string(result), err)
