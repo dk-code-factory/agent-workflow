@@ -434,8 +434,8 @@ func TestNativePlanSharedRoleStampAndCatalogRepresentations(t *testing.T) {
 
 func TestPlanVerificationConfigSelectorsUseActualSourcePaths(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		path string
+		name  string
+		path  string
 		valid bool
 	}{
 		{"root", "agents.yml", true},
