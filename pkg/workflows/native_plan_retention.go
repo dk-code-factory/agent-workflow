@@ -3,6 +3,7 @@ package workflows
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"sync"
 )
 
 const nativePlanSnapshotVersion = 2
@@ -310,12 +312,82 @@ func (s *SQLiteStore) loadNativePlanCheckpoint(ctx context.Context, id string) (
 	return run, snap, origin, nil
 }
 
+const maxNativePlanHeaderCacheEntries = 4096
+
+type nativePlanHeaderFingerprint struct {
+	record   [sha256.Size]byte
+	snapshot [sha256.Size]byte
+}
+
+type nativePlanHeaderEntry struct {
+	fingerprint nativePlanHeaderFingerprint
+	marker      bool
+}
+
+// Retain only fixed-size digests and the header classification, never payloads
+// or a family/verifier result. Every lookup hashes freshly selected row bytes.
+// Clearing a full cache changes work only; ordinary families have no size cap.
+type nativePlanHeaderCache struct {
+	mu      sync.Mutex
+	entries map[[sha256.Size]byte]nativePlanHeaderEntry
+}
+
+func (c *nativePlanHeaderCache) classify(ctx context.Context, id string, record, snapshot []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	key := sha256.Sum256([]byte(id))
+	fingerprint := nativePlanHeaderFingerprint{record: sha256.Sum256(record), snapshot: sha256.Sum256(snapshot)}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	entry, found := c.entries[key]
+	c.mu.Unlock()
+	if found && entry.fingerprint == fingerprint {
+		return entry.marker, nil
+	}
+	marker, err := nativePlanHeaderHasMarkers(record, snapshot)
+	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	if c.entries == nil || len(c.entries) >= maxNativePlanHeaderCacheEntries {
+		c.entries = make(map[[sha256.Size]byte]nativePlanHeaderEntry)
+	}
+	c.entries[key] = nativePlanHeaderEntry{fingerprint: fingerprint, marker: marker}
+	c.mu.Unlock()
+	return marker, nil
+}
+
+func nativePlanHeaderHasMarkers(record, snapshot []byte) (bool, error) {
+	var run struct {
+		Owner json.RawMessage `json:"native_plan_owner"`
+		Plan  json.RawMessage `json:"native_plan_sha"`
+	}
+	var snap struct {
+		Plan    json.RawMessage `json:"native_plan"`
+		Version json.RawMessage `json:"version"`
+	}
+	if json.Unmarshal(record, &run) != nil || json.Unmarshal(snapshot, &snap) != nil {
+		return false, nativePlanInvalid()
+	}
+	version := 0
+	// Only the existing bound snapshot version is a marker. Ordinary
+	// version/type validation remains the actual consumer's responsibility.
+	versionMarker := json.Unmarshal(snap.Version, &version) == nil && version == nativePlanSnapshotVersion
+	return len(run.Owner) != 0 || len(run.Plan) != 0 || len(snap.Plan) != 0 || versionMarker, nil
+}
+
 // nativePlanFamilyHasMarkers classifies headers with the standard decoder.
 // Unknown ordinary payloads are scanned, not decoded into Workflow/Run graphs.
 // This is only a legacy fast path: any reserved marker or retained reference
 // still enters the complete source-derived family verifier below.
 func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin string) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT record,snapshot FROM runs WHERE id=? OR origin_id=?", origin, origin)
+	rows, err := s.db.QueryContext(ctx, "SELECT id,record,snapshot FROM runs WHERE id=? OR origin_id=?", origin, origin)
 	if err != nil {
 		return false, err
 	}
@@ -324,26 +396,16 @@ func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin str
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
+		var id string
 		var record, snapshot []byte
-		if err := rows.Scan(&record, &snapshot); err != nil {
+		if err := rows.Scan(&id, &record, &snapshot); err != nil {
 			return false, err
 		}
-		var run struct {
-			Owner json.RawMessage `json:"native_plan_owner"`
-			Plan  json.RawMessage `json:"native_plan_sha"`
+		marker, err := s.nativePlanHeaders.classify(ctx, id, record, snapshot)
+		if err != nil {
+			return false, err
 		}
-		var snap struct {
-			Plan    json.RawMessage `json:"native_plan"`
-			Version json.RawMessage `json:"version"`
-		}
-		if json.Unmarshal(record, &run) != nil || json.Unmarshal(snapshot, &snap) != nil {
-			return false, nativePlanInvalid()
-		}
-		version := 0
-		// Only the existing bound snapshot version is a marker. Ordinary
-		// version/type validation remains the actual consumer's responsibility.
-		versionMarker := json.Unmarshal(snap.Version, &version) == nil && version == nativePlanSnapshotVersion
-		if len(run.Owner) != 0 || len(run.Plan) != 0 || len(snap.Plan) != 0 || versionMarker {
+		if marker {
 			return true, nil
 		}
 	}

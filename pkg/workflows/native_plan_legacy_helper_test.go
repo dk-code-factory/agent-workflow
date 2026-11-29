@@ -49,6 +49,11 @@ func TestNativePlanLegacyHelperCacheCannotHideFamilyEvidence(t *testing.T) {
 			if err := store.Admit(ctx, child, Snapshot{Version: 1, Metadata: map[string]any{"origin_run_id": run.ID}}); err != nil {
 				t.Fatal(err)
 			}
+			// Warm both rows before changing either header. An unchanged root
+			// cache hit must still classify fresh bytes from the sibling.
+			if _, err := store.checkpointTaskGroup(ctx, run.ID); err != nil {
+				t.Fatal(err)
+			}
 			var record, snapshot []byte
 			if err := store.db.QueryRowContext(ctx, "SELECT record,snapshot FROM runs WHERE id=?", child.ID).Scan(&record, &snapshot); err != nil {
 				t.Fatal(err)

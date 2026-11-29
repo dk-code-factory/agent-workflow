@@ -98,6 +98,7 @@ type Journal interface {
 type SQLiteStore struct {
 	nativePlanMu     sync.RWMutex
 	nativePlanEngine NativePlanVerifier
+	nativePlanHeaders nativePlanHeaderCache
 	taskGroupCache   *checkpointTaskGroupCache
 	invocationSQL    *invocationStatementCache
 	db               *sql.DB
