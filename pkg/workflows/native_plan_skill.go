@@ -121,12 +121,14 @@ func nativePlanSelection(options []NativePlanSelection) (NativePlanSelection, er
 	if (selection.Inputs != nil || len(selection.Skills) != 0) && selection.Classification != "nonsecret" {
 		return NativePlanSelection{}, fmt.Errorf("input_identity_unverified")
 	}
-	budget := (1 << 20) - len(selection.Workspace)
-	if len(selection.Skills) > 128 {
+	budget := 1 << 20
+	if len(selection.Skills) > 128 || !nativePlanInputBounds(selection.Classification, 0, &budget) || !nativePlanInputBounds(selection.Workspace, 0, &budget) {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
 	}
 	for _, skill := range selection.Skills {
-		budget -= len(skill.Input) + len(skill.Prefix)
+		if !nativePlanInputBounds(skill.Input, 0, &budget) || !nativePlanInputBounds(skill.Prefix, 0, &budget) {
+			return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
+		}
 	}
 	if !nativePlanInputBounds(selection.Inputs, 0, &budget) {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")

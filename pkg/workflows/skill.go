@@ -747,6 +747,9 @@ func admitSkillText(value string, ec expressionContext) (string, error) {
 	if strings.Contains(remainder, "${{") {
 		return "", fmt.Errorf("skill controls allow only admitted input expressions")
 	}
+	if err := preflightSkillText(value, ec); err != nil {
+		return "", err
+	}
 	rendered, err := renderString(value, ec)
 	if err != nil {
 		return "", err
@@ -763,6 +766,112 @@ func admitSkillText(value string, ec expressionContext) (string, error) {
 	}
 	return result, nil
 }
+
+// Bound interpolation before renderString can copy repeated inputs or clone a
+// whole-expression object. Admission permits only input paths, so this preflight
+// uses the same evaluator and fmt representation as the shared renderer.
+func preflightSkillText(value string, ec expressionContext) error {
+	limit := func() error { return fmt.Errorf("skill control exceeds 64 KiB") }
+	if ec.Literal {
+		if len(value) > 64<<10 {
+			return limit()
+		}
+		return nil
+	}
+	matches := expressionPattern.FindAllStringSubmatchIndex(value, -1)
+	if len(matches) == 1 && strings.TrimSpace(value[matches[0][0]:matches[0][1]]) == strings.TrimSpace(value) {
+		resolved, err := evalExpression(value[matches[0][2]:matches[0][3]], ec)
+		if err != nil {
+			return err
+		}
+		text, ok := resolved.(string)
+		if !ok {
+			return fmt.Errorf("skill control must resolve to a string")
+		}
+		if len(text) > 64<<10 {
+			return limit()
+		}
+		return nil
+	}
+	remaining, end := 64<<10, 0
+	for _, match := range matches {
+		if match[0]-end > remaining {
+			return limit()
+		}
+		remaining -= match[0] - end
+		resolved, err := evalExpression(value[match[2]:match[3]], ec)
+		if err != nil {
+			return err
+		}
+		fits, plain := skillTextValueFits(resolved, &remaining)
+		if !plain {
+			return nil // Preserve opaque execution values' original formatting once.
+		}
+		if !fits {
+			return limit()
+		}
+		end = match[1]
+	}
+	if len(value)-end > remaining {
+		return limit()
+	}
+	return nil
+}
+
+// fmt.Sprint embeds JSON strings without quotes and containers with separators.
+// Count that representation without formatting a potentially large container.
+// Other Go values retain execution's existing formatting behavior; captured
+// inspection rejects non-JSON values before reaching invocation construction.
+func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
+	take := func(n int) bool {
+		if n > *remaining {
+			return false
+		}
+		*remaining -= n
+		return true
+	}
+	switch value := value.(type) {
+	case string:
+		return take(len(value)), true
+	case json.Number:
+		return take(len(value)), true
+	case nil, bool, float64, float32, int, int64, int32, int16, int8, uint, uint64, uint32, uint16, uint8:
+		return take(len(fmt.Sprint(value))), true
+	case []any:
+		if !take(2) {
+			return false, true
+		}
+		for i, item := range value {
+			if i > 0 && !take(1) {
+				return false, true
+			}
+			if fits, plain := skillTextValueFits(item, remaining); !fits || !plain {
+				return fits, plain
+			}
+		}
+	case map[string]any:
+		if !take(5) {
+			return false, true
+		}
+		first := true
+		for key, item := range value {
+			if !first && !take(1) {
+				return false, true
+			}
+			first = false
+			if !take(len(key)) || !take(1) {
+				return false, true
+			}
+			if fits, plain := skillTextValueFits(item, remaining); !fits || !plain {
+				return fits, plain
+			}
+		}
+	default:
+		return false, false
+	}
+	return true, true
+}
+
 func validateSkillSource(source *SkillSource) error {
 	if source == nil || !skillNamePattern.MatchString(source.Name) || source.Entry != "skills/"+source.Name+"/SKILL.md" || len(source.SourceDigest) != 64 || !hexID(source.SourceDigest) {
 		return fmt.Errorf("invalid captured skill source identity")
