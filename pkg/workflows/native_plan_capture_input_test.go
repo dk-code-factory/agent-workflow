@@ -25,9 +25,9 @@ func nativeInputCaptureFixture(t *testing.T, call bool) *NativePlanCapture {
 
 func TestNativeCaptureInputAllowancePrecedesDefaultsAndCalls(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		call bool
-		limit int64
+		name   string
+		call   bool
+		limit  int64
 		denied bool
 	}{
 		{"root-exact", false, 264, false},
@@ -55,7 +55,9 @@ func TestNativeCaptureInputAllowancePrecedesDefaultsAndCalls(t *testing.T) {
 				}
 			} else {
 				wantCalls := 1
-				if tc.call { wantCalls = 2 }
+				if tc.call {
+					wantCalls = 2
+				}
 				if len(plan.calls) != wantCalls || len(plan.Tasks) != 0 || owner.inputValues.remaining != 0 {
 					t.Fatal("exact allowance lost valid source projection", plan, owner.inputValues.remaining)
 				}
@@ -73,7 +75,9 @@ func TestNativeCaptureInputProjectionKeepsDefaultsAndCancellation(t *testing.T) 
 			capture := nativeInputCaptureFixture(t, true)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if name == "canceled" { cancel() }
+			if name == "canceled" {
+				cancel()
+			}
 			runner := &planProjectionRunner{}
 			verifier, err := capture.PrepareSnapshotVerification(ctx, "workflows/main.yml", "0123456789abcdef0123456789abcdef", true, runner.controls())
 			if name == "canceled" {
