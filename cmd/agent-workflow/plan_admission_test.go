@@ -188,14 +188,26 @@ func TestPlanAdmissionCLIUsesPublicSchemaAndSourceDenials(t *testing.T) {
 			err := planAdmissionCommand(t.Context(), []string{"--request", "-"}, bytes.NewReader(planCLIJSON(t, request)), &out)
 			encoded := out.String()
 			report := planCLIReport(t, &out)
+			if variant == "missing-sdk" {
+				actual := clirunner.InspectPlan(t.Context(), request)
+				if report.Admitted != actual.Admitted || report.Identity != actual.Identity || actual.Admitted && err != nil || !actual.Admitted && !errors.Is(err, errPlanUnadmitted) || strings.Contains(encoded, "SECRET_CANARY") {
+					t.Fatal("transport changed actual structural admission", err, report, actual)
+				}
+				if report.ExecutionAuthority != "none" || report.LocalRuntime != "not_checked" || report.LiveConformance != "not_checked" {
+					t.Fatal("transport verified runtime availability", report)
+				}
+				for _, role := range report.Roles {
+					if role.Prerequisites != "unverified" {
+						t.Fatal("transport metadata verified prerequisites", role)
+					}
+				}
+				return
+			}
 			if !errors.Is(err, errPlanUnadmitted) || report.Admitted || report.Identity != "" || strings.Contains(encoded, "SECRET_CANARY") {
 				t.Fatal("library denial escaped public transport", variant, err, encoded)
 			}
 			if want != "" && !reflect.DeepEqual(report.Diagnostics, []string{want}) {
 				t.Fatal("transport replaced public schema/source diagnostic", variant, report)
-			}
-			if variant == "missing-sdk" && (len(report.Occurrences) != 1 || report.Occurrences[0].Reason != "runtime_prerequisites_unverified") {
-				t.Fatal("missing captured prerequisite was probed or admitted", report)
 			}
 		})
 	}

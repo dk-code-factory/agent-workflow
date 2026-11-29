@@ -244,7 +244,7 @@ func TestSharedClosureKeepsResolutionOrderErrorsAndInspectionDeterminism(t *test
 	}
 	files := map[string][]byte{"workflows/main.yml": []byte("jobs: {a: {uses: workflows/missing.yml}, z: {uses: workflows/invalid.yml}}\n"), "workflows/invalid.yml": []byte("not: a workflow")}
 	for i := 0; i < 32; i++ {
-		if _, err := nativePlanClosure(t.Context(), files, "workflows/main.yml"); err == nil || err.Error() != "missing_workflow" {
+		if _, err := nativePlanClosure(t.Context(), files, "workflows/main.yml", newNativePlanValidation(t.Context())); err == nil || err.Error() != "missing_workflow" {
 			t.Fatal("inspection denial order changed", err)
 		}
 	}

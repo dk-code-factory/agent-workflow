@@ -318,7 +318,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	if err != nil {
 		return err
 	}
-	closure, err := nativePlanClosure(ctx, capture.files, record.Entry)
+	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
 	if err != nil || root.WorkflowRef != record.Entry {
 		return nativePlanInvalid()
 	}

@@ -84,7 +84,7 @@ func TestCapturedConfigRefusesMissingInstructionAndUnsafeEndpointWithoutHostFall
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, code := loadCapturedConfig(request, sources)
+			_, _, code := loadCapturedConfig(t.Context(), request, sources)
 			if code == "" || strings.Contains(code, "HOST_SECRET_CANARY") {
 				t.Fatal("unsafe/incomplete config admitted or echoed", code)
 			}
