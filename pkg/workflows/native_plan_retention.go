@@ -36,6 +36,14 @@ type NativePlanVerifier interface {
 	VerifyNativePlan(context.Context, *NativePlanCapture, json.RawMessage, Run, Snapshot) error
 }
 
+// NativePlanVerifierFactory prepares the actual engine comparison once per
+// family read. The returned verifier remains local to that read and capture.
+type NativePlanVerifierFactory interface {
+ PrepareNativePlanVerification(context.Context,*NativePlanCapture,json.RawMessage,string) (NativePlanVerifier,error)
+}
+type NativePlanVerifierFunc func(context.Context,*NativePlanCapture,json.RawMessage,Run,Snapshot) error
+func (f NativePlanVerifierFunc) VerifyNativePlan(ctx context.Context,c *NativePlanCapture,raw json.RawMessage,r Run,s Snapshot) error{return f(ctx,c,raw,r,s)}
+
 type nativePlanStorageRecord struct {
 	Version   int                 `json:"version"`
 	Identity  string              `json:"identity"`
@@ -65,11 +73,14 @@ func nativePlanMarkers(run *Run, snap Snapshot) error {
 // decoded names and excessive depth before typed decoding. It is not a second
 // JSON parser or an engine-record interpreter.
 func nativePlanStrictJSON(raw []byte, value any) error {
+ return nativePlanStrictJSONDepth(raw,value,64)
+}
+func nativePlanStrictJSONDepth(raw []byte,value any,maxDepth int) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	var walk func(int) error
 	walk = func(depth int) error {
-		if depth > 64 {
+		if depth > maxDepth {
 			return nativePlanInvalid()
 		}
 		t, err := d.Token()
@@ -281,8 +292,8 @@ func (s *SQLiteStore) restoreNativePlan(ctx context.Context, binding *NativePlan
 	return capture, record, nil
 }
 
-// loadNativePlanCheckpoint is SELECT/decode only. The ordinary Load path still
-// refuses bound records, so these primitives cannot activate Resume or Run.
+// loadNativePlanCheckpoint is SELECT/decode only. Decoding cannot activate a
+// run: ordinary Load independently verifies the complete retained family.
 func (s *SQLiteStore) loadNativePlanCheckpoint(ctx context.Context, id string) (*Run, Snapshot, string, error) {
 	var b, p []byte
 	var generation int64
@@ -368,11 +379,14 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	known := map[string]bool{}
 	for _, id := range ids { known[id] = true }
 	callIDs := make([]string, len(plan.calls))
+	callInputs := map[string]map[string]any{}
 	for i, call := range plan.calls {
 		callIDs[i] = origin
 		if call.parent >= 0 {
 			callIDs[i] = reusableChildID(callIDs[call.parent], call.job, 0)
 		}
+		callInputs[callIDs[i]]=call.inputs
+		if len(call.inputs)==0{callInputs[callIDs[i]]=nil}
 		if known[callIDs[i]] { continue }
 		var storedOrigin string
 		lookup := s.db.QueryRowContext(ctx, "SELECT origin_id FROM runs WHERE id=?", callIDs[i]).Scan(&storedOrigin)
@@ -380,6 +394,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		if lookup != nil || storedOrigin != origin { return nativePlanInvalid() }
 		ids = append(ids, callIDs[i])
 		known[callIDs[i]] = true
+	}
+	if factory,ok:=verifier.(NativePlanVerifierFactory);ok {
+		verifier,err=factory.PrepareNativePlanVerification(ctx,capture,bytes.Clone(record.Engine),origin)
+		if err!=nil || verifier==nil{return nativePlanInvalid()}
 	}
 	type checkpoint struct {
 		run  *Run
@@ -401,7 +419,12 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 				return nativePlanInvalid()
 			}
 		}
-		members[member] = checkpoint{r, snap}
+		// Retain only the source-matched ancestry header; even a corrupt
+		// family's definitions, results or metadata cannot accumulate here.
+		// Complete engine comparison follows validation of ALL owned links.
+		inputs,knownCall:=callInputs[member]
+		if !knownCall || !JSONValuesEqual(inputs,snap.Inputs){return nativePlanInvalid()}
+		members[member] = checkpoint{&Run{ID:r.ID,WorkflowRef:r.WorkflowRef}, Snapshot{Inputs:inputs,ReusableInvocation:snap.ReusableInvocation}}
 	}
 	if _, ok := members[id]; !ok {
 		return nativePlanInvalid()
@@ -462,9 +485,9 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		if err != nil || !JSONValuesEqual(expected, c.snap.Inputs) {
 			return nativePlanInvalid()
 		}
-		if err := verifier.VerifyNativePlan(ctx, capture, bytes.Clone(record.Engine), *c.run, c.snap); err != nil {
-			return nativePlanInvalid()
-		}
+		fullRun,full,_,loadErr:=s.loadNativePlanCheckpoint(ctx,member)
+		if loadErr!=nil{return nativePlanInvalid()}
+		if err:=verifier.VerifyNativePlan(ctx,capture,bytes.Clone(record.Engine),*fullRun,full);err!=nil{return nativePlanInvalid()}
 	}
 	return nil
 }
@@ -524,7 +547,7 @@ func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string
 func (s *SQLiteStore) verifyAllNativePlans(ctx context.Context) error {
 	cursor := ""
 	for {
-		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT origin_id FROM runs WHERE origin_id>? ORDER BY origin_id LIMIT 64", cursor)
+		rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT CASE WHEN origin_id='' THEN id ELSE origin_id END AS origin FROM runs WHERE CASE WHEN origin_id='' THEN id ELSE origin_id END > ? ORDER BY origin LIMIT 64", cursor)
 		if err != nil {
 			return err
 		}

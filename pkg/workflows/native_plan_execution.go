@@ -37,12 +37,21 @@ func (v executorPlanVerifier) VerifyNativePlan(ctx context.Context, capture *Nat
 	return v.engine.VerifyNativePlan(ctx, capture, raw, run, snap)
 }
 
+func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context,c *NativePlanCapture,raw json.RawMessage,origin string) (NativePlanVerifier,error) {
+ if v.executor.standardNativePlanEnvelope()!=nil{return nil,nativePlanInvalid()}
+ factory,ok:=v.engine.(NativePlanVerifierFactory);if !ok{return v,nil}
+ prepared,err:=factory.PrepareNativePlanVerification(ctx,c,raw,origin);if err!=nil{return nil,err}
+ return NativePlanVerifierFunc(func(ctx context.Context,capture *NativePlanCapture,engine json.RawMessage,r Run,s Snapshot)error{
+  if v.executor.standardNativePlanEnvelope()!=nil{return nativePlanInvalid()};return prepared.VerifyNativePlan(ctx,capture,engine,r,s)
+ }),nil
+}
+
 func (e *Executor) standardNativePlanEnvelope() error {
 	parallel := e.MaxParallel
 	if parallel == 0 {
 		parallel = 4
 	}
-	if parallel != 4 || e.Slots != nil && cap(e.Slots) != 4 || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
+	if e.Actions != nil || e.ActionFactory != nil || parallel != 4 || e.Slots != nil && cap(e.Slots) != 4 || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
 		return fmt.Errorf("unsupported_native_plan_execution_envelope")
 	}
 	return nil
@@ -84,7 +93,7 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 		return err
 	}
 	provided := req.NativePlan
-	if provided.Capture == nil || len(provided.ExpectedIdentity) != 64 || !hexID(provided.ExpectedIdentity) || provided.Entry != req.Ref || e.WorkspaceDir != provided.Capture.selection.Workspace || !JSONValuesEqual(req.Inputs, provided.Capture.selection.Inputs) || req.Package != nil || e.packageBinding != nil || e.packageFiles != nil || e.DefinitionsDir != "" || len(req.Event) != 0 || len(req.Metadata) != 0 || req.RequestID != "" || req.TaskGroup != "" || len(req.Secrets) != 0 || len(req.SecretRefs) != 0 || req.SkillSources != nil || req.credentialAliases != nil || len(req.actionContracts) != 0 || e.Actions != nil || e.ActionFactory != nil {
+	if provided.Capture == nil || len(provided.ExpectedIdentity) != 64 || !hexID(provided.ExpectedIdentity) || provided.Entry != req.Ref || e.WorkspaceDir != provided.Capture.selection.Workspace || !JSONValuesEqual(req.Inputs, provided.Capture.selection.Inputs) || req.Package != nil || e.packageBinding != nil || e.packageFiles != nil || e.DefinitionsDir != "" || len(req.Event) != 0 || len(req.Metadata) != 0 || req.RequestID != "" || req.TaskGroup != "" || req.RetryUncertain || len(req.Secrets) != 0 || len(req.SecretRefs) != 0 || req.SkillSources != nil || req.credentialAliases != nil || len(req.actionContracts) != 0 || e.Actions != nil || e.ActionFactory != nil {
 		return nativePlanInvalid()
 	}
 	engine, ok := e.Agents.(NativePlanEngine)

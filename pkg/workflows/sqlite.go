@@ -170,13 +170,18 @@ func snapshotFor(all map[string]*Workflow, req RunRequest, roles json.RawMessage
 	}
 	s.Execution = req.Execution
 	s.ActionContracts = req.actionContracts
-	for k, w := range all {
+	if s.NativePlan != nil {
+		var err error
+		s.Hashes, err = nativeSnapshotHashes(all)
+		if err != nil { return s, err }
+	} else { for k, w := range all {
 		b, err := json.Marshal(w)
 		if err != nil {
 			return s, err
 		}
 		h := sha256.Sum256(b)
 		s.Hashes[k] = hex.EncodeToString(h[:])
+	}
 	}
 	if s.Package != nil && s.Package.Dispatch != nil {
 		s.Hashes[DispatchSnapshotHashKey] = actionHash(s.Package)
@@ -294,13 +299,17 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Run) error {
 
 // saveRunTx lets recovery publish its outcome and continuation intent together.
 func saveRunTx(ctx context.Context, tx *sql.Tx, r *Run) error {
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
 	owner := r.Owner
 	if r.Status != RunStatusRunning && r.Status != RunStatusQueued {
 		owner = ""
+	}
+	stored := *r
+	// Bound records compare the retained owner with the SQL execution fence.
+	// Preserve the legacy result encoding, which predates that invariant.
+	if stored.NativePlanSHA != "" { stored.Owner = owner }
+	b, err := json.Marshal(&stored)
+	if err != nil {
+		return err
 	}
 	res, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,record=?,updated=?,owner=? WHERE id=? AND generation=? AND owner=?", r.Status, b, time.Now().UTC().Format(time.RFC3339Nano), owner, r.ID, r.Generation, r.Owner)
 	if err != nil {
@@ -354,7 +363,7 @@ func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, ins
 		return nil, snap, err
 	}
 	if nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
-		if nativePlanStrictJSON(b, &r) != nil || nativePlanStrictJSON(p, &snap) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
+		if nativePlanStrictJSON(b, &r) != nil || nativePlanStrictJSONDepth(p, &snap, 128) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
 			return nil, snap, nativePlanInvalid()
 		}
 		canonicalRun, runErr := json.Marshal(r)

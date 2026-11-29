@@ -15,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+ "reflect"
 	"strings"
 	"time"
 )
@@ -279,7 +280,10 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		}
 	}
 	if depth == 0 {
-		e.executionFingerprint = admittedFingerprint(all, e.Roles, req.Execution, e.packageBinding)
+		if req.NativePlan != nil {
+			fingerprint,err:=admittedBoundFingerprint(all,e.Roles,req.Execution,e.packageBinding)
+			if err!=nil{return nil,err};e.executionFingerprint=fingerprint
+		} else { e.executionFingerprint = admittedFingerprint(all, e.Roles, req.Execution, e.packageBinding) }
 	}
 	ctx = context.WithValue(ctx, definitionKey{}, ref)
 	if req.credentialAliases == nil {
@@ -1067,7 +1071,10 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		return nil, err
 	}
 	e.CommandExecution = snap.Execution
-	e.executionFingerprint = admittedFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package)
+	if snap.NativePlan != nil {
+		fingerprint,err:=admittedBoundFingerprint(snap.Definitions,snap.Roles,snap.Execution,snap.Package)
+		if err!=nil{return nil,err};e.executionFingerprint=fingerprint
+	} else { e.executionFingerprint = admittedFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package) }
 	if origin := nativeString(snap.Metadata, "origin_run_id"); origin != "" && origin != run.ID {
 		return nil, fmt.Errorf("resume originating run %s", origin)
 	}
@@ -1122,7 +1129,10 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 			return nil, fmt.Errorf("secret %q must be available again", key)
 		}
 	}
-	for ref, w := range snap.Definitions {
+	if snap.NativePlan != nil {
+		hashes,hashErr:=nativeSnapshotHashes(snap.Definitions)
+		if hashErr!=nil || !reflect.DeepEqual(hashes,snap.Hashes) { return nil,nativePlanInvalid() }
+	} else { for ref, w := range snap.Definitions {
 		b, err := json.Marshal(w)
 		if err != nil {
 			return nil, err
@@ -1131,6 +1141,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		if hex.EncodeToString(hash[:]) != snap.Hashes[ref] {
 			return nil, fmt.Errorf("snapshot hash mismatch for %s", ref)
 		}
+	}
 	}
 	if err = e.validateSkillOccurrences(ctx, run.ID); err != nil {
 		return nil, err

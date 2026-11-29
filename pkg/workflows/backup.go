@@ -60,6 +60,7 @@ func (s *SQLiteStore) Backup(ctx context.Context, destination string, owner *own
 	if abs == filepath.Join(s.Dir, "state.db") {
 		return fmt.Errorf("backup cannot overwrite the authoritative database")
 	}
+	if err = s.verifyAllNativePlans(ctx); err != nil { return err }
 	return createBackup(ctx, s.db, abs)
 }
 

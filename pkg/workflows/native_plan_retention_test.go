@@ -102,7 +102,7 @@ func nativeRetentionInputsFixture(t *testing.T, input retainedPlanInputCase) ret
 	if err := s.Admit(t.Context(), root, snap); err != nil {
 		t.Fatal(err)
 	}
-	child := &Run{ID: randomID(), Version: 1, WorkflowRef: "workflows/reuse.yml", Status: RunStatusSucceeded, NativePlanSHA: root.NativePlanSHA}
+	child := &Run{ID: reusableChildID(root.ID, "call", 0), Version: 1, WorkflowRef: "workflows/reuse.yml", Status: RunStatusSucceeded, NativePlanSHA: root.NativePlanSHA}
 	// Match execute: defaults enter the expression context, while snapshotFor
 	// receives the raw request and renderMap supplies the child's raw request.
 	resolved, err := resolveInputs(all[root.WorkflowRef].On.WorkflowCall, input.inputs, nil)

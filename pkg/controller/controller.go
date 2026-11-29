@@ -481,9 +481,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[1]
-	if err := s.Executor.VerifyNativePlan(r.Context(), id); err != nil {
-		http.Error(w, "run verification failed", http.StatusConflict)
-		return
+	if s.Executor != nil {
+		if err := s.Executor.VerifyNativePlan(r.Context(), id); err != nil {
+			http.Error(w, "run verification failed", http.StatusConflict)
+			return
+		}
 	}
 	run, snap, err := s.Store.Load(r.Context(), id)
 	if err != nil {

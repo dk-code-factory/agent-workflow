@@ -389,15 +389,18 @@ func TestPlanVerificationActualRecordedEngineAndCoherentMutationRefusals(t *test
 	if _, err := os.Lstat(request.Workspace); !os.IsNotExist(err) {
 		t.Fatal("record verification created workspace", err)
 	}
-	// Remains deliberately unavailable as a complete recovery capability.
-	if _, enabled := any(&Runner{}).(workflows.NativePlanVerifier); enabled {
-		t.Fatal("partial private foundation enabled the full verifier")
+	// A private role/source comparison alone still cannot activate recovery.
+	// The actual verifier now exists and independently rejects missing binding.
+	verifier, enabled := any(&Runner{}).(workflows.NativePlanVerifier)
+	if !enabled || verifier.VerifyNativePlan(t.Context(), nil, nil, workflows.Run{}, workflows.Snapshot{}) == nil {
+		t.Fatal("partial inputs acquired execution authority")
 	}
 }
 
 func TestPlanVerificationPartialFoundationDoesNotImplementRecovery(t *testing.T) {
-	if _, enabled := any(&Runner{}).(workflows.NativePlanVerifier); enabled {
-		t.Fatal("partial private foundation enabled full snapshot verification")
+	verifier, enabled := any(&Runner{}).(workflows.NativePlanVerifier)
+	if !enabled || verifier.VerifyNativePlan(t.Context(), nil, nil, workflows.Run{}, workflows.Snapshot{}) == nil {
+		t.Fatal("partial inputs bypassed complete snapshot verification")
 	}
 	if err := (*Runner)(nil).verifyPlanRoleSnapshot(nil, nil, runtimeexec.Policy{}); err == nil {
 		t.Fatal("nil partial boundary accepted")

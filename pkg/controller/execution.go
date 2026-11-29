@@ -25,10 +25,12 @@ func (s *Server) executeOwner(ctx context.Context, cancel context.CancelFunc, id
 		}
 	}()
 	defer cancel()
-	if err := s.Executor.VerifyNativePlan(ctx, id); err != nil {
-		// Integrity rejection is read-only: do not enter cleanup/factories or
-		// rewrite a checkpoint whose bound source has not been verified.
-		return
+	if s.Executor != nil {
+		if err := s.Executor.VerifyNativePlan(ctx, id); err != nil {
+			// Integrity rejection is read-only: do not enter cleanup/factories
+			// or rewrite an unverified bound checkpoint.
+			return
+		}
 	}
 	_, snap, err := s.Store.Load(ctx, id)
 	var secrets map[string]string

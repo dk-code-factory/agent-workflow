@@ -116,6 +116,16 @@ func admittedFingerprint(all map[string]*Workflow, roles json.RawMessage, execut
 	b, _ := json.Marshal(all)
 	var definitions map[string]*Workflow
 	_ = decodeJSONWithNumbers(b, &definitions)
+	normalizeAdmittedOwners(definitions)
+	if len(packages) > 0 && packages[0] != nil {
+		b := *packages[0]
+		b.Assets = nil
+		return actionHash([]any{definitions, roles, execution, b})
+	}
+	return actionHash([]any{definitions, roles, execution})
+}
+
+func normalizeAdmittedOwners(definitions map[string]*Workflow) {
 	clearOwner := func(implementation *ContainerImplementation) {
 		if implementation != nil && implementation.Bundle != nil {
 			implementation.Bundle.OriginID = ""
@@ -141,12 +151,6 @@ func admittedFingerprint(all map[string]*Workflow, roles json.RawMessage, execut
 			w.Jobs[id] = job
 		}
 	}
-	if len(packages) > 0 && packages[0] != nil {
-		b := *packages[0]
-		b.Assets = nil
-		return actionHash([]any{definitions, roles, execution, b})
-	}
-	return actionHash([]any{definitions, roles, execution})
 }
 
 func hasExpressionRepeat(all map[string]*Workflow) bool {

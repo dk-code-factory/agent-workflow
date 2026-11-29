@@ -1,0 +1,223 @@
+package workflows
+
+import (
+ "bytes"
+ "context"
+ "crypto/sha256"
+ "encoding/hex"
+ "encoding"
+ "encoding/json"
+ "fmt"
+ "reflect"
+ "sort"
+ "github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
+)
+
+// Only the unpublished bound version uses this representation. Legacy snapshots
+// retain their historical workflow JSON and hashes. Large immutable definition
+// text is interned separately from complete admitted controls: differing models,
+// sources or native grants never alias, and hydration detaches mutable policies.
+const maxNativeSnapshotBytes = 256 << 20
+const maxNativeSnapshotReferences = 1 << 20
+
+func nativeSnapshotLimit() error { return fmt.Errorf("native_plan_storage_materialization_limit") }
+
+type nativeSnapshotDefinitions struct {
+ Workflows map[string]*nativeSnapshotWorkflow `json:"workflows"`
+ Agents map[string]nativeSnapshotAgent `json:"agents"`
+ Text map[string]string `json:"text"`
+}
+type nativeSnapshotAgent struct {
+ Name string `json:"name"`
+ Description string `json:"description"`
+ Instructions string `json:"instructions"`
+ Model string `json:"model"`
+ Reasoning string `json:"reasoning"`
+ ToolPolicy string `json:"tool_policy"`
+ Source string `json:"source"`
+ Bytes string `json:"bytes"`
+ NativePolicy *NativeTaskPolicy `json:"native_policy,omitempty"`
+}
+type nativeSnapshotWorkflow struct {
+ *Workflow
+ Jobs map[string]nativeSnapshotJob `json:"jobs"`
+}
+type nativeSnapshotJob struct {
+ Job
+ Steps []nativeSnapshotStep `json:"steps,omitempty"`
+}
+type nativeSnapshotStep struct {
+ Step
+ Definition string `json:"agent_definition,omitempty"`
+ Definitions map[string]string `json:"agent_definitions,omitempty"`
+ OnResult []nativeSnapshotStep `json:"onResult,omitempty"`
+ OnComplete []nativeSnapshotStep `json:"onComplete,omitempty"`
+ OnIncomplete []nativeSnapshotStep `json:"onIncomplete,omitempty"`
+ OnError []nativeSnapshotStep `json:"onError,omitempty"`
+ OnFailure []nativeSnapshotStep `json:"onFailure,omitempty"`
+ Finally []nativeSnapshotStep `json:"finally,omitempty"`
+ Parallel []nativeSnapshotStep `json:"parallel,omitempty"`
+ Sequence []nativeSnapshotStep `json:"sequence,omitempty"`
+}
+
+type nativeSnapshotBuilder struct {
+ ctx context.Context
+ data nativeSnapshotDefinitions
+ textIDs map[string]string
+ agents map[*AgentDefinition]string
+ remaining int64
+ references int
+}
+func nativeSnapshotKeys[V any](m map[string]V) []string {
+ keys:=make([]string,0,len(m));for key:=range m{keys=append(keys,key)};sort.Strings(keys);return keys
+}
+func cloneNativeSnapshotPolicy(p *NativeTaskPolicy) *NativeTaskPolicy {
+ if p == nil { return nil }
+ copy := *p
+ if p.NativeTools != nil { copy.NativeTools = append([]string{}, p.NativeTools...) }
+ return &copy
+}
+func nativeSnapshotID(b []byte) string { h:=sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+func (b *nativeSnapshotBuilder) text(s string) (string,error) {
+ if id,ok:=b.textIDs[s];ok { return id,nil }
+ // JSON escaping costs at most six bytes per input byte, plus table framing.
+ cost:=int64(len(s))*6+128
+ if b.ctx.Err()!=nil || cost>b.remaining { return "",nativeSnapshotLimit() }
+ b.remaining-=cost
+ id:=nativeSnapshotID([]byte(s));b.textIDs[s]=id;b.data.Text[id]=s;return id,nil
+}
+func (b *nativeSnapshotBuilder) agent(d *AgentDefinition) (string,error) {
+ if d==nil { return "",nil }
+ b.references++
+ if b.references>maxNativeSnapshotReferences || b.ctx.Err()!=nil { return "",nativeSnapshotLimit() }
+ if id,ok:=b.agents[d];ok { return id,nil }
+ policyAllowance:=b.remaining
+ if !nativeSnapshotWeight(reflect.ValueOf(d.NativePolicy),&policyAllowance,0){return "",nativeSnapshotLimit()}
+ a:=nativeSnapshotAgent{NativePolicy:cloneNativeSnapshotPolicy(d.NativePolicy)}
+ for _,pair:=range []struct{source string;target *string}{{d.Name,&a.Name},{d.Description,&a.Description},{d.DeveloperInstructions,&a.Instructions},{d.Model,&a.Model},{d.ReasoningEffort,&a.Reasoning},{d.ToolPolicy,&a.ToolPolicy},{d.Source,&a.Source},{d.Bytes,&a.Bytes}} {
+  id,err:=b.text(pair.source);if err!=nil{return "",err};*pair.target=id
+ }
+ if !nativeSnapshotWeight(reflect.ValueOf(a),&b.remaining,0) { return "",nativeSnapshotLimit() }
+ raw,err:=json.Marshal(a);if err!=nil{return "",err};id:=nativeSnapshotID(raw)
+ b.data.Agents[id]=a;b.agents[d]=id;return id,nil
+}
+func (b *nativeSnapshotBuilder) steps(src []Step,depth int) ([]nativeSnapshotStep,error) {
+ if src==nil{return nil,nil}
+ if depth>64 || len(src)>maxNativeSnapshotReferences || int64(len(src))*512>b.remaining{return nil,nativeSnapshotLimit()}
+ out:=make([]nativeSnapshotStep,0,len(src))
+ for _,s:=range src {
+  if b.ctx.Err()!=nil || b.remaining<512{return nil,nativeSnapshotLimit()};b.remaining-=512
+  n:=nativeSnapshotStep{Step:s};var err error
+  n.Definition,err=b.agent(s.Definition);if err!=nil{return nil,err}
+  if s.Definitions!=nil {n.Definitions=map[string]string{};for _,key:=range nativeSnapshotKeys(s.Definitions){id,err:=b.agent(s.Definitions[key]);if err!=nil{return nil,err};n.Definitions[key]=id}}
+  n.Step.Definition=nil;n.Step.Definitions=nil
+  for _,pair:=range []struct{source []Step;target *[]nativeSnapshotStep;clear *[]Step}{{s.OnResult,&n.OnResult,&n.Step.OnResult},{s.OnComplete,&n.OnComplete,&n.Step.OnComplete},{s.OnIncomplete,&n.OnIncomplete,&n.Step.OnIncomplete},{s.OnError,&n.OnError,&n.Step.OnError},{s.OnFailure,&n.OnFailure,&n.Step.OnFailure},{s.Finally,&n.Finally,&n.Step.Finally},{s.Parallel,&n.Parallel,&n.Step.Parallel},{s.Sequence,&n.Sequence,&n.Step.Sequence}} {
+   *pair.target,err=b.steps(pair.source,depth+1);if err!=nil{return nil,err};*pair.clear=nil
+  }
+  out=append(out,n)
+ }
+ return out,nil
+}
+func compactNativeDefinitions(ctx context.Context,all map[string]*Workflow) (*nativeSnapshotDefinitions,error) {
+ b:=nativeSnapshotBuilder{ctx:ctx,data:nativeSnapshotDefinitions{Workflows:map[string]*nativeSnapshotWorkflow{},Agents:map[string]nativeSnapshotAgent{},Text:map[string]string{}},textIDs:map[string]string{},agents:map[*AgentDefinition]string{},remaining:maxNativeSnapshotBytes}
+ for _,ref:=range nativeSnapshotKeys(all) {
+  w:=all[ref];if w==nil{return nil,nativePlanInvalid()};copy:=*w;copy.Jobs=nil
+  n:=&nativeSnapshotWorkflow{Workflow:&copy,Jobs:map[string]nativeSnapshotJob{}}
+  for _,id:=range nativeSnapshotKeys(w.Jobs) {j:=w.Jobs[id];steps,err:=b.steps(j.Steps,0);if err!=nil{return nil,err};j.Steps=nil;n.Jobs[id]=nativeSnapshotJob{Job:j,Steps:steps}}
+  b.data.Workflows[ref]=n
+ }
+ // Account for the actual compact graph, including all non-definition values,
+ // before the first JSON encoder can allocate its output buffer.
+ remaining:=int64(maxNativeSnapshotBytes)
+ if ctx.Err()!=nil || !nativeSnapshotWeight(reflect.ValueOf(b.data),&remaining,0){return nil,nativeSnapshotLimit()}
+ return &b.data,nil
+}
+
+// A conservative encoded-size/depth allowance; no JSON buffer or expanded copy
+// is allocated by this walk. The already interned representation is inspected.
+func nativeSnapshotWeight(v reflect.Value,remaining *int64,depth int) bool {
+ if !v.IsValid(){return true};if depth>128 || *remaining<32{return false};*remaining-=32
+ if v.CanInterface(){
+  if _,ok:=v.Interface().(json.RawMessage);!ok {
+   if _,custom:=v.Interface().(json.Marshaler);custom{return false}
+   if _,custom:=v.Interface().(encoding.TextMarshaler);custom{return false}
+  }
+ }
+ switch v.Kind() {
+ case reflect.Interface,reflect.Pointer:if !v.IsNil(){return nativeSnapshotWeight(v.Elem(),remaining,depth+1)}
+ case reflect.String:n:=int64(v.Len())*6;if n>*remaining{return false};*remaining-=n
+ case reflect.Struct:for i:=0;i<v.NumField();i++{if v.Type().Field(i).PkgPath=="" && !nativeSnapshotWeight(v.Field(i),remaining,depth+1){return false}}
+ case reflect.Map:for iter:=v.MapRange();iter.Next();{if !nativeSnapshotWeight(iter.Key(),remaining,depth+1)||!nativeSnapshotWeight(iter.Value(),remaining,depth+1){return false}}
+ case reflect.Array,reflect.Slice:
+  // Raw JSON and byte slices are encoded bytes, not one scalar per byte.
+  if v.Type().Elem().Kind()==reflect.Uint8 {n:=int64(v.Len())*6;if n>*remaining{return false};*remaining-=n;return true}
+  for i:=0;i<v.Len();i++{if !nativeSnapshotWeight(v.Index(i),remaining,depth+1){return false}}
+ }
+ return true
+}
+func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow,error) {
+ remaining:=int64(maxNativeSnapshotBytes)
+ if d==nil||!nativeSnapshotWeight(reflect.ValueOf(d),&remaining,0){return nil,nativeSnapshotLimit()}
+ for id,text:=range d.Text{if nativeSnapshotID([]byte(text))!=id{return nil,nativePlanInvalid()}}
+ agents:=map[string]*AgentDefinition{}
+ for id,a:=range d.Agents {
+  raw,err:=json.Marshal(a);if err!=nil||nativeSnapshotID(raw)!=id{return nil,nativePlanInvalid()}
+  v:=&AgentDefinition{NativePolicy:cloneNativeSnapshotPolicy(a.NativePolicy)}
+  for _,pair:=range []struct{id string;target *string}{{a.Name,&v.Name},{a.Description,&v.Description},{a.Instructions,&v.DeveloperInstructions},{a.Model,&v.Model},{a.Reasoning,&v.ReasoningEffort},{a.ToolPolicy,&v.ToolPolicy},{a.Source,&v.Source},{a.Bytes,&v.Bytes}} {s,ok:=d.Text[pair.id];if !ok{return nil,nativePlanInvalid()};*pair.target=s}
+  agents[id]=v
+ }
+ references:=0
+ agent:=func(id string)(*AgentDefinition,error){if id==""{return nil,nil};references++;v,ok:=agents[id];if !ok||references>maxNativeSnapshotReferences{return nil,nativePlanInvalid()};copy:=*v;copy.NativePolicy=cloneNativeSnapshotPolicy(v.NativePolicy);return &copy,nil}
+ var steps func([]nativeSnapshotStep)([]Step,error)
+ steps=func(src []nativeSnapshotStep)([]Step,error){if src==nil{return nil,nil};out:=make([]Step,0,len(src));for _,n:=range src {
+  s:=n.Step
+  // Full inline copies in a compact slot are never an alternate authority.
+  if s.Definition!=nil||s.Definitions!=nil||s.OnResult!=nil||s.OnComplete!=nil||s.OnIncomplete!=nil||s.OnError!=nil||s.OnFailure!=nil||s.Finally!=nil||s.Parallel!=nil||s.Sequence!=nil{return nil,nativePlanInvalid()}
+  var err error;s.Definition,err=agent(n.Definition);if err!=nil{return nil,err}
+  if n.Definitions!=nil{s.Definitions=map[string]*AgentDefinition{};for key,id:=range n.Definitions{v,err:=agent(id);if err!=nil{return nil,err};s.Definitions[key]=v}}
+  for _,pair:=range []struct{source []nativeSnapshotStep;target *[]Step}{{n.OnResult,&s.OnResult},{n.OnComplete,&s.OnComplete},{n.OnIncomplete,&s.OnIncomplete},{n.OnError,&s.OnError},{n.OnFailure,&s.OnFailure},{n.Finally,&s.Finally},{n.Parallel,&s.Parallel},{n.Sequence,&s.Sequence}}{*pair.target,err=steps(pair.source);if err!=nil{return nil,err}}
+  out=append(out,s)
+ };return out,nil}
+ out:=map[string]*Workflow{}
+ for ref,w:=range d.Workflows{if w==nil||w.Workflow==nil||w.Workflow.Jobs!=nil{return nil,nativePlanInvalid()};copy:=*w.Workflow;copy.Jobs=map[string]Job{};for key,j:=range w.Jobs{if j.Job.Steps!=nil{return nil,nativePlanInvalid()};s,err:=steps(j.Steps);if err!=nil{return nil,err};job:=j.Job;job.Steps=s;copy.Jobs[key]=job};out[ref]=&copy}
+ // Require minimal, canonical tables: unreferenced entries and alternate IDs
+ // cannot carry hidden values past comparison or redaction.
+ canonical,err:=compactNativeDefinitions(context.Background(),out);if err!=nil{return nil,err}
+ a,err:=json.Marshal(d);if err!=nil{return nil,err};b,err:=json.Marshal(canonical);if err!=nil||!bytes.Equal(a,b){return nil,nativePlanInvalid()}
+ return out,nil
+}
+
+type snapshotJSON Snapshot
+func (s Snapshot) MarshalJSON() ([]byte,error) {
+ if s.Version!=nativePlanSnapshotVersion{return json.Marshal(snapshotJSON(s))}
+ defs,err:=compactNativeDefinitions(context.Background(),s.Definitions);if err!=nil{return nil,err}
+ alias:=snapshotJSON(s);alias.Definitions=nil
+ wire:=struct{snapshotJSON;Definitions *nativeSnapshotDefinitions `json:"definitions"`}{alias,defs}
+ remaining:=int64(maxNativeSnapshotBytes);if !nativeSnapshotWeight(reflect.ValueOf(wire),&remaining,0){return nil,nativeSnapshotLimit()}
+ return json.Marshal(wire)
+}
+func (s *Snapshot) UnmarshalJSON(raw []byte) error {
+ var header struct{Version int `json:"version"`};if err:=json.Unmarshal(raw,&header);err!=nil{return err}
+ if header.Version!=nativePlanSnapshotVersion{return decodeJSONWithNumbers(raw,(*snapshotJSON)(s))}
+ if len(raw)>maxNativeSnapshotBytes{return nativeSnapshotLimit()}
+ var wire struct{snapshotJSON;Definitions *nativeSnapshotDefinitions `json:"definitions"`}
+ if err:=nativePlanStrictJSONDepth(raw,&wire,128);err!=nil{return err}
+ defs,err:=wire.Definitions.hydrate();if err!=nil{return err};*s=Snapshot(wire.snapshotJSON);s.Definitions=defs;return nil
+}
+
+func nativeSnapshotHashes(all map[string]*Workflow) (map[string]string,error) {
+ out:=map[string]string{}
+ for _,ref:=range nativeSnapshotKeys(all){d,err:=compactNativeDefinitions(context.Background(),map[string]*Workflow{ref:all[ref]});if err!=nil{return nil,err};raw,err:=json.Marshal(d);if err!=nil{return nil,err};out[ref]=nativeSnapshotID(raw)}
+ return out,nil
+}
+
+func admittedBoundFingerprint(all map[string]*Workflow,roles json.RawMessage,execution runtimeexec.Policy,pkg *PackageBinding) (string,error) {
+ defs,err:=compactNativeDefinitions(context.Background(),all);if err!=nil{return "",err}
+ raw,err:=json.Marshal(defs);if err!=nil{return "",err}
+ var detached nativeSnapshotDefinitions;if err=decodeJSONWithNumbers(raw,&detached);err!=nil{return "",err}
+ hydrated,err:=detached.hydrate();if err!=nil{return "",err}
+ normalizeAdmittedOwners(hydrated)
+ normalized,err:=compactNativeDefinitions(context.Background(),hydrated);if err!=nil{return "",err}
+ if pkg!=nil { copy:=*pkg;copy.Assets=nil;return actionHash([]any{normalized,roles,execution,copy}),nil }
+ return actionHash([]any{normalized,roles,execution}),nil
+}

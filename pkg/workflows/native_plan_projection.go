@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+ "encoding/json"
 	"path/filepath"
 )
 
@@ -19,76 +20,59 @@ type NativePlanStructuralControls struct {
 // partial error-only structural check, not an execution admission assertion.
 // The actual engine must separately verify its build/policy, roles, execution,
 // orchestration/effect fields and retained ownership before any activation.
-// No active Run/Resume path consumes this partial foundation.
+// The complete engine verifier consumes this as one comparison, never authority.
+// NativePlanSnapshotVerifier is request-local comparison state. It retains one
+// source projection, not a full parsed definition closure for every descendant.
+// Creating it grants no execution authority and performs no runtime discovery.
+type NativePlanSnapshotVerifier struct {
+ plan *NativePlan
+ origin string
+ expected Snapshot
+ bound bool
+ definitions any
+}
+
+func (c *NativePlanCapture) PrepareSnapshotVerification(ctx context.Context, entry, origin string, bound bool, controls NativePlanStructuralControls) (*NativePlanSnapshotVerifier,error) {
+ if c==nil || ctx.Err()!=nil || len(origin)!=32 || !hexID(origin) {return nil,nativePlanInvalid()}
+ plan,err:=c.Inspect(ctx,entry);if err!=nil{return nil,nativePlanInvalid()}
+ for _,task:=range plan.Tasks{if task.Reason!=""{return nil,nativePlanInvalid()}}
+ all,sources,err:=c.executionProjection(ctx,entry,origin,controls);if err!=nil{return nil,err}
+ req:=RunRequest{skillInputs:SkillInputIdentities(sources)}
+ if bound {req.nativePlanBinding=&NativePlanBinding{}}
+ expected,err:=snapshotFor(all,req,nil,0);if err!=nil{return nil,err}
+ var definitions any=all
+ if bound {definitions,err=compactNativeDefinitions(ctx,all);if err!=nil{return nil,err}}
+ // Tasks contain per-occurrence mutable output controls. Their validation has
+// completed; ancestry needs only the small call coordinate/input table.
+ plan.Tasks=nil
+ expected.Definitions=nil
+ return &NativePlanSnapshotVerifier{plan:plan,origin:origin,expected:expected,bound:bound,definitions:definitions},nil
+}
+func (v *NativePlanSnapshotVerifier) Verify(ctx context.Context,run Run,snap Snapshot) error {
+ if v==nil || ctx.Err()!=nil || nativeString(snap.Metadata,"origin_run_id")!=v.origin || (snap.NativePlan!=nil)!=v.bound {return nativePlanInvalid()}
+ ids:=make([]string,len(v.plan.calls));var occurrence *nativePlanInvocation
+ for i:=range v.plan.calls{
+  call:=&v.plan.calls[i];ids[i]=v.origin
+  if call.parent>=0{ids[i]=reusableChildID(ids[call.parent],call.job,0)}
+  if ids[i]!=run.ID{continue}
+  if occurrence!=nil || call.ref!=run.WorkflowRef{return nativePlanInvalid()}
+  if call.parent<0{if snap.ReusableInvocation!=nil{return nativePlanInvalid()}} else if edge:=snap.ReusableInvocation;edge==nil||edge.ParentRunID!=ids[call.parent]||edge.JobID!=call.job||edge.Iteration!=0{return nativePlanInvalid()}
+  occurrence=call
+ }
+ if occurrence==nil{return nativePlanInvalid()}
+ var actual any=snap.Definitions
+ if v.bound{var err error;actual,err=compactNativeDefinitions(ctx,snap.Definitions);if err!=nil{return err}}
+ expectedSkills:=map[string]string(nil);if occurrence.parent<0{expectedSkills=v.expected.SkillInputs}
+ project:=func(defs any,hashes map[string]string,inputs map[string]any,skills map[string]string) any {
+  return struct{Definitions any `json:"definitions"`;Hashes map[string]string `json:"hashes"`;Inputs map[string]any `json:"inputs,omitempty"`;Skills map[string]string `json:"skill_inputs,omitempty"`}{defs,hashes,inputs,skills}
+ }
+ a,err:=json.Marshal(project(v.definitions,v.expected.Hashes,occurrence.inputs,expectedSkills));if err!=nil{return nativePlanInvalid()}
+ b,err:=json.Marshal(project(actual,snap.Hashes,snap.Inputs,snap.SkillInputs));if err!=nil||string(a)!=string(b){return nativePlanInvalid()}
+ return nil
+}
 func (c *NativePlanCapture) VerifySnapshot(ctx context.Context, entry string, run Run, snap Snapshot, controls NativePlanStructuralControls) error {
-	if c == nil || controls.Task == nil || controls.Output == nil || controls.Skill == nil || ctx.Err() != nil {
-		return nativePlanInvalid()
-	}
-	plan, err := c.Inspect(ctx, entry)
-	if err != nil {
-		return nativePlanInvalid()
-	}
-	for _, task := range plan.Tasks {
-		if task.Reason != "" {
-			return nativePlanInvalid()
-		}
-	}
-	origin := nativeString(snap.Metadata, "origin_run_id")
-	if len(origin) != 32 || !hexID(origin) {
-		return nativePlanInvalid()
-	}
-	ids := make([]string, len(plan.calls))
-	var occurrence *nativePlanInvocation
-	for i := range plan.calls {
-		call := &plan.calls[i]
-		ids[i] = origin
-		if call.parent >= 0 {
-			ids[i] = reusableChildID(ids[call.parent], call.job, 0)
-		}
-		if ids[i] != run.ID {
-			continue
-		}
-		if occurrence != nil || call.ref != run.WorkflowRef {
-			return nativePlanInvalid()
-		}
-		if call.parent < 0 {
-			if snap.ReusableInvocation != nil {
-				return nativePlanInvalid()
-			}
-		} else if edge := snap.ReusableInvocation; edge == nil || edge.ParentRunID != ids[call.parent] || edge.JobID != call.job || edge.Iteration != 0 {
-			return nativePlanInvalid()
-		}
-		occurrence = call
-	}
-	if occurrence == nil {
-		return nativePlanInvalid()
-	}
-	all, sources, err := c.executionProjection(ctx, entry, origin, controls)
-	if err != nil {
-		return nativePlanInvalid()
-	}
-	req := RunRequest{Inputs: occurrence.inputs}
-	if occurrence.parent < 0 {
-		req.skillInputs = SkillInputIdentities(sources)
-	} // execute's reusable childReq deliberately has no entry SkillInputs.
-	expected, err := snapshotFor(all, req, nil, 0)
-	if err != nil {
-		return nativePlanInvalid()
-	}
-	// Compare the production JSON representation, including omitempty fields
-	// and precise JSON numbers, without treating other snapshot fields as proof.
-	project := func(s Snapshot) any {
-		return struct {
-			Definitions map[string]*Workflow `json:"definitions"`
-			Hashes      map[string]string    `json:"hashes"`
-			Inputs      map[string]any       `json:"inputs,omitempty"`
-			Skills      map[string]string    `json:"skill_inputs,omitempty"`
-		}{s.Definitions, s.Hashes, s.Inputs, s.SkillInputs}
-	}
-	if !JSONValuesEqual(project(expected), project(snap)) {
-		return nativePlanInvalid()
-	}
-	return nil
+ verifier,err:=c.PrepareSnapshotVerification(ctx,entry,nativeString(snap.Metadata,"origin_run_id"),snap.NativePlan!=nil,controls)
+ if err!=nil{return err};return verifier.Verify(ctx,run,snap)
 }
 
 // executionProjection is shared by exact snapshot verification and fresh bound
