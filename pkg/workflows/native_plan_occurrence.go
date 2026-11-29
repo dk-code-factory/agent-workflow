@@ -138,13 +138,20 @@ func nativePlanForwardedSkill(ctx context.Context, step Step, inputs, entryInput
 	unavailable := map[*SkillSource]bool{}
 	for _, name := range nativePlanKeys(entrySkills) {
 		source := entrySkills[name]
-		if unavailable[source] { continue }
+		if unavailable[source] {
+			continue
+		}
 		binding := bySource[source]
 		if binding == nil {
 			var err error
 			binding, err = projections.binding(ctx, source, selection)
-			if errors.Is(err, errSkillResourceUnavailable) { unavailable[source] = true; continue }
-			if err != nil { return nil, fmt.Errorf("invalid_skill_resources") }
+			if errors.Is(err, errSkillResourceUnavailable) {
+				unavailable[source] = true
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("invalid_skill_resources")
+			}
 			bySource[source] = binding
 		}
 		if err := admitSkillInputBinding(bindings, entryInputs[name], binding); err != nil {
