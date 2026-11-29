@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"time"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
@@ -92,7 +93,9 @@ func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill strin
 	}
 	owned, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(owned, python, "-I", "-S", "-B", "-c", dispatcherRunner)
+	// Bound the read by the actual JSON envelope, including escaped paths and
+	// request strings, per-file base64 padding and all manifest metadata.
+	cmd := exec.CommandContext(owned, python, "-I", "-S", "-B", "-c", dispatcherRunner, strconv.Itoa(len(payload)))
 	cmd.Stderr = stderr
 	// Reuse the existing guardian: ordinary developer staging can spawn children
 	// that inherit protocol/diagnostic pipes. It terminates the owned group on

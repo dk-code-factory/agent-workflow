@@ -8,10 +8,14 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dk-code-factory/agent-workflow/pkg/process"
 )
 
 func TestDispatcherRuntimeRetainedIsolatedClosure(t *testing.T) {
@@ -257,6 +261,87 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 				if err == nil || calls != wantCalls {
 					t.Fatalf("protocol rejection/no retry: err=%v calls=%d diagnostic=%s", err, calls, &diagnostic)
 				}
+			}
+		})
+	}
+}
+
+func TestDispatcherRuntimeCaptureEnvelope(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, control := range []string{"path metadata", "escaped request", "oversized envelope"} {
+		t.Run(control, func(t *testing.T) {
+			root, d := dispatcherFixture(t)
+			const largeData = (32 << 20) - (64 << 10)
+			name, count, size := "host/bulk/data.bin", 1, largeData
+			request, requestLength := json.RawMessage(`"` + strings.Repeat("<", dispatcherFrameLimit-2) + `"`), dispatcherFrameLimit-2
+			if control == "path metadata" {
+				name = "host/bulk/" + strings.Repeat(strings.Repeat("a", 200)+"/", 4)
+				count = 4000
+				size = largeData / count
+				request, requestLength = json.RawMessage(`{}`), 0
+			} else if control == "oversized envelope" {
+				size, request, requestLength = 1, json.RawMessage(`{}`), 0
+			}
+			d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, "host/bulk")
+			first := name
+			for i := 0; i < count; i++ {
+				file := name
+				if count > 1 {
+					file = path.Join(name, fmt.Sprintf("data-%04d-\u2028.bin", i))
+				}
+				if i == 0 {
+					first = file
+				}
+				put(t, root, file, strings.Repeat("x", size))
+			}
+			quoted, _ := json.Marshal(first)
+			body := fmt.Sprintf("def dispatch(context, engine):\n    return {'bytes':len(engine.read_asset(%s)), 'request':len(context['request'])}\n", quoted)
+			if control == "oversized envelope" {
+				body = "def dispatch(context, engine):\n    return engine.start(intent={})\n"
+			}
+			put(t, root, "host/main.py", body)
+			writeDispatcherDescriptor(t, root, d)
+			p, err := Capture(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err := p.DispatcherManifest("demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := p.dispatcherPayload("demo", *manifest, request)
+			if err != nil || control != "oversized envelope" && len(payload) <= 48<<20 {
+				t.Fatalf("capture did not exercise the former envelope cutoff: %d %v", len(payload), err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var diagnostic bytes.Buffer
+			if control == "oversized envelope" {
+				cmd := exec.CommandContext(ctx, python, "-I", "-S", "-B", "-c", dispatcherRunner, strconv.Itoa(len(payload)-1))
+				cleanup, err := process.Supervise(cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cleanup()
+				cmd.WaitDelay = 3 * time.Second
+				cmd.Stdin, cmd.Stderr = bytes.NewReader(append(payload, '\n')), &diagnostic
+				output, err := cmd.Output()
+				if err == nil || len(output) != 0 || !strings.Contains(diagnostic.String(), "invalid dispatcher capture envelope") {
+					t.Fatalf("oversized envelope reached host/protocol effects: %q %v %s", output, err, &diagnostic)
+				}
+				return
+			}
+			calls := 0
+			result, err := p.runDispatcher(ctx, python, "demo", *manifest, request, &diagnostic, func(context.Context, dispatcherCall) (json.RawMessage, error) {
+				calls++
+				return nil, fmt.Errorf("unexpected engine operation")
+			})
+			want := fmt.Sprintf(`{"bytes":%d,"request":%d}`, size, requestLength)
+			if err != nil || calls != 0 || string(result) != want {
+				t.Fatalf("valid expanded envelope: %s want %s calls=%d err=%v diagnostic=%s", result, want, calls, err, &diagnostic)
 			}
 		})
 	}

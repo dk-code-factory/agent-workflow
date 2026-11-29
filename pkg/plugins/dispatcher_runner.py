@@ -24,9 +24,13 @@ def send(value):
 def load():
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11+ is required")
-    # Captures are bounded at 32 MiB; base64 expansion and metadata remain bounded.
-    line = wire_in.buffer.readline(48 << 20)
-    if not line.endswith(b"\n"):
+    # Go supplies the exact encoded length after bounded capture/request admission.
+    # This includes base64 padding, repeated paths and JSON escaping expansion.
+    expected = int(sys.argv[1])
+    if expected <= 0:
+        raise ValueError("invalid dispatcher capture length")
+    line = wire_in.buffer.readline(expected + 1)
+    if len(line) != expected + 1 or not line.endswith(b"\n"):
         raise ValueError("invalid dispatcher capture envelope")
     envelope = json.loads(line)
     manifest = envelope["manifest"]

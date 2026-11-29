@@ -123,7 +123,10 @@ provide imports. All undeclared data reads through `engine.read_asset` reject;
 that accessor requires an exact manifest path and returns immutable bytes.
 
 The loader separates developer stdout diagnostics from bounded JSON protocol
-frames. Its internal transport recognizes only package identity, original
+frames. Its initial capture read uses the exact encoded length supplied by the
+engine, including repeated metadata, base64 padding and JSON escaping expansion.
+Captured bytes, path counts and request limits still apply before serialization.
+Its internal transport recognizes only package identity, original
 request lookup, start and retained-run inspection operation names. Typed engine
 payload validation, independently verified controller provenance, generated
 manifest records and the usable invocation route remain outstanding. A transport
