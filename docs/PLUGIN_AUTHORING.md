@@ -96,17 +96,57 @@ limits apply. Compiled Python and native-extension files (`.pyc`, `.pyo`, `.so`,
 `plugins.Capture` retains the declared source/data bytes without importing or
 executing them. `CapturedPackage.DispatcherManifest(SKILL)` returns their sorted
 path, kind, original mode, size and SHA-256 identities together with the selected
-skill, entrypoint and protocol version; its `Digest()` is the SHA-256 of the
+skill, entrypoint, explicit entrypoint-parent module root and protocol version;
+its `Digest()` is the SHA-256 of the
 version-1 JSON struct encoding. The manifest excludes unrelated workflow assets
 and undeclared neighboring modules. Capture and descriptor/binding accessors own
 independent copies. The full package digest also covers these declarations and
 host files. These digests identify content; they do not authenticate its author
 or prove that Python imports are complete or isolated.
 
-Runtime integration must supply isolated Python startup, enforce the immutable
-declared module/data closure, and use the shared verified engine bootstrap with
-a closed typed protocol. Target cwd, `PYTHONPATH`, and host third-party modules
-must not select code. The consumer owns its durable pre-admission journal,
+An internal runtime primitive prepares isolated Python startup (`-I -S -B`),
+verifies a supplied expected host manifest against captured bytes, and imports
+declared Python entirely from memory. It remains unreachable from public
+commands and generated distributions. This primitive does not make an opted-in
+package executable: `check`, `build` and direct admission still fail closed.
+
+The version-1 callable contract is `dispatch(context, engine)`. Context contains
+the selected skill, package and host digests, explicit module root and request
+JSON. The entrypoint's parent is the sole module root: for `host/main.py`,
+`from lib.helper import stage` resolves only declared `host/lib/helper.py`.
+Declared regular and namespace packages are supported; the module root itself
+cannot be a package. Python source outside that root, ambiguous module/package
+aliases, standard-library/builtin name collisions and syntax errors reject
+before entrypoint execution. Imports do not add any directory to `sys.path`.
+Isolated startup excludes target cwd, `PYTHONPATH` and site startup. Imports
+resolve from the captured closure or the selected interpreter's standard-library
+and builtin namespaces; undeclared names cannot fall through to third-party
+files in interpreter search directories. Standard-runtime namespaces, including
+their submodules and extension modules, remain part of the trusted interpreter.
+All undeclared data reads through `engine.read_asset` reject; that accessor
+requires an exact manifest path and returns immutable bytes.
+
+The loader separates developer stdout diagnostics from bounded JSON protocol
+frames. Its initial capture read uses the exact encoded length supplied by the
+engine, including repeated metadata, base64 padding and JSON escaping expansion.
+Captured bytes, path counts and request limits still apply before serialization.
+Its internal transport recognizes only package identity, original
+request lookup, start and retained-run inspection operation names. Typed engine
+payload validation, independently verified controller provenance, generated
+manifest records and the usable invocation route remain outstanding. A transport
+callback is not admission evidence or engine/provider authority. The consumer
+Python is trusted developer code: dependency containment is not a sandbox against
+malicious code or arbitrary filesystem/process operations performed by that code.
+
+The primitive reuses the existing engine process guardian and an owned context
+for cleanup. Cancellation, protocol rejection and Python leader exit terminate
+the owned process group, including ordinary staging children that inherit the
+protocol or diagnostic pipes. Linux also adopts and reaps descendants through
+the existing guardian. Its documented macOS limitation for detached process trees
+still applies. A bounded wait limits inherited-pipe cleanup; the primitive adds
+no separate process supervisor and does not retry interrupted host effects.
+
+The consumer owns its durable pre-admission journal,
 configuration single writer and uncertain-effect decisions. The protocol must
 retain the original request, source and derived-package identities and query the
 original request before replay; it must not automatically restage, replenish

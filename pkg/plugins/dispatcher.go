@@ -75,6 +75,7 @@ type HostDispatcherManifest struct {
 	ProtocolVersion int            `json:"protocol_version"`
 	Skill           string         `json:"skill"`
 	Entrypoint      string         `json:"entrypoint"`
+	ModuleRoot      string         `json:"module_root"`
 	Entries         []PackageEntry `json:"entries"`
 }
 
@@ -101,7 +102,7 @@ func (p *CapturedPackage) DispatcherManifest(name string) (*HostDispatcherManife
 	for _, dependency := range d.Dependencies {
 		roots[dependency] = p.files[dependency].mode.IsDir()
 	}
-	manifest := &HostDispatcherManifest{Version: 1, ProtocolVersion: d.ProtocolVersion, Skill: skill.Name, Entrypoint: d.Entrypoint, Entries: []PackageEntry{}}
+	manifest := &HostDispatcherManifest{Version: 1, ProtocolVersion: d.ProtocolVersion, Skill: skill.Name, Entrypoint: d.Entrypoint, ModuleRoot: path.Dir(d.Entrypoint), Entries: []PackageEntry{}}
 	for _, entry := range p.manifest.Entries {
 		selected := entry.Path == d.Entrypoint
 		for root, directory := range roots {
