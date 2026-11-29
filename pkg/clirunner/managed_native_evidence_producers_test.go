@@ -79,16 +79,19 @@ func validateNativeProducerEvidence(rows []nativeEvidenceRow) error {
 			}
 		}
 		if counter := d.Counter; counter != nil {
-			sdk := counter.Profile != ""
+			// SDK cost records carry identity/total fields absent from generic/skill
+			// UsageObservation highwaters. Classification precedes the origin join.
+			sdkFields := counter.Profile != "" || counter.Session != "" || counter.Model != "" || counter.Invocation != "" || counter.Receipt != "" || counter.TotalUSD != nil
+			sdk := sdkFields
 			genericSession := false
 			for key, actual := range records {
-				if !strings.HasPrefix(key, row.Phase+"/usage-invocation/") || actual.Provider != "claude-sdk" || actual.RunID != row.SourceID || actual.SessionID == "" {
+				if !strings.HasPrefix(key, row.Phase+"/usage-invocation/") || actual.Provider != "claude-sdk" || actual.SessionID == "" {
 					continue
 				}
 				// Generic/skill highwaters use worker/session keys and session scope;
 				// SDK cost baselines retain a session/profile key even if Profile is lost.
 				generic := "claude-sdk\x00" + actual.Worker + "\x00" + actual.SessionID
-				if counter.Profile == "" && counter.Scope == "session" && (row.Key == generic || counter.CounterBasis != "" && row.Key == generic+"\x00"+counter.CounterBasis) {
+				if !sdkFields && actual.RunID == row.SourceID && counter.Scope == "session" && (row.Key == generic || counter.CounterBasis != "" && row.Key == generic+"\x00"+counter.CounterBasis) {
 					genericSession = true
 					continue
 				}
@@ -356,7 +359,7 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 			}
 		})
 	}
-	for _, mode := range []string{"foreign-counter-session", "foreign-counter-invocation", "missing-counter-total", "missing-counter-profile", "wrong-checkpoint-count", "missing-table", "duplicate-phase", "reordered-table"} {
+	for _, mode := range []string{"foreign-counter-session", "foreign-counter-invocation", "missing-counter-total", "missing-counter-profile", "foreign-counter-origin", "empty-counter-origin", "missing-profile-foreign-origin", "missing-profile-empty-origin", "wrong-checkpoint-count", "missing-table", "duplicate-phase", "reordered-table"} {
 		t.Run(mode, func(t *testing.T) {
 			encoded, _ := json.Marshal(collector.rows)
 			var bad []nativeEvidenceRow
@@ -375,6 +378,14 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 						row.Document.Counter.TotalUSD = nil
 					case "missing-counter-profile":
 						row.Document.Counter.Profile = ""
+					case "foreign-counter-origin":
+						row.SourceID = "foreign"
+					case "empty-counter-origin":
+						row.SourceID = ""
+					case "missing-profile-foreign-origin":
+						row.Document.Counter.Profile, row.SourceID = "", "foreign"
+					case "missing-profile-empty-origin":
+						row.Document.Counter.Profile, row.SourceID = "", ""
 					}
 				}
 				if row.Kind == "store-checkpoint" && row.Phase == "settled-after" {
@@ -436,6 +447,66 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 			}
 			if err := validateNativeEvidence(valid); err != nil {
 				t.Fatal("valid highwater rejected by unrelated invocation", err)
+			}
+		})
+	}
+	for _, basis := range []string{"", workflows.ClaudeChildUsageBasis} {
+		name := "actual-generic-counter"
+		if basis != "" {
+			name = "actual-skill-counter"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			run := &workflows.Run{ID: "actual-producer", Status: workflows.RunStatusQueued, Version: 1, Jobs: map[string]workflows.JobExecution{}}
+			if err := store.Admit(t.Context(), run, workflows.Snapshot{}); err != nil {
+				t.Fatal(err)
+			}
+			id := workflows.UsageIdentity{ID: "actual-A", RunID: run.ID, Kind: "worker", WorkerID: "worker-A", Provider: "claude-sdk", Model: "claude-sonnet-4-6", SessionID: "session-A"}
+			other := id
+			other.ID, other.WorkerID, other.SessionID = "actual-B", "worker-B", id.WorkerID
+			for _, actual := range []workflows.UsageIdentity{id, other} {
+				if err := store.BeginUsage(t.Context(), actual); err != nil {
+					t.Fatal(err)
+				}
+			}
+			update := workflows.UsageUpdate{CounterBasis: basis, Provider: id.Provider, Model: id.Model, SessionID: id.SessionID, Final: true, Usage: map[string]any{"total": map[string]any{"input_tokens": 16, "output_tokens": 3, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}, CostUSD: 0.125}
+			if err := store.ObserveUsage(t.Context(), id, update); err != nil {
+				t.Fatal(err)
+			}
+			capture := newManagedNativeEvidence(t, root)
+			defer managedNativeCollectors.Delete(root)
+			capture.observe("actual-producer", store, run.ID)
+			if capture.err != nil {
+				t.Fatal(capture.err)
+			}
+			counters, invocations := 0, 0
+			for _, row := range capture.rows {
+				if row.Kind == "usage-invocation" {
+					invocations++
+				}
+				if row.Kind != "session-counter" {
+					continue
+				}
+				counters++
+				key := "claude-sdk\x00worker-A\x00session-A"
+				if basis != "" {
+					key += "\x00" + workflows.ClaudeChildUsageBasis
+				}
+				c := row.Document.Counter
+				if row.SourceID != run.ID || row.Key != key || c == nil || c.Profile != "" || c.Scope != "session" || c.CounterBasis != basis || c.InputTokens == nil || *c.InputTokens != 16 || c.OutputTokens == nil || *c.OutputTokens != 3 || c.CostUSD == nil || *c.CostUSD != 0.125 {
+					t.Fatal("actual producer highwater lost", row)
+				}
+			}
+			if counters != 1 || invocations != 2 {
+				t.Fatal("actual colliding producer rows missing", counters, invocations)
+			}
+			if err := validateNativeEvidence(capture.rows); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
