@@ -258,8 +258,8 @@ func TestPluginFixtureSelectedSkillRawYAMLRejectsValueChanges(t *testing.T) {
 }
 
 func TestPluginFixtureSelectedSkillRawYAMLIsDurable(t *testing.T) {
-	const authored = `{large: 9007199254740993, maximum: 18446744073709551615, nested: [{"true": current, values: [true, null, 0.1, 1.5e2, -2]}]}`
-	const expected = `{"large":9007199254740993,"maximum":18446744073709551615,"nested":[{"true":"current","values":[true,null,0.1,150,-2]}]}`
+	const authored = `{integers: [012, -012, +012, 0o12, -0o12, 0xA, -0xA, 0b1010, -0b1010, 1_000, 0_12, 0o1_2], large: 9007199254740993, maximum: 18446744073709551615, nested: [{octals: [012, -012], "true": current, values: [true, null, 0.1, 1.5e2, -2]}]}`
+	const expected = `{"integers":[10,-10,10,10,-10,10,-10,10,-10,1000,10,10],"large":9007199254740993,"maximum":18446744073709551615,"nested":[{"octals":[10,-10],"true":"current","values":[true,null,0.1,150,-2]}]}`
 	for _, provider := range []string{"claude-sdk", "codex-app-server"} {
 		t.Run(provider, func(t *testing.T) {
 			events, arguments := strings.Replace(fixtureSkillPair, "{fixture: invocation}", authored, 1), "exact"

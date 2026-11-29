@@ -146,7 +146,17 @@ func fixtureSkillRawNode(node *yaml.Node) error {
 			encoded, err := json.Marshal(value)
 			// Compare exact values, not float64 conversions: the YAML resolver
 			// falls back to float64 even for integers overflowing uint64.
-			authored, ok := new(big.Rat).SetString(strings.ReplaceAll(node.Value, "_", ""))
+			literal := strings.ReplaceAll(node.Value, "_", "")
+			authored, ok := new(big.Rat).SetString(literal)
+			if node.Tag == "!!int" {
+				// Match yaml.v3's base-zero integer semantics, including legacy
+				// octal. Rat.SetString treats a bare leading zero as decimal.
+				integer, exact := new(big.Int).SetString(literal, 0)
+				ok = exact
+				if exact {
+					authored = new(big.Rat).SetInt(integer)
+				}
+			}
 			transported, valid := new(big.Rat).SetString(string(encoded))
 			if err != nil || !ok || !valid || authored.Cmp(transported) != 0 {
 				return fmt.Errorf("skill-events raw number changes value in JSON transport")
