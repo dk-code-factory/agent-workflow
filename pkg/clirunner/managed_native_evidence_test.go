@@ -532,6 +532,12 @@ func (c *managedNativeEvidence) conversation(state *workflows.ConversationState)
 	c.fail(c.add(nativeEvidenceRow{Kind: "conversation", Conversation: safe}))
 }
 
+type nativeEvidenceRunner struct{ *Runner }
+
+func (r *nativeEvidenceRunner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit func(workflows.ProviderEvent)) (workflows.SessionResult, error) {
+	return managedFixtureRunTurn(ctx, r.Runner, req, emit)
+}
+
 // Transparent fixture-local observation. Body/headers are never retained in
 // records; bounded bytes are decoded into an explicit whitelist then discarded.
 type nativeEvidenceBuffer struct {

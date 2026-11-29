@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,6 +47,9 @@ func containerWorkloadCommand(ctx context.Context, argv []string) (*exec.Cmd, fu
 func openContainerImage(path, expected string, size int64) (*os.File, error) {
 	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK, Resolve: unix.RESOLVE_NO_SYMLINKS})
 	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return nil, &managedContainerAliasError{digest: expected, size: size, cause: err}
+		}
 		return nil, err
 	}
 	file := os.NewFile(uintptr(fd), "managed-container-image")
