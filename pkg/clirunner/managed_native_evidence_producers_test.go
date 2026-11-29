@@ -67,19 +67,37 @@ func validateNativeProducerEvidence(rows []nativeEvidenceRow) error {
 			if task := a.Task; task != nil {
 				turn := records[row.Phase+"/attempt/"+a.Message]
 				parent := records[row.Phase+"/attempt/"+task.Parent]
-				if a.Worker != "" || task.Attempt.ID != a.Message || task.Parent == "" || len(task.ConversationSHA) != 64 || len(task.PersistedSHA) != 64 || task.Deadline.IsZero() || turn == nil || parent == nil || parent.Conversation == nil || task.Attempt.Run != turn.Run || !task.Attempt.Started.Equal(a.Started) || !turn.Started.Equal(a.Started) || !parent.Conversation.Deadline.Equal(task.Deadline) {
+				if a.Worker != "" || task.Attempt.ID != a.Message || task.Parent == "" || len(task.ConversationSHA) != 64 || len(task.PersistedSHA) != 64 || task.Deadline.IsZero() || turn == nil || parent == nil || parent.Conversation == nil || task.Attempt.Run != turn.Run || parent.Run != turn.Run || !task.Attempt.Started.Equal(a.Started) || !turn.Started.Equal(a.Started) || !parent.Conversation.Deadline.Equal(task.Deadline) {
 					return errors.New("original conversation admission lacks actual parent/turn/deadline join")
 				}
 			} else {
 				message := records[row.Phase+"/message/"+a.Message]
 				worker := records[row.Phase+"/worker/"+a.Worker]
-				if a.Worker == "" || message == nil || worker == nil || message.Worker != a.Worker || !message.Started.Equal(a.Started) {
+				if a.Worker == "" || message == nil || worker == nil || message.Worker != a.Worker || !message.Started.Equal(a.Started) || worker.Remaining != nil && *worker.Remaining > *a.Ceiling {
 					return errors.New("original worker admission lacks actual message/worker join")
 				}
 			}
 		}
-		if counter := d.Counter; counter != nil && counter.Profile != "" {
-			if row.SourceID == "" || counter.Session == "" || counter.Model == "" || counter.Invocation == "" || counter.Receipt == "" || counter.TotalUSD == nil || *counter.TotalUSD < 0 || row.Key != "claude-sdk\x00"+counter.Session+"\x00"+counter.Profile {
+		if counter := d.Counter; counter != nil {
+			sdk := counter.Profile != ""
+			for key, actual := range records {
+				if !strings.HasPrefix(key, row.Phase+"/usage-invocation/") || actual.Provider != "claude-sdk" || actual.RunID != row.SourceID || actual.SessionID == "" {
+					continue
+				}
+				// Generic/skill highwaters use worker/session keys and session scope;
+				// SDK cost baselines retain a session/profile key even if Profile is lost.
+				generic := "claude-sdk\x00" + actual.Worker + "\x00" + actual.SessionID
+				if counter.Profile == "" && counter.Scope == "session" && (row.Key == generic || counter.CounterBasis != "" && row.Key == generic+"\x00"+counter.CounterBasis) {
+					continue
+				}
+				if strings.HasPrefix(row.Key, "claude-sdk\x00"+actual.SessionID+"\x00") {
+					sdk = true
+				}
+			}
+			if !sdk {
+				continue
+			}
+			if row.SourceID == "" || counter.Profile == "" || counter.Session == "" || counter.Model == "" || counter.Invocation == "" || counter.Receipt == "" || counter.TotalUSD == nil || *counter.TotalUSD < 0 || row.Key != "claude-sdk\x00"+counter.Session+"\x00"+counter.Profile {
 				return errors.New("SDK session baseline identity/value mismatch")
 			}
 			invocation := records[row.Phase+"/usage-invocation/"+counter.Invocation]
@@ -116,11 +134,20 @@ func TestManagedNativeEvidenceOriginalAdmissionProducers(t *testing.T) {
 	if err := validateNativeEvidence(rows); err != nil {
 		t.Fatal(err)
 	}
+	for _, remaining := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("remaining-%d", remaining), func(t *testing.T) {
+			valid := makeRows()
+			valid[1].Document.Remaining = &remaining
+			if err := validateNativeEvidence(valid); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	raw, err := json.Marshal(rows)
 	if err != nil || strings.Contains(string(raw), "SECRET_") {
 		t.Fatal("original admission leaked payload", err)
 	}
-	for _, mode := range []string{"foreign-message", "foreign-worker", "missing-boundary", "missing-ceiling", "foreign-start"} {
+	for _, mode := range []string{"foreign-message", "foreign-worker", "missing-boundary", "missing-ceiling", "foreign-start", "excess-remaining"} {
 		t.Run(mode, func(t *testing.T) {
 			bad := makeRows()
 			a := bad[2].Document.Admission.Original
@@ -135,6 +162,9 @@ func TestManagedNativeEvidenceOriginalAdmissionProducers(t *testing.T) {
 				a.Ceiling = nil
 			case "foreign-start":
 				a.Started = a.Started.Add(time.Second)
+			case "excess-remaining":
+				remaining := 3
+				bad[1].Document.Remaining = &remaining
 			}
 			if validateNativeEvidence(bad) == nil {
 				t.Fatal("broken original admission accepted")
@@ -149,20 +179,31 @@ func TestManagedNativeEvidenceOriginalAdmissionProducers(t *testing.T) {
 	conversationRows := func() []nativeEvidenceRow {
 		return []nativeEvidenceRow{
 			{Kind: "attempt", Phase: "joined", SourceID: "message", Document: &nativeEvidenceDocument{Run: "run", Started: started}},
-			{Kind: "attempt", Phase: "joined", SourceID: "parent", Document: &nativeEvidenceDocument{Conversation: &nativeEvidenceConversation{Calls: 1, MaxCalls: 3, Deadline: started.Add(time.Hour)}}},
+			{Kind: "attempt", Phase: "joined", SourceID: "parent", Document: &nativeEvidenceDocument{Run: "run", Conversation: &nativeEvidenceConversation{Calls: 1, MaxCalls: 3, Deadline: started.Add(time.Hour)}}},
 			{Kind: "usage-observation", Phase: "joined", SourceID: "message", Document: project()},
 		}
 	}
 	if err = validateNativeEvidence(conversationRows()); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"foreign-parent", "changed-deadline", "missing-conversation-hash"} {
+	t.Run("parent-calls-advanced", func(t *testing.T) {
+		valid := conversationRows()
+		valid[1].Document.Conversation.Calls++
+		if err := validateNativeEvidence(valid); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, mode := range []string{"foreign-parent", "foreign-parent-run", "missing-parent-run", "changed-deadline", "missing-conversation-hash"} {
 		t.Run(mode, func(t *testing.T) {
 			bad := conversationRows()
 			a := bad[2].Document.Admission.Original.Task
 			switch mode {
 			case "foreign-parent":
 				a.Parent = "foreign"
+			case "foreign-parent-run":
+				bad[1].Document.Run = "foreign-run"
+			case "missing-parent-run":
+				bad[1].Document.Run = ""
 			case "changed-deadline":
 				a.Deadline = a.Deadline.Add(time.Second)
 			case "missing-conversation-hash":
@@ -200,10 +241,44 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 	// Resume uncertainty is represented by a second read of unchanged real SQL,
 	// never a synthesized completed/zero charge or a fabricated SDK UUID.
 	collector.observe("unknown-after", store, run.ID)
+	unknownSummary := func(summary workflows.UsageSummary) bool {
+		return summary.InputTokens == nil && summary.OutputTokens == nil && !summary.Complete && summary.CostUSD == nil && !summary.CostComplete
+	}
+	summaries := 0
 	for _, row := range collector.rows {
-		if row.Summary != nil && (row.Summary.InputTokens != nil || row.Summary.OutputTokens != nil || row.Summary.Complete) {
-			t.Fatal("unknown summary inflated", row.Summary)
+		if row.Summary != nil {
+			summaries++
+			if !unknownSummary(*row.Summary) {
+				t.Fatal("unknown summary inflated", row.Phase, row.Summary)
+			}
 		}
+	}
+	if summaries != 2 {
+		t.Fatal("repeated unknown summaries missing", summaries)
+	}
+	for _, mode := range []string{"known-zero-subtotal", "fabricated-zero-total", "fabricated-cost-complete", "fabricated-complete-zero-total"} {
+		t.Run(mode, func(t *testing.T) {
+			zero := 0.0
+			for _, row := range collector.rows {
+				if row.Summary == nil {
+					continue
+				}
+				candidate := *row.Summary
+				switch mode {
+				case "known-zero-subtotal":
+					candidate.KnownCostUSD = &zero
+				case "fabricated-zero-total":
+					candidate.CostUSD = &zero
+				case "fabricated-cost-complete":
+					candidate.CostComplete = true
+				case "fabricated-complete-zero-total":
+					candidate.CostUSD, candidate.CostComplete = &zero, true
+				}
+				if unknownSummary(candidate) != (mode == "known-zero-subtotal") {
+					t.Fatal("unknown total/subtotal distinction lost", row.Phase, candidate)
+				}
+			}
+		})
 	}
 	db, err := sql.Open("sqlite", filepath.Join(root, "state", "state.db"))
 	if err != nil {
@@ -245,7 +320,40 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 	if counterCount != 1 || markers != 3 {
 		t.Fatal("baseline observation/absence missing", counterCount, markers)
 	}
-	for _, mode := range []string{"foreign-counter-session", "foreign-counter-invocation", "missing-counter-total", "wrong-checkpoint-count", "missing-table", "duplicate-phase", "reordered-table"} {
+	for _, basis := range []string{"", workflows.ClaudeChildUsageBasis} {
+		name := "profileless-generic-counter"
+		if basis != "" {
+			name = "profileless-skill-counter"
+		}
+		t.Run(name, func(t *testing.T) {
+			observation := workflows.UsageObservation{Scope: "session", CounterBasis: basis}
+			encoded, err := json.Marshal(observation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			document, err := projectNativeDocument(encoded, "session-counter")
+			if err != nil {
+				t.Fatal(err)
+			}
+			genericKey := identity.Provider + "\x00" + identity.WorkerID + "\x00" + identity.SessionID
+			if basis != "" {
+				genericKey += "\x00" + basis
+			}
+			valid := []nativeEvidenceRow{{Kind: "session-counter", Phase: "settled-after", SourceID: run.ID, Key: genericKey, Document: document}}
+			for _, row := range collector.rows {
+				if row.Kind == "usage-invocation" && row.Phase == "settled-after" {
+					valid = append(valid, row)
+				}
+			}
+			if len(valid) != 2 {
+				t.Fatal("actual usage join missing", len(valid))
+			}
+			if err := validateNativeEvidence(valid); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, mode := range []string{"foreign-counter-session", "foreign-counter-invocation", "missing-counter-total", "missing-counter-profile", "wrong-checkpoint-count", "missing-table", "duplicate-phase", "reordered-table"} {
 		t.Run(mode, func(t *testing.T) {
 			encoded, _ := json.Marshal(collector.rows)
 			var bad []nativeEvidenceRow
@@ -262,6 +370,8 @@ func TestManagedNativeEvidenceSessionCounterAndUnknownPhases(t *testing.T) {
 						row.Document.Counter.Invocation = "foreign"
 					case "missing-counter-total":
 						row.Document.Counter.TotalUSD = nil
+					case "missing-counter-profile":
+						row.Document.Counter.Profile = ""
 					}
 				}
 				if row.Kind == "store-checkpoint" && row.Phase == "settled-after" {
