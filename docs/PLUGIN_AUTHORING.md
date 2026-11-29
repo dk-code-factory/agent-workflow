@@ -625,7 +625,21 @@ authored `result` fields cannot supply it. Business text remains separate from
 full original child output evidence. One parent dispatch consumes one real child
 permit/tool row; reopening completed work cannot authorize or dispatch again.
 This is deterministic fixture evidence, not a claim that a native child ran.
-Parent continuations and lost-completion recovery remain follow-up work.
+A later parent turn uses exactly one `terminal: {session: current, raw: <result>}`
+child event, with no parent skill events or replayed child observations. This
+requires the complete original child ledger and same retained session; it emits
+no permit, lifecycle or child completion. Its raw result supplies that turn's
+parent usage plus cumulative modelUsage and cost. Original80/15/$0.000465 then
+96/18/$0.000558 retains the latter total and charges only16/3/$0.000093 for the
+continuation. Replaying an original durable receipt deduplicates under its original
+invocation identity; older totals supplied as a new turn conflict with highwater.
+The result requires `subtype: success` and boolean `is_error: false`; failed or
+malformed terminals still retain observed known charges and an incomplete hold.
+
+The real controller can reconcile a lost local completion write only for its
+original running message, full retained lifecycle/output and complete original
+accounting. Failed originals and later uncertain turns keep their holds; an older
+successful child cannot authorize another dispatch or heal a later turn.
 
 Supported operation ports are `agent/run`, `command/run`, the controller effects
 (`workspace/create`, `workspace/snapshot`, `workspace/integrate`, `git/commit`,

@@ -85,6 +85,10 @@ func observeSkillUsageTx(ctx context.Context, tx *sql.Tx, identity UsageIdentity
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	// Compare the supplied counters before retaining known partial floors. A
+	// floor can raise a decreased counter, but cannot make its reset safe.
+	decreased := func(now, before *int64) bool { return now != nil && before != nil && *now < *before }
+	conflict := previous.CounterReset || decreased(observation.InputTokens, previous.InputTokens) || decreased(observation.CachedInputTokens, previous.CachedInputTokens) || decreased(observation.OutputTokens, previous.OutputTokens)
 	// Preserve already-reported invocation partials when a later cumulative
 	// receipt omits or understates a field. Derive the original session baseline
 	// by removing this invocation's prior delta from the session highwater.
@@ -121,7 +125,6 @@ func observeSkillUsageTx(ctx context.Context, tx *sql.Tx, identity UsageIdentity
 	retainFloor(&observation.InputTokens, previous.InputTokens, prior.DeltaInputTokens, partial.InputTokens)
 	retainFloor(&observation.CachedInputTokens, previous.CachedInputTokens, prior.DeltaCachedInputTokens, partial.CachedInputTokens)
 	retainFloor(&observation.OutputTokens, previous.OutputTokens, prior.DeltaOutputTokens, partial.OutputTokens)
-	conflict := previous.CounterReset
 	delta := func(now **int64, before, charged *int64) *int64 {
 		if *now == nil {
 			*now = before

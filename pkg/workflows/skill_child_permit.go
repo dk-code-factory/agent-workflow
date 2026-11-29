@@ -97,11 +97,6 @@ func completeSkillChildTx(ctx context.Context, tx *sql.Tx, worker Worker, messag
 		return fmt.Errorf("original native child durable permit is missing")
 	}
 	permit := worker.SkillChildPermits[0]
-	// A subsequent completed continuation retains the original child row. It
-	// must not manufacture another permit or another original completion.
-	if permit.InvocationID != messageID {
-		return nil
-	}
 	var raw []byte
 	var usage UsageObservation
 	if err := tx.QueryRowContext(ctx, "SELECT record FROM usage_observations WHERE invocation_id=? AND observation_key='final'", messageID).Scan(&raw); err != nil {
@@ -112,6 +107,11 @@ func completeSkillChildTx(ctx context.Context, tx *sql.Tx, worker Worker, messag
 	}
 	if usage.CounterBasis != ClaudeChildUsageBasis || !usage.Complete || usage.CostIncomplete || usage.CounterReset {
 		return fmt.Errorf("original native child accounting remains incomplete")
+	}
+	// Every current turn must settle its own accounting. A later continuation
+	// retains the completed original child row without completing it again.
+	if permit.InvocationID != messageID {
+		return nil
 	}
 	var record ToolCallRecord
 	if err := tx.QueryRowContext(ctx, "SELECT record FROM tool_calls WHERE run_id=? AND invocation_id=? AND call_id=?", worker.RunID, messageID, permit.CallID).Scan(&raw); err != nil {

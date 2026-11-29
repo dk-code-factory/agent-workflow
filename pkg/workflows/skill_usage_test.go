@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -82,6 +83,67 @@ func TestSkillUsageCounterConflictCommitsKnownChargesBeforeReturningFailure(t *t
 	var counter UsageObservation
 	if err := json.Unmarshal(raw, &counter); err != nil || *counter.InputTokens != 80 || *counter.CostUSD != 0.000465 || !counter.CounterReset {
 		t.Fatal("durable highwater was lowered", counter, err)
+	}
+}
+
+func TestSkillUsagePartialFloorCannotHideSuppliedTokenReset(t *testing.T) {
+	for _, field := range []string{"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "missing-output"} {
+		t.Run(field, func(t *testing.T) {
+			s, run := executionStore(t)
+			first := childUsageIdentity(t, s, run.ID, "earlier-turn")
+			original := childUsage(96, 18, 0.000558)
+			total := original.Usage["total"].(map[string]any)
+			total["cache_read_input_tokens"], total["cache_creation_input_tokens"] = 8, 4
+			if err := s.ObserveUsage(t.Context(), first, original); err != nil {
+				t.Fatal(err)
+			}
+			later := childUsageIdentity(t, s, run.ID, "later-turn")
+			partial := UsageUpdate{Key: "actual-parent", Usage: map[string]any{"input_tokens": 16, "output_tokens": 3, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 1}, Incomplete: true}
+			if err := s.ObserveUsage(t.Context(), later, partial); err != nil {
+				t.Fatal(err)
+			}
+			changed := childUsage(96, 18, 0.000558)
+			counters := changed.Usage["total"].(map[string]any)
+			counters["cache_read_input_tokens"], counters["cache_creation_input_tokens"] = 8, 4
+			if field == "missing-output" {
+				delete(counters, "output_tokens")
+			} else {
+				counters[field] = counters[field].(int) - 1
+			}
+			wantConflict := field != "missing-output"
+			if err := s.ObserveUsage(t.Context(), later, changed); wantConflict && !errors.Is(err, ErrUsageCounterConflict) || !wantConflict && err != nil {
+				t.Fatal("partial floor hid reset or missing count became a reset", field, err)
+			}
+			reopened, err := OpenSQLite(s.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			report, err := reopened.Usage(t.Context(), run.ID)
+			if err != nil || len(report.Invocations) != 2 || report.Invocations[1].ID != later.ID || report.Summary.Overflow || report.Summary.Complete || report.Summary.CostComplete || report.Summary.CostUSD != nil || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD != 0.000558 {
+				encoded, encodeErr := json.Marshal(report)
+				t.Fatal(string(encoded), err, encodeErr)
+			}
+			if wantConflict && (report.Summary.InputTokens != nil || report.Summary.CachedInputTokens != nil || report.Summary.OutputTokens != nil || report.Summary.CostUSD != nil) || !wantConflict && (report.Summary.InputTokens == nil || *report.Summary.InputTokens != 127 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 21) {
+				encoded, encodeErr := json.Marshal(report)
+				t.Fatal("reset aggregate became known or nonreset floor changed", string(encoded), encodeErr)
+			}
+			final := report.Invocations[1].Observations["final"]
+			if final.CounterReset != wantConflict || final.Complete || !final.CostIncomplete || final.InputTokens == nil || *final.InputTokens != 127 || final.CachedInputTokens == nil || *final.CachedInputTokens != 10 || final.OutputTokens == nil || *final.OutputTokens != 21 || final.DeltaInputTokens == nil || *final.DeltaInputTokens != 19 || final.DeltaCachedInputTokens == nil || *final.DeltaCachedInputTokens != 2 || final.DeltaOutputTokens == nil || *final.DeltaOutputTokens != 3 {
+				encoded, encodeErr := json.Marshal(final)
+				t.Fatal("known original floor/delta/conflict did not survive", string(encoded), encodeErr)
+			}
+			if err := reopened.ObserveUsage(t.Context(), first, original); err != nil {
+				t.Fatal("original receipt lost deduplication after conflict", err)
+			}
+			if err := reopened.ObserveUsage(t.Context(), later, changed); wantConflict && !errors.Is(err, ErrUsageCounterConflict) || !wantConflict && err != nil {
+				t.Fatal("conflicting receipt replay changed disposition", err)
+			}
+			after, err := reopened.Usage(t.Context(), run.ID)
+			if err != nil || !reflect.DeepEqual(report, after) {
+				t.Fatal("original or conflicting receipt replay changed retained charges", report, after, err)
+			}
+		})
 	}
 }
 
