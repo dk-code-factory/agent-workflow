@@ -329,6 +329,14 @@ func (f *fixtureNative) RunTurn(ctx context.Context, q workflows.SessionRequest,
 	if err == nil {
 		err = f.emitSkillEvents(ctx, q, session, op.SkillEvents, emit)
 	}
+	if err == nil && (len(op.SkillChildEvents) != 0 || q.Skill != nil && len(q.Skill.Children) != 0) {
+		var accounting map[string]any
+		accounting, err = f.emitChildEvents(ctx, q, session, op.SkillChildEvents, emit)
+		op.Result = cloneFixtureMap(op.Result)
+		for key, value := range accounting {
+			op.Result[key] = value
+		}
+	}
 	status := workflows.RunStatusSucceeded
 	if err != nil {
 		status = workflows.RunStatusFailed

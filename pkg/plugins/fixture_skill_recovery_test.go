@@ -33,7 +33,7 @@ func prepareSkillFixture(t *testing.T, root string) (*fixtureEngine, *workflows.
 	if err = os.Mkdir(workspace, 0700); err != nil {
 		t.Fatal(err)
 	}
-	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(source.test.Runtime), skillProfile: source.test.SkillProfile}, Actions: ports, Boundary: ports, ResolveSkillPackage: ResolveSkillPackage}
+	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureSkillConfig(source.test.Runtime, source.test.SkillProfile), skillProfile: source.test.SkillProfile}, Actions: ports, Boundary: ports, ResolveSkillPackage: ResolveSkillPackage}
 	e.Capacity = &workflows.Capacity{Slots: e.Slots}
 	engine := &fixtureEngine{dir: dir, executor: e, ports: ports}
 	e.RoleRunner = func(raw json.RawMessage) (workflows.AgentRunner, error) { return engine.restore(raw) }
@@ -52,7 +52,7 @@ func prepareSkillFixture(t *testing.T, root string) (*fixtureEngine, *workflows.
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := e.Prepare(t.Context(), workflows.RunRequest{Ref: admission.Binding.Workflow, Package: admission, Inputs: source.test.Inputs})
+	run, err := e.Prepare(t.Context(), workflows.RunRequest{Ref: admission.Binding.Workflow, Package: admission, Inputs: source.test.Inputs, Secrets: source.test.Secrets})
 	if err != nil {
 		t.Fatal(err)
 	}

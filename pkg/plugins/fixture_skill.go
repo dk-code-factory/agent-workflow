@@ -36,11 +36,14 @@ func fixtureSkillProfile(provider string) string {
 // native preflight. They attest fixture control flow, never provider support.
 func (f *fixtureNative) AdmitSkillTask(plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) {
 	provider := f.config.Agents[f.NativeTaskRole()].Provider
-	if f.skillProfile == "" || f.skillProfile != fixtureSkillProfile(provider) || !reflect.DeepEqual(f.config, fixtureConfig(provider)) {
+	if f.skillProfile == "" || !validFixtureSkillProfile(provider, f.skillProfile) || !reflect.DeepEqual(f.config, fixtureSkillConfig(provider, f.skillProfile)) {
 		return nil, fmt.Errorf("selected skill requires an explicit compatible synthetic skill-profile")
 	}
 	if plan == nil || plan.Version != workflows.SkillAdmissionVersion || plan.Binding.Version != workflows.SkillAdmissionVersion || plan.Binding.Assets == nil || plan.Model == "" || !filepath.IsAbs(plan.Workspace) {
 		return nil, fmt.Errorf("fixture skill requires a pinned model, workspace and admitted binding")
+	}
+	if f.skillProfile == fixtureChildProfile {
+		return admitFixtureChild(plan)
 	}
 	if len(plan.Children) != 0 || plan.Effort != "" || plan.ResolvedEffort != "" || len(plan.EffectiveTools) != 0 || provider == "codex-app-server" && plan.Arguments != "" {
 		return nil, fmt.Errorf("unsupported fixture skill child, effort, authority or Codex arguments")
@@ -48,6 +51,15 @@ func (f *fixtureNative) AdmitSkillTask(plan *workflows.SkillInvocation) (*workfl
 	if plan.Profile == "" && plan.ContinuationRequiresEvidence || plan.Profile != "" && (plan.Profile != f.skillProfile || !plan.ContinuationRequiresEvidence) {
 		return nil, fmt.Errorf("retained fixture skill profile changed")
 	}
+	admitted, err := copyFixtureSkill(plan)
+	if err != nil {
+		return nil, err
+	}
+	admitted.Profile, admitted.ContinuationRequiresEvidence = f.skillProfile, true
+	return admitted, nil
+}
+
+func copyFixtureSkill(plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) {
 	// Own all retained slices and assets; admission must not rewrite its input.
 	raw, err := json.Marshal(plan)
 	if err != nil {
@@ -57,7 +69,6 @@ func (f *fixtureNative) AdmitSkillTask(plan *workflows.SkillInvocation) (*workfl
 	if err = json.Unmarshal(raw, &admitted); err != nil {
 		return nil, err
 	}
-	admitted.Profile, admitted.ContinuationRequiresEvidence = f.skillProfile, true
 	return &admitted, nil
 }
 
