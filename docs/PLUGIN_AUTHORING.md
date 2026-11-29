@@ -505,9 +505,38 @@ skills before dispatch. Their separate synthetic profile requires its typed
 task-policy receipt; selected-skill events and model output cannot supply or
 widen that native tool grant.
 
-Reusable/catalog recovery qualification and scripted child authorization,
-lifecycle and accounting coverage are separate follow-up work. This fixture
-contract does not admit child events or certify those scenarios.
+Supplied inputs can also select an explicit local package by its captured digest:
+
+```yaml
+inputs:
+  selected:
+    package:
+      root: /absolute/path/to/synthetic-plugin
+      digest: <captured-package-sha256>
+      skill: probe
+```
+
+Resolution uses normal package capture and validates the exact digest, selected
+skill and resource containment. It does not fetch a registry or read host plugin
+installations. A changed package, relative root, unknown skill, symlink or resource
+outside the selected skill directory rejects admission before a worker turn.
+A selected resource must exist within the admitted skill; traversal paths reject.
+
+Reusable workflows and agent catalogs use the interpreter's original captured
+inputs and definitions. Each selected occurrence keeps its own source, model,
+arguments, plan and session; ordinary siblings and unselected iterations receive
+no skill or skill evidence. Reopening before the first selected occurrence uses
+the retained original bytes even when input directories, package roots and source
+workflow definitions have been removed. Later gate/reopen/continuation controls
+keep the original session, evidence and remaining turn allowance. Changing current
+runtime configuration cannot replace the retained synthetic profile, and resuming
+completed work cannot consume another scripted response. Fixture controls never
+delete caller-owned sources; source-removal tests use disposable Go test inputs.
+Retained-byte, manifest, profile, plan, occurrence, session and evidence corruption
+must reject recovery before claiming another turn.
+
+Scripted child authorization, lifecycle and accounting remain separate follow-up
+work. These profiles still reject child delegation and child events.
 
 Supported operation ports are `agent/run`, `command/run`, the controller effects
 (`workspace/create`, `workspace/snapshot`, `workspace/integrate`, `git/commit`,
