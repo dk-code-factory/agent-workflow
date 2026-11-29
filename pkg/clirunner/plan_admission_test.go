@@ -127,13 +127,17 @@ func TestInspectPlanRejectsUnclassifiedSourcesWithoutDigests(t *testing.T) {
 }
 
 func TestInspectPlanKeepsUnsupportedOccurrencesUnadmitted(t *testing.T) {
-	for _, variant := range []string{"skill", "unresolved-catalog", "reusable", "dynamic-model", "condition", "parent-condition", "missing-definition", "missing-instruction", "sdk-version", "unsupported-output", "duplicate", "non-yaml"} {
+	for _, variant := range []string{"skill", "catalog", "unresolved-catalog", "reusable", "dynamic-model", "condition", "parent-condition", "missing-definition", "missing-instruction", "sdk-version", "unsupported-output", "duplicate", "non-yaml"} {
 		t.Run(variant, func(t *testing.T) {
 			request := nativePlanFixture()
 			switch variant {
 			case "skill":
 				replacePlanSource(&request, request.Workflow, func(s string) string {
 					return "on: {workflow_call: {inputs: {selected: {type: skill}}}}\njobs: {review: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, skill: {input: selected, evidence: {invocation: required}}}}]}}\n"
+				})
+			case "catalog":
+				replacePlanSource(&request, request.Workflow, func(s string) string {
+					return strings.Replace(s, "agent: reviewer.yaml", "agent: {select: review, definitions: {review: reviewer.yaml}}", 1)
 				})
 			case "unresolved-catalog":
 				replacePlanSource(&request, request.Workflow, func(s string) string {
@@ -172,6 +176,12 @@ func TestInspectPlanKeepsUnsupportedOccurrencesUnadmitted(t *testing.T) {
 				}
 			}
 			report := inspectTestPlan(t, request)
+			if variant == "catalog" {
+				if !report.Admitted || report.Identity == "" || len(report.Occurrences) != 1 || report.Occurrences[0].CatalogSelection != "review" {
+					t.Fatal("original static catalog scenario did not receive its now-supported binding", report)
+				}
+				return
+			}
 			if variant == "sdk-version" {
 				assertPlanRuntimeUnverified(t, report)
 				if report.Identity == inspectTestPlan(t, nativePlanFixture()).Identity {

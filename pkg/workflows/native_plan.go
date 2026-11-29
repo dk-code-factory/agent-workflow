@@ -2,10 +2,8 @@ package workflows
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path"
-	"sort"
 	"strings"
 )
 
@@ -42,8 +40,8 @@ type NativePlan struct {
 }
 
 // InspectNativePlan only reads supplied memory. Callers must establish that
-// content is nonsecret before exposing its exact source digests. Reusable calls
-// and dynamic selections remain explicitly unresolved here.
+// content is nonsecret before exposing its exact source digests. Static calls
+// and supplied-input catalog choices are resolved without runtime state.
 // Output contracts share a request-wide materialization allowance; over-limit
 // occurrences remain present with the fixed output_materialization_limit reason.
 func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref string, options ...NativePlanSelection) (*NativePlan, error) {
@@ -80,29 +78,12 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	if err != nil || canonical != ref {
 		return nil, fmt.Errorf("invalid_workflow_reference")
 	}
-	data, ok := files[ref]
-	if !ok {
-		return nil, fmt.Errorf("missing_workflow")
-	}
-	w, err := Parse(data)
-	if err != nil {
-		return nil, fmt.Errorf("invalid_workflow")
-	}
-	jobs := make([]string, 0, len(w.Jobs))
-	for id := range w.Jobs {
-		jobs = append(jobs, id)
-	}
-	sort.Strings(jobs)
 	validation := newNativePlanValidation(ctx)
-	if err := validateWorkflow(w, validation.schemas, validation.step, validation.protocol, validation.references, jobs); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
-		}
-		if errors.Is(err, errNativePlanMaterializationLimit) {
-			return nil, errNativePlanMaterializationLimit
-		}
-		return nil, fmt.Errorf("invalid_workflow")
+	closure, err := nativePlanClosure(ctx, files, ref, validation)
+	if err != nil {
+		return nil, err
 	}
+	w := closure[ref]
 	resolved, err := resolveInputs(w.On.WorkflowCall, selection.Inputs, nil)
 	if err != nil {
 		return nil, fmt.Errorf("unresolved_workflow_inputs")
@@ -119,91 +100,9 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	if err != nil {
 		return nil, err
 	}
-	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
-	skillText, err := materialization.skillText.newContext(resolved)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range jobs {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("canceled")
-		}
-		job := w.Jobs[id]
-		coordinate := ref + "/jobs/" + id
-		if job.Uses != "" || job.ForEach != nil || job.Repeat != nil {
-			result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: "unresolved_job_occurrence"})
-			continue
-		}
-		var walk func([]Step, string, bool, string, string, any) error
-		walk = func(steps []Step, prefix string, conditional bool, bindingReason, handler string, parentOutput any) error {
-			for i, step := range steps {
-				if ctx.Err() != nil {
-					return fmt.Errorf("canceled")
-				}
-				position := fmt.Sprintf("%s/%d", prefix, i+1)
-				reason := bindingReason
-				if reason == "" {
-					if containsExpression(reuseBindings(step)) {
-						reason = "unresolved_reuse_bindings"
-					} else if validateReuseBindings(step, expressionContext{}) != nil {
-						reason = "invalid_reuse_bindings"
-					}
-				}
-				if step.Conversation != nil {
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: "unresolved_conversation"})
-				}
-				if handler != "" {
-					if step.Uses == "agent/run" && step.With["input"] == nil {
-						reason = "unresolved_lifecycle_controls"
-					}
-					step = nativePlanLifecycleStep(step, parentOutput, handler)
-				}
-				if step.Uses == "agent/run" {
-					task := NativePlanTask{Reason: reason}
-					if reason == "" {
-						task = nativePlanTask(w, files, ref, step, resolved, materialization)
-					}
-					if task.Reason == "" && step.With["skill"] != nil {
-						occurrenceSkills := skills
-						var skillErr error
-						if len(task.CatalogMembers) != 0 {
-							occurrenceSkills, skillErr = nativePlanForwardedSkill(ctx, step, resolved, resolved, skills, result.skillProjections)
-						}
-						if skillErr == nil {
-							task.SkillDefaultModel = task.Definition.Model == "" && step.With["model"] == nil
-							task.Skill, skillErr = nativePlanSkill(ctx, w, step, task, occurrenceSkills, resolved, selection.Workspace, result.skillProjections, skillText)
-						}
-						if skillErr != nil {
-							task.Reason = skillErr.Error()
-						} else {
-							task.SkillBinding = nativePlanSkillBindingID(task.Skill.Binding)
-						}
-					}
-					task.Coordinate = position
-					if conditional || step.If != "" {
-						task.Reason = "unresolved_condition"
-					}
-					result.Tasks = append(result.Tasks, task)
-				}
-				for j, children := range [][]Step{step.Parallel, step.Sequence, step.OnResult, step.OnComplete, step.OnIncomplete, step.OnError, step.OnFailure, step.Finally} {
-					kind := []string{"", "", "onResult", "onComplete", "onIncomplete", "onError", "onFailure", "finally"}[j]
-					if err := walk(children, fmt.Sprintf("%s/children/%d", position, j+1), conditional || step.If != "", reason, kind, step.With["output"]); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		}
-		if err := walk(job.Steps, coordinate+"/steps", job.If != "", "", "", nil); err != nil {
-			return nil, err
-		}
-	}
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("canceled")
-	}
-	return result, nil
+	return nativePlanOccurrences(ctx, closure, files, ref, resolved, skills, selection.Workspace, bundle, materialization)
 }
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization) NativePlanTask {
