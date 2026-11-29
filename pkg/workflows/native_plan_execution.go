@@ -139,8 +139,14 @@ func (e *Executor) VerifyNativePlan(ctx context.Context, id string) error {
 	if !ok {
 		return nil // Historical non-durable execution has no bound checkpoint.
 	}
-	_, _, err := journal.Load(ctx, id)
-	return err
+	_, snap, err := journal.Load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if snap.NativePlan != nil {
+		return e.standardNativePlanEnvelope()
+	}
+	return nil
 }
 
 func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origin string) error {
