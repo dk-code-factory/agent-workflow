@@ -16,7 +16,7 @@ func TestInspectPlanSelectedSkillBoundsRenderedArguments(t *testing.T) {
 			case "embedded-boundary":
 				request.Inputs["subject"] = strings.Repeat("x", (64<<10)-2)
 				arguments = "[${{ inputs.subject }}]"
-				want = "["+request.Inputs["subject"].(string)+"]"
+				want = "[" + request.Inputs["subject"].(string) + "]"
 			case "repeated-over":
 				// Bounded fixture: the old renderer would allocate only 66 KiB.
 				request.Inputs["subject"] = strings.Repeat("x", 33<<10)
@@ -24,7 +24,9 @@ func TestInspectPlanSelectedSkillBoundsRenderedArguments(t *testing.T) {
 			case "property":
 				request.Inputs["subject"] = map[string]any{"name": "nested proposal"}
 				arguments, want = "Review ${{ inputs.subject.name }}", "Review nested proposal"
-				replacePlanSource(&request, request.Workflow, func(s string) string { return strings.Replace(s, "subject: {type: string}", "subject: {type: object}", 1) })
+				replacePlanSource(&request, request.Workflow, func(s string) string {
+					return strings.Replace(s, "subject: {type: string}", "subject: {type: object}", 1)
+				})
 			}
 			replacePlanSource(&request, request.Workflow, func(s string) string { return strings.Replace(s, "Review ${{ inputs.subject }}", arguments, 1) })
 			report := inspectTestPlan(t, request)

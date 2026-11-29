@@ -48,7 +48,7 @@ func TestSkillTextPreflightsExpansionBeforeRendering(t *testing.T) {
 	calls := 0
 	ec := expressionContext{Inputs: map[string]any{
 		"subject": strings.Repeat("x", 33<<10),
-		"later": skillTextFormatObserver{calls: &calls},
+		"later":   skillTextFormatObserver{calls: &calls},
 	}}
 	// The old code renders 66 KiB of subject text plus the small observer.
 	// The observer distinguishes rejection before rendering from discarding it.
@@ -61,25 +61,25 @@ func TestSkillTextPreflightsExpansionBeforeRendering(t *testing.T) {
 func TestSkillTextPreservesRendererSemantics(t *testing.T) {
 	boundary := strings.Repeat("x", 64<<10)
 	inputs := map[string]any{
-		"subject": boundary,
-		"short": "value",
-		"inner": boundary[:len(boundary)-2],
-		"object": map[string]any{"name": "nested", "items": []any{json.Number("12"), true, nil}},
-		"array": []any{"a", false, nil},
-		"number": json.Number("9007199254740993"),
+		"subject":    boundary,
+		"short":      "value",
+		"inner":      boundary[:len(boundary)-2],
+		"object":     map[string]any{"name": "nested", "items": []any{json.Number("12"), true, nil}},
+		"array":      []any{"a", false, nil},
+		"number":     json.Number("9007199254740993"),
 		"unresolved": "${{ inputs.short }}",
 	}
 	for _, tc := range []struct {
-		name string
-		value string
-		literal bool
-		want string
+		name      string
+		value     string
+		literal   bool
+		want      string
 		wantError string
 	}{
 		{"ordinary-boundary", boundary, false, boundary, ""},
-		{"ordinary-over", boundary+"x", false, "", "skill control exceeds 64 KiB"},
+		{"ordinary-over", boundary + "x", false, "", "skill control exceeds 64 KiB"},
 		{"whole-boundary", " \t${{ inputs.subject }}\n", false, boundary, ""},
-		{"embedded-boundary", "[${{ inputs.inner }}]", false, "["+boundary[:len(boundary)-2]+"]", ""},
+		{"embedded-boundary", "[${{ inputs.inner }}]", false, "[" + boundary[:len(boundary)-2] + "]", ""},
 		{"embedded-over", "x${{ inputs.subject }}", false, "", "skill control exceeds 64 KiB"},
 		{"property", "${{ inputs.object.name }}", false, "nested", ""},
 		{"embedded-object", "before ${{ inputs.object }} after", false, "before map[items:[12 true <nil>] name:nested] after", ""},
@@ -108,7 +108,10 @@ func TestSkillTextPreservesRendererSemantics(t *testing.T) {
 }
 
 func TestSkillTextValuePreflightCountsExactFormatting(t *testing.T) {
-	for _, tc := range []struct { name string; value any }{
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
 		{"string", "a < b"},
 		{"number", json.Number("1e100")},
 		{"nil", nil},
@@ -125,7 +128,7 @@ func TestSkillTextValuePreflightCountsExactFormatting(t *testing.T) {
 			if fits, plain := skillTextValueFits(tc.value, &remaining); !fits || !plain || remaining != 0 {
 				t.Fatal("formatting boundary was not counted exactly", want, remaining, fits, plain)
 			}
-			remaining = len(want)-1
+			remaining = len(want) - 1
 			if fits, plain := skillTextValueFits(tc.value, &remaining); fits || !plain || remaining < 0 {
 				t.Fatal("formatting overflow was not bounded", remaining, fits, plain)
 			}
@@ -150,14 +153,21 @@ func TestSkillTextBoundsSharedInvocationControls(t *testing.T) {
 			step := Step{Definition: &AgentDefinition{Model: "fixture"}, With: map[string]any{}}
 			selection := &SkillSelection{}
 			switch control {
-			case "arguments": selection.Arguments = text
-			case "model": step.With["model"] = text
-			case "workspace": step.With["workspace"] = text
+			case "arguments":
+				selection.Arguments = text
+			case "model":
+				step.With["model"] = text
+			case "workspace":
+				step.With["workspace"] = text
 			case "child-prompt", "child-description":
 				foreground := false
 				selection.Children = []SkillChildSelection{{Name: "reader", Prompt: "Read", Description: "Review", Model: "inherit", Tools: []string{"Read"}, Resources: []string{"note.txt"}, MaxTurns: 2, MaxCalls: 1, Background: &foreground}}
 				selection.Evidence.Children = []string{"reader"}
-				if control == "child-prompt" { selection.Children[0].Prompt = text } else { selection.Children[0].Description = text }
+				if control == "child-prompt" {
+					selection.Children[0].Prompt = text
+				} else {
+					selection.Children[0].Description = text
+				}
 			}
 			contractCalls, workspaceCalls := 0, 0
 			plan, err := buildSkillInvocationWithContract(step, &SkillBinding{}, selection, ec, func() (string, error) {
@@ -165,7 +175,9 @@ func TestSkillTextBoundsSharedInvocationControls(t *testing.T) {
 				return skillInvocationWorkspace("/workspace", step, ec)
 			}, func() (*AgentOutputContract, error) { contractCalls++; return nil, nil })
 			wantCalls := 1
-			if control == "arguments" || control == "model" { wantCalls = 0 }
+			if control == "arguments" || control == "model" {
+				wantCalls = 0
+			}
 			if plan != nil || err == nil || err.Error() != "skill control exceeds 64 KiB" || contractCalls != wantCalls || workspaceCalls != wantCalls {
 				t.Fatal("shared text sink bypassed bound or changed construction order", plan, err, contractCalls, workspaceCalls)
 			}
