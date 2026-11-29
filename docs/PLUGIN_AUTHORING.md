@@ -422,11 +422,15 @@ cases:
 Here the supplied skill's metadata name is `probe`. `skill-events` is an ordered,
 bounded list of typed `invocation`, `result` or `consumption` observations on
 `agent/run` execute responses. Identity fields require YAML strings and `raw`
-requires an explicit JSON-representable mapping. Unknown keys, null entries,
-unsupported kinds and lossy scalar coercions reject before case execution.
+requires an explicit mapping with YAML string keys at every depth and JSON
+scalar types. Numbers must keep their exact numeric value when converted to
+JSON; rounding from integer overflow or decimal conversion rejects before
+case execution.
+Unknown keys, null entries and unsupported kinds also reject.
 Only `session: current` binds to the controller's original retained session.
-Names, arguments, call/turn IDs and raw data stay exactly as authored; literal
-foreign identities can exercise rejection. Raw `current` strings are unchanged.
+Names, arguments and call/turn IDs stay as authored; literal foreign identities
+can exercise rejection. Raw JSON values and object keys are preserved, rather
+than YAML formatting or numeric spelling. Raw `current` strings are unchanged.
 
 An explicit consumption observation can replace the invocation/result pair:
 

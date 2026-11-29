@@ -232,6 +232,88 @@ func TestPluginFixtureSelectedSkillCallIdentityTypes(t *testing.T) {
 	}
 }
 
+func TestPluginFixtureSelectedSkillRawYAMLRejectsValueChanges(t *testing.T) {
+	for name, raw := range map[string]string{
+		"overflow":          "{counter: 18446744073709551617}",
+		"nested-overflow":   "{nested: [{counter: 18446744073709551617}]}",
+		"negative-overflow": "{counter: -9223372036854775809}",
+		"rounded-decimal":   "{counter: 0.123456789012345678901}",
+		"boolean-key":       "{true: value}",
+		"integer-key":       "{123: value}",
+		"nested-key":        "{nested: {false: value}}",
+		"sequence-key":      "{nested: [{1: value}]}",
+		"complex-key":       "{? [a, b]: value}",
+		"timestamp":         "{value: 2026-11-28}",
+		"binary":            "{value: !!binary YQ==}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := strings.Replace(fixtureSkillPair, "{fixture: invocation}", raw, 1)
+			root := fixtureSkillProject(t, "claude-sdk", "exact", fixtureSkillOperation(events), "{state: succeeded, invocation-count: 1}")
+			r := Test(t.Context(), root)
+			if r.Passed || len(r.Cases) != 0 || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "fixture.invalid" || !strings.Contains(r.Diagnostics[0].Reason, "skill-events raw") {
+				t.Fatal("raw YAML changed meaning or reached case execution", r)
+			}
+		})
+	}
+}
+
+func TestPluginFixtureSelectedSkillRawYAMLIsDurable(t *testing.T) {
+	const authored = `{large: 9007199254740993, maximum: 18446744073709551615, nested: [{"true": current, values: [true, null, 0.1, 1.5e2, -2]}]}`
+	const expected = `{"large":9007199254740993,"maximum":18446744073709551615,"nested":[{"true":"current","values":[true,null,0.1,150,-2]}]}`
+	for _, provider := range []string{"claude-sdk", "codex-app-server"} {
+		t.Run(provider, func(t *testing.T) {
+			events, arguments := strings.Replace(fixtureSkillPair, "{fixture: invocation}", authored, 1), "exact"
+			if provider == "codex-app-server" {
+				arguments, events = "", strings.ReplaceAll(events, "arguments: exact", `arguments: ""`)
+			}
+			root := fixtureSkillProject(t, provider, arguments, fixtureSkillOperation(events), "{state: succeeded, invocation-count: 1}")
+			captured, err := Capture(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources, err := readFixtures(root, captured)
+			if err != nil || len(sources) != 1 {
+				t.Fatal("real YAML admission failed", sources, err)
+			}
+			test := sources[0].test
+			ports := newFixturePorts(test.Operations)
+			e := &workflows.Executor{WorkspaceDir: t.TempDir(), Slots: make(chan struct{}, 1), MaxParallel: 1, Agents: &fixtureNative{ports: ports, config: fixtureConfig(provider), skillProfile: test.SkillProfile}, Actions: ports, Boundary: ports}
+			e.Capacity = &workflows.Capacity{Slots: e.Slots}
+			engine := &fixtureEngine{dir: t.TempDir(), executor: e, ports: ports}
+			e.RoleRunner = func(raw json.RawMessage) (workflows.AgentRunner, error) { return engine.restore(raw) }
+			e.ActionFactory = func(json.RawMessage) (workflows.ActionRunner, error) { return ports, nil }
+			if err := engine.start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := engine.close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			admission, err := captured.Admission(test.Skill)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := e.Prepare(t.Context(), workflows.RunRequest{Ref: admission.Binding.Workflow, Package: admission, Inputs: test.Inputs, RequestID: "raw-yaml"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err = e.Resume(t.Context(), run.ID, nil, false)
+			if err != nil || run.Status != workflows.RunStatusSucceeded || ports.count() != 1 || ports.finish() != nil {
+				t.Fatal("valid raw YAML did not complete its original turn", run, err)
+			}
+			workers, err := e.Workers.List(t.Context(), run.ID)
+			if err != nil || len(workers) != 1 || workers[0].SkillEvidence == nil || workers[0].SkillEvidence.Complete(workers[0].Skill) != nil || len(workers[0].SkillEvidence.Observations) != 2 {
+				t.Fatal("missing original durable callback evidence", workers, err)
+			}
+			observation := workers[0].SkillEvidence.Observations[0]
+			if string(observation.Raw) != expected || observation.Key != "selected-call" || observation.SessionID != workers[0].SessionID || observation.Name != "probe" || observation.Arguments != arguments || observation.CallID != "original-call" {
+				t.Fatal("real YAML or durable callback changed raw values or identity", observation)
+			}
+		})
+	}
+}
+
 func TestPluginFixtureSelectedSkillCallbackStopsOnCancellation(t *testing.T) {
 	ports := newFixturePorts([]FixtureOperation{{Uses: "agent/run", SkillEvents: []FixtureSkillEvent{{Kind: "invocation", Key: "first", Session: "current", CallID: "call", Name: "probe", Raw: map[string]any{}}, {Kind: "result", Key: "second", Session: "current", CallID: "call", Name: "probe", Raw: map[string]any{}}}}})
 	runner := &fixtureNative{ports: ports, config: fixtureConfig("claude-sdk"), skillProfile: fixtureClaudeSkillProfile}

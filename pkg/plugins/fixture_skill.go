@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 	"gopkg.in/yaml.v3"
@@ -59,7 +61,8 @@ func (f *fixtureNative) AdmitSkillTask(plan *workflows.SkillInvocation) (*workfl
 }
 
 // These are boundary observations, separate from authored business results.
-// Only session: current is substituted; names, arguments and raw data are exact.
+// Only session: current is substituted. Raw YAML must preserve JSON values,
+// including numeric meaning and string object keys, before typed decoding.
 type FixtureSkillEvent struct {
 	Key        string         `yaml:"key"`
 	Kind       string         `yaml:"kind"`
@@ -100,10 +103,57 @@ func fixtureSkillEventNodes(node *yaml.Node) error {
 				if value.Kind != yaml.MappingNode {
 					return fmt.Errorf("skill-events raw requires a mapping")
 				}
+				if err := fixtureSkillRawNode(value); err != nil {
+					return err
+				}
 			} else if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
 				return fmt.Errorf("skill-events identity fields require YAML strings")
 			}
 		}
+	}
+	return nil
+}
+
+func fixtureSkillRawNode(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+				return fmt.Errorf("skill-events raw requires YAML string object keys")
+			}
+			if err := fixtureSkillRawNode(node.Content[i+1]); err != nil {
+				return err
+			}
+		}
+	case yaml.SequenceNode:
+		for _, value := range node.Content {
+			if err := fixtureSkillRawNode(value); err != nil {
+				return err
+			}
+		}
+	case yaml.ScalarNode:
+		switch node.Tag {
+		case "!!str", "!!bool", "!!null", "!!int", "!!float":
+		default:
+			return fmt.Errorf("skill-events raw requires JSON scalar types")
+		}
+		if node.Tag == "!!int" || node.Tag == "!!float" {
+			var value any
+			if err := node.Decode(&value); err != nil {
+				return fmt.Errorf("skill-events raw requires JSON numbers")
+			}
+			encoded, err := json.Marshal(value)
+			// Compare exact values, not float64 conversions: the YAML resolver
+			// falls back to float64 even for integers overflowing uint64.
+			authored, ok := new(big.Rat).SetString(strings.ReplaceAll(node.Value, "_", ""))
+			transported, valid := new(big.Rat).SetString(string(encoded))
+			if err != nil || !ok || !valid || authored.Cmp(transported) != 0 {
+				return fmt.Errorf("skill-events raw number changes value in JSON transport")
+			}
+		}
+	default:
+		return fmt.Errorf("skill-events raw requires JSON values")
 	}
 	return nil
 }
