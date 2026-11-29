@@ -10,43 +10,88 @@ import (
 	"testing"
 )
 
-func TestDockerRunningStateResetsWithRepeatedFields(t *testing.T) {
-	for _, tc := range []struct {
-		name, state    string
-		known, running bool
-	}{
-		{"true-null-empty", `"State":{"Running":true},"State":null,"State":{}`, false, false},
-		{"false-null-empty", `"State":{"Running":false},"State":null,"State":{}`, false, false},
-		{"reset-true", `"State":{"Running":false},"State":null,"State":{"Running":true}`, true, true},
-		{"reset-false", `"State":{"Running":true},"State":null,"State":{"Running":false}`, true, false},
-		{"merge-true", `"State":{"Running":true},"State":{}`, true, true},
-		{"merge-false", `"State":{"Running":false},"State":{}`, true, false},
-		{"running-null", `"State":{"Running":true,"Running":null}`, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selection := fakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || r.URL.Path != "/containers/owned/json" {
-					t.Errorf("unexpected runtime call %s %s", r.Method, r.URL)
-					http.Error(w, "unexpected", 500)
-					return
-				}
-				fmt.Fprintf(w, `{"Id":"id-a","Name":"/owned","Config":{"Labels":{"token":"ours"}},%s}`, tc.state)
-			})
-			runtime, err := Open(selection)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer runtime.Close()
-			object, exists, err := runtime.Inspect(t.Context(), "owned")
-			if err != nil || !exists || object.RunningKnown != tc.known || object.Running != tc.running {
-				t.Fatalf("inspection state=%+v exists=%v err=%v", object, exists, err)
-			}
-			running, err := Running(t.Context(), Owner{Selection: &selection, ID: "id-a", Name: "owned", Labels: map[string]string{"token": "ours"}})
-			if tc.known && (err != nil || running != tc.running) || !tc.known && err == nil {
-				t.Fatalf("running=%v err=%v; known=%v want=%v", running, err, tc.known, tc.running)
+func TestSelectedRunningStateResetsWithRepeatedFields(t *testing.T) {
+	for _, backend := range []string{"docker", "podman"} {
+		t.Run(backend, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, state    string
+				known, running bool
+			}{
+				{"true-null-empty", `"State":{"Running":true},"State":null,"State":{}`, false, false},
+				{"false-null-empty", `"State":{"Running":false},"State":null,"State":{}`, false, false},
+				{"reset-true", `"State":{"Running":false},"State":null,"State":{"Running":true}`, true, true},
+				{"reset-false", `"State":{"Running":true},"State":null,"State":{"Running":false}`, true, false},
+				{"merge-true", `"State":{"Running":true},"State":{}`, true, true},
+				{"merge-false", `"State":{"Running":false},"State":{}`, true, false},
+				{"running-null", `"State":{"Running":true,"Running":null}`, false, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					selection := selectedRunningFixture(t, backend, "", fmt.Sprintf(`{"Id":"id-a","Name":"/owned","Config":{"Labels":{"token":"ours"}},%s}`, tc.state))
+					runtime, err := Open(selection)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer runtime.Close()
+					object, exists, err := runtime.Inspect(t.Context(), "owned")
+					wantRunning := tc.running && (tc.known || backend == "docker")
+					if err != nil || !exists || object.RunningKnown != tc.known || object.Running != wantRunning {
+						t.Fatalf("inspection state=%+v exists=%v err=%v", object, exists, err)
+					}
+					running, err := Running(t.Context(), Owner{Selection: &selection, ID: "id-a", Name: "owned", Labels: map[string]string{"token": "ours"}})
+					if tc.known && (err != nil || running != tc.running) || !tc.known && err == nil {
+						t.Fatalf("running=%v err=%v; known=%v want=%v", running, err, tc.known, tc.running)
+					}
+				})
 			}
 		})
 	}
+}
+
+func selectedRunningFixture(t *testing.T, backend, scenario, raw string) Selection {
+	t.Helper()
+	var selection Selection
+	if backend == "podman" {
+		fixture, dir := ownedFixture(t)
+		selection = Selection{Transport: PodmanCLI, Executable: fixture.Runtime, Environment: []string{"PATH=" + os.Getenv("PATH")}}
+		runtime, err := Open(selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selection.Identity, err = runtime.Identity(t.Context())
+		runtime.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "inspect.json"), []byte("["+raw+"]"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if scenario == "absent" || scenario == "api-unavailable" {
+			if err := os.WriteFile(filepath.Join(dir, "fail-inspect"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "api-unavailable" {
+				if err := os.WriteFile(filepath.Join(dir, "fail-list"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	} else {
+		selection = fakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "GET" || r.URL.Path != "/containers/owned/json" {
+				t.Errorf("unexpected runtime call %s %s", r.Method, r.URL)
+				http.Error(w, "unexpected", 500)
+				return
+			}
+			if scenario == "absent" {
+				http.Error(w, `{"message":"No such container"}`, 404)
+			} else if scenario == "api-unavailable" {
+				http.Error(w, "unavailable", 500)
+			} else {
+				fmt.Fprint(w, raw)
+			}
+		})
+	}
+	return selection
 }
 
 func TestSelectedRunningRequiresKnownStateAndExactOwner(t *testing.T) {
@@ -83,48 +128,7 @@ func TestSelectedRunningRequiresKnownStateAndExactOwner(t *testing.T) {
 					if scenario == "malformed" {
 						raw = "{"
 					}
-					var selection Selection
-					if backend == "podman" {
-						fixture, dir := ownedFixture(t)
-						selection = Selection{Transport: PodmanCLI, Executable: fixture.Runtime, Environment: []string{"PATH=" + os.Getenv("PATH")}}
-						runtime, err := Open(selection)
-						if err != nil {
-							t.Fatal(err)
-						}
-						selection.Identity, err = runtime.Identity(t.Context())
-						runtime.Close()
-						if err != nil {
-							t.Fatal(err)
-						}
-						if err := os.WriteFile(filepath.Join(dir, "inspect.json"), []byte("["+raw+"]"), 0600); err != nil {
-							t.Fatal(err)
-						}
-						if scenario == "absent" || scenario == "api-unavailable" {
-							if err := os.WriteFile(filepath.Join(dir, "fail-inspect"), nil, 0600); err != nil {
-								t.Fatal(err)
-							}
-							if scenario == "api-unavailable" {
-								if err := os.WriteFile(filepath.Join(dir, "fail-list"), nil, 0600); err != nil {
-									t.Fatal(err)
-								}
-							}
-						}
-					} else {
-						selection = fakeDocker(t, func(w http.ResponseWriter, r *http.Request) {
-							if r.Method != "GET" || r.URL.Path != "/containers/owned/json" {
-								t.Errorf("unexpected runtime call %s %s", r.Method, r.URL)
-								http.Error(w, "unexpected", 500)
-								return
-							}
-							if scenario == "absent" {
-								http.Error(w, `{"message":"No such container"}`, 404)
-							} else if scenario == "api-unavailable" {
-								http.Error(w, "unavailable", 500)
-							} else {
-								fmt.Fprint(w, raw)
-							}
-						})
-					}
+					selection := selectedRunningFixture(t, backend, scenario, raw)
 					if scenario == "daemon-changed" {
 						selection.Identity = "another-daemon"
 					}

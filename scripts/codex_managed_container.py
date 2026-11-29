@@ -84,7 +84,8 @@ await import('./production-bridge.mjs');
         dockerfile += 'COPY managed-codex /opt/agent-workflow/managed-codex\n'
     dockerfile += 'COPY production-guardian relay.mjs /opt/agent-workflow/fixture/\nCOPY guardian-fixture.sh /usr/local/bin/agent-workflow-guardian\nCOPY bridge /opt/agent-workflow/bridge\nUSER 65532:65532\nWORKDIR /workspace\n'
     (context / 'Dockerfile').write_text(dockerfile)
-    subprocess.run([args.runtime,'build','--pull=never','--network=none','--iidfile',str(output / 'image-id'),str(context)],check=True,timeout=300)
+    pull = '--pull=false' if args.runtime == 'docker' else '--pull=never'
+    subprocess.run([args.runtime,'build',pull,'--network=none','--iidfile',str(output / 'image-id'),str(context)],check=True,timeout=300)
     image_id = (output / 'image-id').read_text().strip()
     if re.fullmatch(r'sha256:[0-9a-f]{64}', image_id) is None:
         raise ValueError('runtime returned an invalid immutable fixture image ID')
@@ -99,7 +100,7 @@ await import('./production-bridge.mjs');
             negative = output / name
             negative.mkdir()
             (negative / 'Dockerfile').write_text('FROM ' + image_id + '\n' + change)
-            subprocess.run([args.runtime,'build','--pull=never','--network=none','--iidfile',str(negative / 'image-id'),str(negative)],check=True,timeout=120)
+            subprocess.run([args.runtime,'build',pull,'--network=none','--iidfile',str(negative / 'image-id'),str(negative)],check=True,timeout=120)
             identity=(negative / 'image-id').read_text().strip()
             if re.fullmatch(r'sha256:[0-9a-f]{64}',identity) is None:
                 raise ValueError('invalid owned negative fixture identity')

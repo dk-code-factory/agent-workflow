@@ -282,12 +282,12 @@ func (r *podmanRuntime) Inspect(ctx context.Context, id string) (Object, bool, e
 		ID     string `json:"Id"`
 		Name   string
 		Config struct{ Labels map[string]string }
-		State  struct{ Running *bool }
+		State  *struct{ Running *bool }
 	}
 	if json.Unmarshal(b, &v) != nil || len(v) != 1 || v[0].ID == "" {
 		return Object{}, true, fmt.Errorf("invalid Podman inspection")
 	}
-	o := Object{ID: v[0].ID, Name: v[0].Name, Labels: v[0].Config.Labels, RunningKnown: v[0].State.Running != nil}
+	o := Object{ID: v[0].ID, Name: v[0].Name, Labels: v[0].Config.Labels, RunningKnown: v[0].State != nil && v[0].State.Running != nil}
 	if o.RunningKnown {
 		o.Running = *v[0].State.Running
 	}

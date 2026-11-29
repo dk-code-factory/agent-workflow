@@ -2,6 +2,7 @@ import argparse
 from contextlib import chdir, redirect_stdout
 import importlib.util
 import io
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -27,17 +28,24 @@ class ManagedContainerInputs(unittest.TestCase):
             fixtures.mkdir(parents=True)
             for name in ('relay.mjs','guardian-fixture.sh'):
                 (fixtures/name).write_text('mocked fixture input\n')
+            profile=json.loads((CONTAINER.REPO/'patches/codex/profile.json').read_text())
+            (repo/'patches/codex').mkdir(parents=True); (repo/'patches/codex/profile.json').write_text(json.dumps(profile))
+            binary=root/'mocked native'; binary.write_bytes(b'mocked native input')
+            inputs={name:profile[name] for name in ('upstream_sha','patch_sha256','recipe_sha256','protocol','rust_toolchain','offline_wrapper_sha256')}
+            inputs['target']='x86_64-unknown-linux-gnu'
+            manifest=dict(binary_path=str(binary),binary_bytes=binary.stat().st_size,binary_sha256=CONTAINER.digest(binary),source_sha256=profile['source_sha256'],inputs=inputs,build_id=CONTAINER.hashlib.sha256(json.dumps(inputs,sort_keys=True,separators=(',',':')).encode()).hexdigest())
+            manifest_path=root/'manifest.json'; manifest_path.write_text(json.dumps(manifest))
             image='sha256:'+'a'*64
             def inspect(argv, **kwargs):
-                if argv==['podman','image','inspect',image]:
+                if argv==[backend,'image','inspect',image]:
                     return json.dumps([{'Id':image,'Architecture':'amd64','Os':'linux'}])
                 self.assertEqual(argv,['git','rev-parse','HEAD'])
                 self.assertEqual(kwargs['cwd'],repo)
                 return 'b'*40
             with chdir(caller), patch.object(CONTAINER,'REPO',repo), redirect_stdout(io.StringIO()):
-                for relative in (True,False):
-                    with self.subTest(relative=relative):
-                        output=caller/('relative fixture' if relative else 'absolute fixture')
+                for backend,native,relative in product(('docker','podman'),(False,True),(True,False)):
+                    with self.subTest(backend=backend,native=native,relative=relative):
+                        output=caller/f'{backend} native={native} relative={relative} fixture'
                         def run(argv, **kwargs):
                             if argv[0]=='go':
                                 destination=Path(argv[argv.index('-o')+1])
@@ -45,18 +53,23 @@ class ManagedContainerInputs(unittest.TestCase):
                                 self.assertEqual(kwargs['cwd'],repo)
                                 destination.write_bytes(b'mocked guardian')
                             else:
-                                self.assertEqual(argv[0:4],['podman','build','--pull=never','--network=none'])
-                                self.assertEqual(Path(argv[-1]),output/'context')
-                                self.assertTrue((Path(argv[-1])/'production-guardian').is_file())
+                                self.assertEqual(argv[0:4],[backend,'build','--pull=false' if backend=='docker' else '--pull=never','--network=none'])
+                                context=Path(argv[-1]); primary=context==output/'context'
+                                self.assertIn(context,[output/'context']+([output/'aliased-native',output/'wrong-build-label'] if native else []))
+                                self.assertEqual((context/'Dockerfile').read_text().splitlines()[0],'FROM '+(image if primary else 'sha256:'+'b'*64))
+                                self.assertTrue((output/'context/production-guardian').is_file())
                                 iid=Path(argv[argv.index('--iidfile')+1])
-                                self.assertEqual(iid,output/'image-id')
-                                iid.write_text(image)
+                                self.assertEqual(iid,(output if primary else context)/'image-id')
+                                iid.write_text('sha256:'+{'context':'b','aliased-native':'c','wrong-build-label':'d'}[context.name]*64)
                         with patch.object(CONTAINER.subprocess,'check_output',side_effect=inspect) as query, patch.object(CONTAINER.subprocess,'run',side_effect=run) as command:
-                            CONTAINER.build(argparse.Namespace(output=Path(output.name) if relative else output,base_image=image,manifest=None,runtime='podman'))
-                        self.assertEqual(command.call_count,2)
+                            CONTAINER.build(argparse.Namespace(output=Path(output.name) if relative else output,base_image=image,manifest=manifest_path if native else None,runtime=backend))
+                        self.assertEqual(command.call_count,4 if native else 2)
                         self.assertEqual(query.call_count,2)
                         receipt=json.loads((output/'fixture-image.json').read_text())
-                        self.assertEqual(receipt['image_id'],image)
+                        self.assertEqual(receipt['image_id'],'sha256:'+'b'*64)
+                        self.assertEqual(receipt['kind'],'both-native' if native else 'SDK-only')
+                        self.assertEqual(receipt['negative_images'],{name:'sha256:'+letter*64 for name,letter in [('aliased-native','c'),('wrong-build-label','d')]} if native else {})
+                        self.assertEqual(receipt['native_manifest_sha256'],CONTAINER.digest(manifest_path) if native else None)
                         self.assertEqual(receipt['guardian_sha256'],CONTAINER.digest(output/'context/production-guardian'))
 
     def test_existing_symlink_output_is_preserved(self):
