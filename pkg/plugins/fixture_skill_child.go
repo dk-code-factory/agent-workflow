@@ -347,12 +347,13 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 				}
 			}
 			if observation.Kind == "parent_terminal" {
-				if completedReads != 1 {
-					return outputs, fmt.Errorf("fixture child requires exactly one original retained Read")
-				}
 				terminal = true
 				parentErr := q.ObserveUsage(workflows.UsageUpdate{Key: "fixture-parent:" + observation.Key, Provider: "claude-sdk", Model: q.Skill.Model, SessionID: session, Usage: fixtureObject(raw["usage"]), Incomplete: true})
 				update, usageErr := workflows.SkillChildUsage(raw)
+				if completedReads != 1 {
+					update.Incomplete = true
+					usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read"))
+				}
 				usageErr = errors.Join(parentErr, usageErr, q.ObserveUsage(update))
 				outputs = map[string]any{"usage": update.Usage, "cost_usd": update.CostUSD, "usage_counter_basis": update.CounterBasis, "usage_incomplete": update.Incomplete, "provider": update.Provider, "model": update.Model, "session_id": update.SessionID}
 				if usageErr != nil {

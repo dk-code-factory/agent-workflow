@@ -255,6 +255,12 @@ func TestPluginFixtureChildMissingOrChangedEvidenceRetainsOriginalHold(t *testin
 			if err != nil || len(w.SkillChildPermits) != want || len(rows) != want || want == 1 && (rows[0].Status == "completed" || rows[0].InvocationID != messages[0].ID || rows[0].CallID != "agent-call") {
 				t.Fatal("original authorization replaced or falsely completed", w, rows, err)
 			}
+			if variant == "read-output" {
+				usage, err := engine.store.Usage(t.Context(), prepared.ID)
+				if err != nil || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.InputTokens == nil || *usage.Summary.InputTokens != 80 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens != 15 || usage.Summary.KnownCostUSD == nil || *usage.Summary.KnownCostUSD != 0.000465 {
+					t.Fatal("missing retained Read lost known terminal charges or cleared incomplete hold", usage, err)
+				}
+			}
 			if variant == "credential" {
 				report, marshalErr := json.Marshal(Test(t.Context(), root))
 				if marshalErr != nil || strings.Contains(string(report), "sensitive-child-value") {
