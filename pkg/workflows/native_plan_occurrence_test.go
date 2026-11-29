@@ -17,12 +17,12 @@ func TestNativePlanOccurrenceInputRenderingAgreesWithProduction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actual, err := renderNativePlanValue(values, inputs)
+	actual, err := renderNativePlanValue(values, inputs, newNativePlanInputMaterialization(t.Context()))
 	if err != nil || !reflect.DeepEqual(expected, actual) {
 		t.Fatal("restricted input boundary changed production rendering", expected, actual, err)
 	}
 	for _, invalid := range []any{"${{ inputs.absent }}", "${{ secrets.TOKEN }}", "${{ needs.previous.outputs.name }}", "${{ item.name }}", "${{ inputs.name == 'review' }}"} {
-		if _, err := renderNativePlanValue(invalid, inputs); err == nil {
+		if _, err := renderNativePlanValue(invalid, inputs, newNativePlanInputMaterialization(t.Context())); err == nil {
 			t.Fatal("unresolved or state expression admitted", invalid)
 		}
 	}

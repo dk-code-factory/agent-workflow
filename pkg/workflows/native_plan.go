@@ -84,8 +84,11 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 		return nil, err
 	}
 	w := closure[ref]
-	resolved, err := resolveInputs(w.On.WorkflowCall, selection.Inputs, nil)
+	materialization := newNativePlanMaterialization(ctx)
+	resolved, err := materialization.inputValues.resolveInputs(w.On.WorkflowCall, selection.Inputs)
 	if err != nil {
+  if ctx.Err()!=nil{return nil,fmt.Errorf("canceled")}
+  if err==errNativePlanInputMaterializationLimit{return nil,err}
 		return nil, fmt.Errorf("unresolved_workflow_inputs")
 	}
 	if nativePlanCredentialMaterial(resolved) {
@@ -100,7 +103,6 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 	if err != nil {
 		return nil, err
 	}
-	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
 	return nativePlanOccurrences(ctx, closure, files, ref, resolved, skills, selection.Workspace, bundle, materialization)
 }
@@ -125,8 +127,9 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 			members = append(members, member)
 			definitions[alias] = member
 		}
-		value, err := renderNativePlanValue(step.With["agent"].(map[string]any)["select"], inputs)
+		value, err := renderNativePlanValue(step.With["agent"].(map[string]any)["select"], inputs, materialization.inputValues)
 		if err != nil {
+   if err==errNativePlanInputMaterializationLimit{return unresolved(err.Error())}
 			return unresolved("unresolved_catalog_selection")
 		}
 		selected, _ = value.(string)

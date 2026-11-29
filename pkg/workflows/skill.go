@@ -857,6 +857,13 @@ func preflightSkillText(value string, ec expressionContext) (int, error) {
 // Other Go values retain execution's existing formatting behavior; captured
 // inspection rejects non-JSON values before reaching invocation construction.
 func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
+ return skillTextValueFitsChecked(value,remaining,nil)
+}
+
+// Optional visits bound/cancel captured-input formatting before fmt allocates.
+// Nil preserves the existing execution preflight and exact fmt representation.
+func skillTextValueFitsChecked(value any, remaining *int, visit func()bool) (fits, plain bool) {
+ if visit != nil && !visit() {return false,true}
 	take := func(n int) bool {
 		if n > *remaining {
 			return false
@@ -879,7 +886,7 @@ func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
 			if i > 0 && !take(1) {
 				return false, true
 			}
-			if fits, plain := skillTextValueFits(item, remaining); !fits || !plain {
+			if fits, plain := skillTextValueFitsChecked(item, remaining, visit); !fits || !plain {
 				return fits, plain
 			}
 		}
@@ -896,7 +903,7 @@ func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
 			if !take(len(key)) || !take(1) {
 				return false, true
 			}
-			if fits, plain := skillTextValueFits(item, remaining); !fits || !plain {
+			if fits, plain := skillTextValueFitsChecked(item, remaining, visit); !fits || !plain {
 				return fits, plain
 			}
 		}

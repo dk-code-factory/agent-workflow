@@ -91,7 +91,19 @@ joining it again.
 Reusable workflow closure uses production parsing, validation, canonical
 workspace-relative references and workflow-call input/default/type rules.
 Caller inputs can forward typed objects, numbers and declared-input expressions
-through the actual expression renderer. Steps/needs/session/secret references
+through the actual expression renderer. One separate request-wide 32 MiB weighted
+allowance accounts for derived-input construction and traversal across root and
+callee defaults, reusable arguments and catalog selectors. It charges 64 units
+per visited/constructed value, checked declaration and container slot,
+authored/map-key/string bytes,
+temporary formatted text and
+final interpolation bytes. Borrowed strings count as traversal work; this is not
+an RSS bound. Containers reserve their slots before allocation, complete clone
+weights are reserved before copying, and interpolated output is measured with
+the shared formatter rules before formatting. Cancellation is checked inside
+the actual rendering, default and clone traversals. Exhaustion produces the
+fixed `input_materialization_limit` reason without an admitted occurrence.
+Steps/needs/session/secret references
 and unknown inputs remain unresolved. Calls cannot introduce new skill sources:
 forwarded values must exactly identify an entry input's immutable captured
 binding, with the same resource-availability and ambiguity rules as execution.

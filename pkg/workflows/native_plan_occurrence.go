@@ -84,11 +84,14 @@ func nativePlanClosure(ctx context.Context, files map[string][]byte, entry strin
 
 // Inspection permits only fully supplied input expressions. The production
 // renderer still defines interpolation, object forwarding and numeric semantics.
-func renderNativePlanValue(value any, inputs map[string]any) (any, error) {
+func renderNativePlanValue(value any, inputs map[string]any, owner *nativePlanInputMaterialization) (any, error) {
 	var check func(any) bool
+ var checkErr error
 	check = func(value any) bool {
+  if err:=owner.take(64);err!=nil{checkErr=err;return false}
 		switch value := value.(type) {
 		case string:
+   if err:=owner.take(int64(len(value)));err!=nil{checkErr=err;return false}
 			for _, expression := range skillInputExpression.FindAllString(value, -1) {
 				name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(expression, "${{"), "}}"))
 				name = strings.Split(strings.TrimPrefix(name, "inputs."), ".")[0]
@@ -112,11 +115,17 @@ func renderNativePlanValue(value any, inputs map[string]any) (any, error) {
 		}
 		return true
 	}
+	if err:=owner.check();err!=nil{return nil,err}
 	if !check(value) {
+  if checkErr!=nil{return nil,checkErr}
 		return nil, fmt.Errorf("unresolved_occurrence_inputs")
 	}
-	rendered, err := renderValue(value, expressionContext{Inputs: inputs})
-	if err != nil || containsExpression(rendered) {
+	rendered, err := renderValue(value, expressionContext{Inputs: inputs,nativePlanInputs:owner})
+	if err != nil {
+  if errors.Is(err,errNativePlanInputMaterializationLimit)||owner.check()!=nil{return nil,err}
+  return nil,fmt.Errorf("unresolved_occurrence_inputs")
+ }
+	if containsExpression(rendered) {
 		return nil, fmt.Errorf("unresolved_occurrence_inputs")
 	}
 	return rendered, nil
@@ -280,16 +289,19 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				continue
 			}
 			if job.Uses != "" {
-				value, err := renderNativePlanValue(job.With, inputs)
+				value, err := renderNativePlanValue(job.With, inputs, materialization.inputValues)
 				args, ok := value.(map[string]any)
 				ref, _ := CanonicalLocalRef(job.Uses)
 				if err == nil && ok && job.Secrets == nil {
-					args, err = resolveInputs(all[ref].On.WorkflowCall, args, nil)
-				} else {
+					args, err = materialization.inputValues.resolveInputs(all[ref].On.WorkflowCall, args)
+				} else if err == nil {
 					err = fmt.Errorf("unresolved_occurrence_inputs")
 				}
 				if err != nil {
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: "unresolved_occurrence_inputs"})
+					if ctx.Err()!=nil{return fmt.Errorf("canceled")}
+					reason:="unresolved_occurrence_inputs"
+					if errors.Is(err,errNativePlanInputMaterializationLimit){reason=errNativePlanInputMaterializationLimit.Error()}
+					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason})
 					continue
 				}
 				if err := calls(ref, coordinate+"/calls/"+ref, args); err != nil {
