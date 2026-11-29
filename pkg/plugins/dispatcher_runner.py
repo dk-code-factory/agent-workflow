@@ -146,8 +146,14 @@ def main():
     # resolved in memory and never enter sys.path or a target filesystem.
     sys.meta_path.insert(0, CapturedModules(files, modules, namespaces))
     entry = envelope["manifest"]["entrypoint"]
-    module = types.ModuleType("__dispatcher__")
+    # Standard-library decorators resolve the entry's module through this registry.
+    # Keep every captured module/namespace alias available to ordinary imports.
+    name = "__dispatcher__"
+    while name in modules or name in namespaces or name in sys.modules:
+        name += "_"
+    module = types.ModuleType(name)
     module.__file__, module.__package__ = "captured:" + entry, ""
+    sys.modules[name] = module
     exec(compile(files[entry], module.__file__, "exec"), module.__dict__)
     context = {"version": 1, "skill": envelope["manifest"]["skill"],
                "module_root": envelope["manifest"]["module_root"],

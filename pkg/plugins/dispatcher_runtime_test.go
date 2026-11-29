@@ -266,6 +266,60 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 	}
 }
 
+func TestDispatcherRuntimeEntryModuleRegistry(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, control := range []string{"quoted annotation", "captured module aliases", "captured namespace"} {
+		t.Run(control, func(t *testing.T) {
+			root, d := dispatcherFixture(t)
+			body := `from dataclasses import dataclass
+import sys
+@dataclass
+class Options:
+    mode: "str"
+def dispatch(context, engine):
+    assert sys.modules[Options.__module__].Options is Options
+    return {"mode": Options("review").mode}
+`
+			if control == "captured module aliases" {
+				for _, name := range []string{"__dispatcher__", "__dispatcher___"} {
+					file := "host/" + name + ".py"
+					d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, file)
+					put(t, root, file, "value = 'captured'\n")
+				}
+				body = "import __dispatcher__, __dispatcher___\nassert __dispatcher__.value == __dispatcher___.value == 'captured'\n" + body
+			} else if control == "captured namespace" {
+				d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, "host/__dispatcher__/helper.py")
+				put(t, root, "host/__dispatcher__/helper.py", "value = 'namespace'\n")
+				body = "from __dispatcher__ import helper\nassert helper.value == 'namespace'\n" + body
+			}
+			put(t, root, "host/main.py", body)
+			writeDispatcherDescriptor(t, root, d)
+			p, err := Capture(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest, err := p.DispatcherManifest("demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			var diagnostic bytes.Buffer
+			calls := 0
+			result, err := p.runDispatcher(ctx, python, "demo", *manifest, json.RawMessage(`{}`), &diagnostic, func(context.Context, dispatcherCall) (json.RawMessage, error) {
+				calls++
+				return nil, fmt.Errorf("unexpected engine operation")
+			})
+			if err != nil || calls != 0 || string(result) != `{"mode":"review"}` {
+				t.Fatalf("entry module registration: %s err=%v calls=%d diagnostic=%s", result, err, calls, &diagnostic)
+			}
+		})
+	}
+}
+
 func TestDispatcherRuntimeCaptureEnvelope(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
