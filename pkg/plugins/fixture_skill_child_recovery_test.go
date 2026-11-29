@@ -405,6 +405,7 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 					case <-done:
 					case <-time.After(3 * time.Second):
 						t.Error("original executor did not join")
+						<-done
 					}
 				}
 			}()
