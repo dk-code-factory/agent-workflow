@@ -101,23 +101,38 @@ func TestNativePlanSkillInvocationAgreesWithExecutionWrapper(t *testing.T) {
 func TestNativePlanSelectedSkillRetainsMaterializationGuards(t *testing.T) {
 	for _, control := range []string{"repeated", "output-limit"} {
 		t.Run(control, func(t *testing.T) {
-			output := "{format: json, schema: {type: object, properties: {label: {type: string, pattern: '^a+$'}}}, repair-attempts: 0}"
+			schema := "{type: object, properties: {label: {type: string, pattern: '^a+$'}}}"
 			if control == "output-limit" {
-				output = "{format: json, schema: {type: string, pattern: '(?:" + strings.Repeat("a", 256) + "){1000}'}, repair-attempts: 0}"
+				schema = "{type: string, pattern: '(?:" + strings.Repeat("a", 256) + "){1000}'}"
 			}
-			step := "{uses: agent/run, with: {agent: reviewer, prompt: Review, output: " + output + ", skill: {input: selected, arguments: Review}}}"
+			output := "{format: json, schema: " + schema + ", repair-attempts: 0}"
+			step := "{uses: agent/run, with: {agent: reviewer, prompt: Review, output: " + output + ", skill: {input: selected, arguments: Review, evidence: {invocation: required}}}}"
 			workflow := "on: {workflow_call: {inputs: {selected: {type: skill, required: true}}}}\njobs: {review: {steps: [" + step + "," + step + "]}}"
 			sources := nativePlanCapturedSources(workflow, "name: reviewer\ndescription: Review\ninstructions: Review\nmodel: source-model\n")
 			sources = append(sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "capture/SKILL.md", Mode: 0644, Data: []byte("---\nname: review\ndescription: Review\n---\nReview\n")}})
 			selection := NativePlanSelection{Classification: "nonsecret", Inputs: map[string]any{"selected": map[string]any{"directory": "/captured/review"}}, Skills: []NativePlanSkill{{Input: "selected", Prefix: "capture"}}, Workspace: "/workspace"}
 			plan, err := InspectNativePlan(t.Context(), sources, "workflows/main.yml", selection)
 			if control == "output-limit" {
+				if err != nil || plan == nil || len(plan.Tasks) != 2 {
+					t.Fatal("inline selected-skill occurrences disappeared before output preflight", plan, err)
+				}
+				for _, task := range plan.Tasks {
+					if task.Reason != "output_materialization_limit" || task.Definition != nil || task.Output != nil || task.Skill != nil {
+						t.Fatal("inline selected skill bypassed output preflight", task)
+					}
+				}
+				// Named declarations reject the whole plan before occurrences;
+				// inline agent outputs retain only their fixed rejection reason.
+				namedWorkflow := "schemas: {Review: " + schema + "}\n" + strings.ReplaceAll(workflow, "schema: "+schema, "schema: Review")
+				namedSources := append([]NativePlanSource(nil), sources...)
+				namedSources[0].Input.Data = []byte(namedWorkflow)
+				plan, err = InspectNativePlan(t.Context(), namedSources, "workflows/main.yml", selection)
 				if plan != nil || err == nil || err.Error() != "output_materialization_limit" {
 					t.Fatal("selected skill bypassed output preflight", plan, err)
 				}
 				return
 			}
-			if err != nil || len(plan.Tasks) != 2 {
+			if err != nil || plan == nil || len(plan.Tasks) != 2 {
 				t.Fatal("selected-skill occurrences disappeared", err)
 			}
 			first, second := plan.Tasks[0], plan.Tasks[1]

@@ -334,13 +334,17 @@ func TestInspectPlanSelectedSkillRetainsTurnAndLifecycleGuards(t *testing.T) {
 					if control == "explicit-handler" {
 						input = "input: {literal: true}, "
 					}
-					return "on: {workflow_call: {inputs: {selected: {type: skill, required: true}, subject: {type: string}}}}\njobs: {review: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Parent}, onError: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, " + input + "skill: {input: selected, arguments: Review, resources: [note.txt]}}}]}]}}\n"
+					return "on: {workflow_call: {inputs: {selected: {type: skill, required: true}, subject: {type: string}}}}\njobs: {review: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Parent}, onError: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review, " + input + "skill: {input: selected, arguments: Review, resources: [note.txt], evidence: {invocation: required}}}}]}]}}\n"
 				}
 				return s
 			})
 			report := inspectTestPlan(t, request)
+			wantOccurrences := 1
+			if strings.HasSuffix(control, "handler") {
+				wantOccurrences = 2
+			}
 			admitted := control != "exceeds" && control != "implicit-handler"
-			if report.Admitted != admitted || (report.Identity != "") != admitted {
+			if len(report.Occurrences) != wantOccurrences || report.Admitted != admitted || (report.Identity != "") != admitted {
 				t.Fatal("selected skill bypassed combined controls", control, report)
 			}
 			if !admitted {
