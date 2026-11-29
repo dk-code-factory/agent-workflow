@@ -581,7 +581,7 @@ func (s *SQLiteStore) verifyAllNativePlans(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		type family struct { origin, member string }
+		type family struct{ origin, member string }
 		var families []family
 		for rows.Next() {
 			var f family

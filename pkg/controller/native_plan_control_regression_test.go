@@ -20,7 +20,7 @@ import (
 type checkpointStopAgent struct {
 	started chan struct{}
 	stopped chan struct{}
-	calls atomic.Int32
+	calls   atomic.Int32
 }
 
 func (a *checkpointStopAgent) RunAgent(ctx context.Context, _ workflows.AgentRequest) (map[string]any, error) {
