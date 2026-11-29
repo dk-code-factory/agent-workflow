@@ -142,6 +142,9 @@ class Engine:
 
 def main():
     envelope, files, modules, namespaces = load()
+    if "__main__" in modules or "__main__" in namespaces:
+        # -c startup must not shadow an admitted captured alias.
+        sys.modules.pop("__main__", None)
     # -I -S supplies only interpreter-owned stdlib paths. Captured modules are
     # resolved in memory and never enter sys.path or a target filesystem.
     sys.meta_path.insert(0, CapturedModules(files, modules, namespaces))

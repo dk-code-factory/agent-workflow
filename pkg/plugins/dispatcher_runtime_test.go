@@ -271,7 +271,7 @@ func TestDispatcherRuntimeEntryModuleRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, control := range []string{"quoted annotation", "captured module aliases", "captured namespace"} {
+	for _, control := range []string{"quoted annotation", "captured module aliases", "captured namespace", "captured main module", "captured main namespace"} {
 		t.Run(control, func(t *testing.T) {
 			root, d := dispatcherFixture(t)
 			body := `from dataclasses import dataclass
@@ -294,6 +294,14 @@ def dispatch(context, engine):
 				d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, "host/__dispatcher__/helper.py")
 				put(t, root, "host/__dispatcher__/helper.py", "value = 'namespace'\n")
 				body = "from __dispatcher__ import helper\nassert helper.value == 'namespace'\n" + body
+			} else if control == "captured main module" {
+				d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, "host/__main__.py")
+				put(t, root, "host/__main__.py", "value = 'startup replacement'\n")
+				body = "import __main__\nassert __main__.value == 'startup replacement'\n" + body
+			} else if control == "captured main namespace" {
+				d.Skills[0].HostDispatcher.Dependencies = append(d.Skills[0].HostDispatcher.Dependencies, "host/__main__/helper.py")
+				put(t, root, "host/__main__/helper.py", "value = 'startup namespace'\n")
+				body = "from __main__ import helper\nassert helper.value == 'startup namespace'\n" + body
 			}
 			put(t, root, "host/main.py", body)
 			writeDispatcherDescriptor(t, root, d)
