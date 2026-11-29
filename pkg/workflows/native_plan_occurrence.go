@@ -179,6 +179,9 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		if budget < 0 {
 			return fmt.Errorf("occurrence_limit")
 		}
+		// Each actual invocation has resolved defaults and decoded map keys;
+		// reject recognized credentials before text scopes or returned evidence.
+		if nativePlanCredentialMaterial(inputs) {return fmt.Errorf("input_identity_unverified")}
 		w := all[ref]
 		// Resolved inputs belong to this invocation, never a caller's text cache.
 		// The materialization owner and its construction allowance span all calls.

@@ -332,3 +332,24 @@ func TestNativePlanCalledSkillsShareTextOwnerWithFreshInputScopes(t *testing.T) 
   if variant=="request-budget"&&materialization.skillText.remaining>=2000{t.Fatal("request text allowance was replaced or unused")}
  })}
 }
+
+func TestNativePlanCalledResolvedDefaultsRejectCredentialMaterial(t *testing.T){
+ for _,variant:=range []string{"callee-value","callee-key","nested-default","override-positive","ordinary-positive"}{t.Run(variant,func(t *testing.T){
+  inputType:="string";value:=`"Bearer\tabcdefghijklmnop"`;with:=""
+  switch variant {
+  case "callee-key":inputType="object";value=`{"Bearer\tabcdefghijklmnop": ordinary}`
+  case "nested-default":inputType="object";value=`{nested: ["Bearer\u0020abcdefghijklmnop"]}`
+  case "override-positive":with=", with: {subject: ordinary}"
+  case "ordinary-positive":value="ordinary"
+  }
+  sources:=[]NativePlanSource{
+   {Classification:"nonsecret",Input:AssetInput{Path:"workflows/main.yml",Mode:0644,Data:[]byte("jobs: {call: {uses: workflows/child.yml"+with+"}}")}},
+   {Classification:"nonsecret",Input:AssetInput{Path:"workflows/child.yml",Mode:0644,Data:[]byte("on: {workflow_call: {inputs: {subject: {type: "+inputType+", default: "+value+"}}}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review}}]}}")}},
+   {Classification:"nonsecret",Input:AssetInput{Path:"workflows/reviewer.yaml",Mode:0644,Data:[]byte("name: reviewer\ndescription: Review\ninstructions: Review\n")}},
+  }
+  plan,err:=InspectNativePlan(t.Context(),sources,"workflows/main.yml")
+  if variant=="ordinary-positive"||variant=="override-positive"{
+   if err!=nil||plan==nil||len(plan.Tasks)!=1||plan.Tasks[0].Reason!=""||plan.Tasks[0].Definition==nil{t.Fatal("valid effective callee defaults rejected",plan,err)}
+  } else if err==nil||err.Error()!="input_identity_unverified"||plan!=nil{t.Fatal("decoded callee defaults produced evidence",plan,err)}
+ })}
+}
