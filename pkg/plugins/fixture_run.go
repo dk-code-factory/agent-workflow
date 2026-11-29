@@ -157,10 +157,10 @@ func (f *fixtureEngine) restore(raw json.RawMessage) (*fixtureNative, error) {
 	if !fixtureRuntime(provider) || provider == "" {
 		return nil, f.ports.fail(fmt.Errorf("unsupported retained fixture runtime"))
 	}
-	if skillProfile != "" && skillProfile != fixtureSkillProfile(provider) {
+	if skillProfile != "" && !validFixtureSkillProfile(provider, skillProfile) {
 		return nil, f.ports.fail(fmt.Errorf("unsupported retained synthetic skill-profile"))
 	}
-	expected, _ := json.Marshal(fixtureConfig(provider))
+	expected, _ := json.Marshal(fixtureSkillConfig(provider, skillProfile))
 	actual, _ := json.Marshal(cfg)
 	if !bytes.Equal(actual, expected) {
 		return nil, f.ports.fail(fmt.Errorf("retained fixture runtime configuration changed"))
@@ -213,7 +213,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 	if err != nil {
 		return result, err
 	}
-	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureConfig(test.Runtime), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports, ResolveSkillPackage: ResolveSkillPackage}
+	e := &workflows.Executor{WorkspaceDir: workspace, MaxParallel: 1, Slots: make(chan struct{}, 1), Agents: &fixtureNative{ports: ports, config: fixtureSkillConfig(test.Runtime, test.SkillProfile), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}, Actions: ports, ApplicationActions: registry, Boundary: ports, ResolveSkillPackage: ResolveSkillPackage}
 	e.Capacity = &workflows.Capacity{Slots: e.Slots}
 	engine := &fixtureEngine{dir: dir, executor: e, ports: ports}
 	e.RoleRunner = func(raw json.RawMessage) (workflows.AgentRunner, error) { return engine.restore(raw) }
@@ -289,7 +289,7 @@ func runFixtureCase(parent context.Context, captured *CapturedPackage, source fi
 				run, _, controlErr = engine.store.Load(ctx, id)
 			}
 		case "configure-runtime":
-			e.Agents = &fixtureNative{ports: ports, config: fixtureConfig(control.Runtime), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}
+			e.Agents = &fixtureNative{ports: ports, config: fixtureSkillConfig(control.Runtime, test.SkillProfile), policyProfile: test.NativePolicyProfile, skillProfile: test.SkillProfile}
 		}
 		if err := checkFixtureControl(i, control, run, runErr, controlErr, ports.count()); err != nil {
 			return result, err

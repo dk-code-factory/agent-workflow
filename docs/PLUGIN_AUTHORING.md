@@ -540,8 +540,52 @@ plan, occurrence, session and evidence corruption must reject recovery before
 claiming another turn. Occurrence, session and evidence integrity checks also run
 while an input gate remains unanswered.
 
-Scripted child authorization, lifecycle and accounting remain separate follow-up
-work. These profiles still reject child delegation and child events.
+### Scripted retained-resource child fixtures
+
+The non-child profiles above still reject delegation. A case can explicitly choose
+`skill-profile: fixture-local-claude-one-read-child-v1` with `runtime: claude-sdk`
+and model `claude-sonnet-4-6` for one foreground Read child. Declare the child in
+`with.skill.children`, require it in `evidence.children`, and pin `model: inherit`,
+`max-turns: 2`, `max-calls: 1`, `background: false`, `tools: [Read]` and retained
+resources within the parent's resource subset. This synthetic profile resolves
+high effort and a Read ceiling; it grants no broker tools or provider execution.
+Native read-only tasks remain incompatible with supplied skills.
+
+After explicit parent `skill-events`, `skill-child-events` is an ordered list of
+exactly one of these mapping variants per item:
+
+- `authorize`: an original permit observation with the parent assistant Agent call
+  in `parent-message` and its original PreToolUse envelope in `raw`. This calls the
+  actual durable authorization callback before any child observation or read.
+- `observe`: an original start/stop, task, message, result/failed_result or parent
+  terminal observation. A permit cannot use this variant. Script the original
+  child/parent call edges, full ordered assistant output, matching stop/result
+  text, task lifecycle and resolved controls; a summary cannot complete them.
+- `retained-read`: `{resource: reference.txt, observation: <child user message>}`.
+  The observation contains one original tool_result for a previously observed
+  Read ID, with no authored content. Its Read call names that relative retained
+  resource. The fixture reads and hashes the admitted immutable file, rejects
+  symlinks/traversal/drift, and fills that single result's content with actual
+  UTF-8 bytes (at most64KiB). Exactly one retained read is required. Ordinary
+  `observe` messages cannot supply authored Read results.
+
+Child observation fields are `key`, `kind`, `session`, `parent-call-id`, optional
+`child-id`, `name`, `type`, `raw`, and optional `parent-message`. All identities
+are explicit strings; raw mappings must preserve exact JSON values at admission.
+Only `session: current`, `raw.session_id: current` and `parent-message.session_id:
+current` bind the original session. Names, types, model, prompts, call/child IDs,
+foreground controls and other raw data stay literal. Unknown/null/coerced variants
+and oversized evidence reject; callback cancellation stops the remaining script.
+
+The observed parent terminal must contain complete parent `usage`, exact
+`modelUsage` and `total_cost_usd`. Accounting uses the real worker usage journal;
+missing/conflicting totals retain known charges and the original child hold.
+Reserved usage/provider/model/session metadata comes only from that terminal;
+authored `result` fields cannot supply it. Business text remains separate from
+full original child output evidence. One parent dispatch consumes one real child
+permit/tool row; reopening completed work cannot authorize or dispatch again.
+This is deterministic fixture evidence, not a claim that a native child ran.
+Parent continuations and lost-completion recovery remain follow-up work.
 
 Supported operation ports are `agent/run`, `command/run`, the controller effects
 (`workspace/create`, `workspace/snapshot`, `workspace/integrate`, `git/commit`,
