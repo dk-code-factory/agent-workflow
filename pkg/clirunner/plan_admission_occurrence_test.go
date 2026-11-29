@@ -80,6 +80,23 @@ func TestInspectPlanReusableCatalogBindsExactOccurrences(t *testing.T) {
 	if report.Occurrences[0].SelectedSkill.Binding.Name != "review" || report.Occurrences[2].SelectedSkill.Binding.Name != "alternate" || report.Occurrences[0].SelectedSkill.Identity == report.Occurrences[2].SelectedSkill.Identity {
 		t.Fatal("calls borrowed each other's captured skill", report.Occurrences)
 	}
+	if report.SkillBindings == nil || len(report.SkillBindings.Bindings) != 2 {
+		t.Fatal("called projections lost their complete binding table", report)
+	}
+	for _, index := range []int{0, 2} {
+		skill := report.Occurrences[index].SelectedSkill
+		binding, err := report.SkillBindings.Binding(skill.BindingRef)
+		if err != nil || binding.Name != skill.Binding.Name || len(binding.Assets.Entries) != 3 || len(skill.Binding.Assets.Entries) != 0 {
+			t.Fatal("callee compact reference lost full execution controls", index, binding, err)
+		}
+	}
+	aliasedRequest := reusableCatalogPlanFixture()
+	aliasedRequest.Inputs["alternate"] = aliasedRequest.Inputs["selected"]
+	aliasedRequest.Skills[1].Prefix = aliasedRequest.Skills[0].Prefix
+	aliased := inspectTestPlan(t, aliasedRequest)
+	if !aliased.Admitted || len(aliased.Occurrences) != 4 || aliased.SkillBindings == nil || len(aliased.SkillBindings.Bindings) != 1 || len(aliased.SkillBindings.Assets) != 3 || aliased.Occurrences[0].SelectedSkill.BindingRef != aliased.Occurrences[2].SelectedSkill.BindingRef {
+		t.Fatal("callee aliases rematerialized or lost the shared captured projection", aliased)
+	}
 	after, _ := json.Marshal(request)
 	if string(before) != string(after) {
 		t.Fatal("call construction mutated captured inputs")
