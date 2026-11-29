@@ -37,10 +37,64 @@ including separators, before text allocation. Static payload checks share the
 production prompt/message fallback and exact encoded-input bound. Absolute
 definition paths and retained dynamic step-definition bindings remain unadmitted.
 
-This initial library slice supports static native definition/default occurrences.
-Catalogs, supplied skills, reusable calls, conversations and dynamic controls are
-explicitly unadmitted. They cannot yield a successful whole-plan identity. There
-is no CLI or execution admission gate yet; this slice does not complete #191.
+This library slice supports static native definition/default occurrences and
+literal selected-skill occurrences. Catalogs, reusable calls, package skill
+references, conversations, iteration/condition selection and dynamic model or
+workspace controls remain unadmitted. They cannot yield a successful whole-plan
+identity. There is no CLI or execution admission gate yet; this slice does not
+complete #191.
+
+Selected skills use `inputs_classification: nonsecret`, a JSON `inputs` object
+and `skills` entries with `input` and `prefix`. Each entry input must be declared
+`type: skill`; its directory reference is an identity only. The prefix selects
+captured source entries below that canonical relative directory. No directory
+is opened, even when its declared absolute path does not exist. Portable
+`SKILL.md` metadata derives the skill name, and the engine derives its exact
+source digest. Clients cannot submit an admission profile or capability digest.
+For example, `skills: [{input: selected, prefix: captures/review}]` associates
+`inputs.selected` with `captures/review/SKILL.md` and captured resources below it.
+
+The same resource projection, synthetic plugin manifest, invocation text,
+output and child-control construction serve inspection and execution. Arguments
+and child text can reference declared inputs through the existing restricted
+input-expression rules. Exact selected-role admission then assigns the actual
+profile; read-only task policy, repairs and unsupported children or grants
+remain rejected. `selected_skill` reports the binding, profile, retained resource
+identities, effective child controls and continuation requirement. Each occurrence
+carries a `binding_ref`; `skill_bindings` stores complete binding headers and
+membership bitsets against one interned asset-entry table. Hydration recovers
+the exact sorted manifest, including content digests and modes. Repeated and
+aliased selections retain one captured byte set and share immutable evidence;
+occurrence controls and hydrated manifests remain detached. Different resource
+projections also use bitsets rather than repeating full entry arrays. These
+report references are comparison data and never execution authority. Argument
+and child text use digests rather than echoes. A default sibling has no selected
+binding. Run-owner fields are storage metadata and remain absent in inspection.
+
+Selected-text construction has a separate request-wide 32 MiB materialization
+allowance. It charges prospective rendered bytes, authored cache keys and fixed
+cache metadata before construction, including declared-workspace path joins.
+Repeated text under the same immutable input context reuses rendered strings
+without another charge; invocation structs, resources and child controls remain
+independent. Different resolved input/callee contexts use separate caches under
+the same request allowance. Equal completed strings can share immutable storage;
+new constructions remain charged even when interning finds an equal string.
+An occurrence that cannot reserve its construction has reason
+`skill_text_materialization_limit`. This accounting bounds selected-text
+materialization, not process RSS or all plan memory. Individual rendered skill
+controls retain their existing 64 KiB limit. Both inspection and execution admit
+authored workspace text with this rule before joining the declared base. Report
+construction reuses the admitted selected workspace for role-scope checks without
+joining it again.
+
+Declared inputs must contain bounded plain JSON values. Custom Go JSON
+marshalers, excessive depth/size, secret/unclassified inputs and common
+credential-literal forms are rejected before any public source identities.
+The guard checks decoded strings and map keys before JSON escaping, including
+declared inputs after workflow defaults are resolved, and captured source paths.
+This conservative literal guard does not discover every possible secret and does
+not replace the explicit nonsecret contract. Execution retains its own
+configured-credential checks, durable storage and native preflight.
 
 Identities use the fixed policy revision, domain-separated SHA256 over canonical
 JSON, sorted role/source ordering, exact nonsecret source content/modes and

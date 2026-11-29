@@ -13,13 +13,14 @@ import (
 type nativePlanMaterialization struct {
 	ctx             context.Context
 	validation      *nativePlanValidation
+	skillText       *nativePlanSkillText
 	definitions     map[string]*AgentDefinition
 	namedWeights    map[string]int64
 	outputRemaining int64
 }
 
 func newNativePlanMaterialization(ctx context.Context) *nativePlanMaterialization {
-	return &nativePlanMaterialization{ctx: ctx, definitions: map[string]*AgentDefinition{}, namedWeights: map[string]int64{}, outputRemaining: MaxHelperBytes}
+	return &nativePlanMaterialization{ctx: ctx, skillText: newNativePlanSkillText(ctx), definitions: map[string]*AgentDefinition{}, namedWeights: map[string]int64{}, outputRemaining: MaxHelperBytes}
 }
 
 func (m *nativePlanMaterialization) definition(name string, data []byte) (*AgentDefinition, error) {
