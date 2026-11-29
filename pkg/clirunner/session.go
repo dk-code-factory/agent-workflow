@@ -630,23 +630,28 @@ func (r *Runner) nativeTaskRuntime() (Agent, error) {
 }
 
 func nativeTaskRole(cfg Config, id string) (Agent, error) {
+	role, _, err := checkNativeTaskRole(cfg, id)
+	return role, err
+}
+
+func checkNativeTaskRole(cfg Config, id string) (Agent, string, error) {
 	role, ok := cfg.Agents[id]
 	if !ok {
-		return Agent{}, fmt.Errorf("agent/run references unconfigured runtime role %q", id)
+		return Agent{}, "unconfigured_native_role", fmt.Errorf("agent/run references unconfigured runtime role %q", id)
 	}
 	if role.Provider != "codex-app-server" && role.Provider != "claude-sdk" {
-		return Agent{}, fmt.Errorf("agent/run requires runtime provider codex-app-server or claude-sdk")
+		return Agent{}, "unsupported_native_provider", fmt.Errorf("agent/run requires runtime provider codex-app-server or claude-sdk")
 	}
 	if role.Provider == "codex-app-server" {
 		if role.ManagedBuild != nil {
 			if err := validateManagedBuildRole(role); err != nil {
-				return Agent{}, err
+				return Agent{}, "invalid_managed_build_role", err
 			}
 		} else if role.Tools != nil || len(role.MCPGrants) > 0 {
-			return Agent{}, fmt.Errorf("Codex managed tool subsets are not certified")
+			return Agent{}, "uncertified_codex_tool_subset", fmt.Errorf("Codex managed tool subsets are not certified")
 		}
 	}
-	return role, nil
+	return role, "", nil
 }
 
 // AdmitNativeTask resolves behavior against the admitted runtime. It does

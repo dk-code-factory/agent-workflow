@@ -23,10 +23,14 @@ func verifySDKBridge(a Agent) error {
 	if err != nil {
 		return fmt.Errorf("Claude SDK bridge dependencies unavailable; install locked dependencies with bridge setup")
 	}
+	return verifySDKBridgeMetadata(data)
+}
+
+func verifySDKBridgeMetadata(data []byte) error {
 	var metadata struct {
 		Version string `json:"version"`
 	}
-	if err = json.Unmarshal(data, &metadata); err != nil || metadata.Version != ClaudeSDKVersion {
+	if err := json.Unmarshal(data, &metadata); err != nil || metadata.Version != ClaudeSDKVersion {
 		return fmt.Errorf("Claude SDK dependency version mismatch; required %s", ClaudeSDKVersion)
 	}
 	return nil
