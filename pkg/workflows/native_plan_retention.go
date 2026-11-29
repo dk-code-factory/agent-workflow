@@ -389,10 +389,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	for i, call := range plan.calls {
 		callIDs[i] = origin
 		if call.parent >= 0 {
-			callIDs[i] = reusableChildID(callIDs[call.parent], call.job, 0)
+			callIDs[i] = reusableChildID(callIDs[call.parent], call.job, initialJobIteration)
 		}
 		if call.parent >= 0 {
-			callEdges[callIDs[i]] = reusableInvocation{ParentRunID: callIDs[call.parent], JobID: call.job, Iteration: 0}
+			callEdges[callIDs[i]] = reusableInvocation{ParentRunID: callIDs[call.parent], JobID: call.job, Iteration: initialJobIteration}
 		}
 		callInputs[callIDs[i]] = call.inputs
 		if len(call.inputs) == 0 {
@@ -463,7 +463,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 			// The bounded source inspection already resolved root defaults.
 		} else {
 			call := c.snap.ReusableInvocation
-			if call == nil || call.Iteration != 0 {
+			if call == nil || call.Iteration != initialJobIteration {
 				return nativePlanInvalid()
 			}
 			parent, ok := members[call.ParentRunID]

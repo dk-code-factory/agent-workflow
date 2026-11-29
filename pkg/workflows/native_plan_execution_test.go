@@ -75,7 +75,7 @@ func boundExecutionFixture(t *testing.T) (*Executor, *SQLiteStore, *boundExecuti
 	workspace := t.TempDir()
 	sources := []NativePlanSource{
 		{Classification: "nonsecret", Input: AssetInput{Path: "workflows/main.yml", Mode: 0644, Data: []byte("jobs: {call: {uses: workflows/child.yml}}\n")}},
-		{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{id: command, run: forbidden-live-command}]}}\n")}},
+		{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: []byte("on: {workflow_call: {}}\njobs: {work: {steps: [{id: command, run: forbidden-live-command, shell: sh}]}}\n")}},
 	}
 	capture, err := CaptureNativePlan(t.Context(), sources, NativePlanSelection{Classification: "nonsecret", Workspace: workspace})
 	if err != nil {
@@ -115,7 +115,7 @@ func TestNativeBoundFreshRunAndPrepareExecuteCapturedSource(t *testing.T) {
 			if err != nil || loaded.NativePlanSHA != engine.source || snap.NativePlan == nil || snap.Version != nativePlanSnapshotVersion {
 				t.Fatal("trusted binding not retained", err)
 			}
-			child := reusableChildID(run.ID, "call", 0)
+			child := reusableChildID(run.ID, "call", 1)
 			if _, _, err = store.Load(t.Context(), child); err != nil {
 				t.Fatal("child did not inherit root binding", err)
 			}
@@ -183,7 +183,7 @@ func TestNativeBoundResumeRejectsCorruptionBeforeFactoriesAndQueue(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			child := reusableChildID(run.ID, "call", 0)
+			child := reusableChildID(run.ID, "call", 1)
 			id := run.ID
 			if variant == "child-markers" || variant == "child-control" {
 				id = child
@@ -262,7 +262,7 @@ func (r *boundExecutionEngine) RunTurn(ctx context.Context, q SessionRequest, em
 
 func TestNativeBoundLargeRepeatedDefinitionChildRecoveryAndCachedOutput(t *testing.T) {
 	e, store, engine, boundary, _ := boundExecutionFixture(t)
-	root := []byte("jobs: {call: {uses: workflows/child.yml}, tail: {needs: call, steps: [{run: never-live}]}}\n")
+	root := []byte("jobs: {call: {uses: workflows/child.yml}, tail: {needs: call, steps: [{run: never-live, shell: sh}]}}\n")
 	child := []byte("on: {workflow_call: {}}\njobs: {review: {steps: [" + strings.TrimSuffix(strings.Repeat("{uses: agent/run, with: {agent: review.yaml, prompt: Review}},", 4), ",") + "]}}\n")
 	definition := []byte("name: review\ndescription: Large retained definition\ninstructions: " + strings.Repeat("x", 900<<10) + "\n")
 	capture, err := CaptureNativePlan(t.Context(), []NativePlanSource{
@@ -293,7 +293,7 @@ func TestNativeBoundLargeRepeatedDefinitionChildRecoveryAndCachedOutput(t *testi
 	if err == nil || run == nil || engine.nativeCalls.Load() != 4 {
 		t.Fatal("response-loss fixture did not complete child first", run, err, engine.nativeCalls.Load())
 	}
-	childID := reusableChildID(run.ID, "call", 0)
+	childID := reusableChildID(run.ID, "call", 1)
 	_, snap, err := store.Load(t.Context(), childID)
 	if err != nil {
 		t.Fatal(err)

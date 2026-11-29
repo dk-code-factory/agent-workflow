@@ -75,7 +75,7 @@ func (v *NativePlanSnapshotVerifier) Verify(ctx context.Context, run Run, snap S
 		call := &v.plan.calls[i]
 		ids[i] = v.origin
 		if call.parent >= 0 {
-			ids[i] = reusableChildID(ids[call.parent], call.job, 0)
+			ids[i] = reusableChildID(ids[call.parent], call.job, initialJobIteration)
 		}
 		if ids[i] != run.ID {
 			continue
@@ -87,7 +87,7 @@ func (v *NativePlanSnapshotVerifier) Verify(ctx context.Context, run Run, snap S
 			if snap.ReusableInvocation != nil {
 				return nativePlanInvalid()
 			}
-		} else if edge := snap.ReusableInvocation; edge == nil || edge.ParentRunID != ids[call.parent] || edge.JobID != call.job || edge.Iteration != 0 {
+		} else if edge := snap.ReusableInvocation; edge == nil || edge.ParentRunID != ids[call.parent] || edge.JobID != call.job || edge.Iteration != initialJobIteration {
 			return nativePlanInvalid()
 		}
 		occurrence = call

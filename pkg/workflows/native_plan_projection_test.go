@@ -100,7 +100,7 @@ jobs:
       - uses: agent/run
         with: {agent: {definitions: {a: a.yaml, b: b.yaml}, select: a}, prompt: Review, skill: {input: selected, arguments: 'Child ${{ inputs.count }}', resources: [reference.txt], evidence: {invocation: required}}}
 `,
-		"workflows/leaf.yml": "on: {workflow_call: {inputs: {count: {type: number, default: 13}}}}\njobs: {work: {steps: [{run: echo dormant}]}}\n",
+		"workflows/leaf.yml": "on: {workflow_call: {inputs: {count: {type: number, default: 13}}}}\njobs: {work: {steps: [{run: echo dormant, shell: sh}]}}\n",
 		"workflows/a.yaml":   "name: alpha\ndescription: Alpha\ninstructions: Review\nmodel: fixture-model\n",
 		"workflows/b.yaml":   "name: beta\ndescription: Beta\ninstructions: Review\nmodel: fixture-model\n",
 	}
@@ -186,9 +186,9 @@ jobs:
 	if err != nil {
 		t.Fatal(err)
 	}
-	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: origin, JobID: "call"}
+	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: origin, JobID: "call", Iteration: 1}
 	root := Run{ID: origin, WorkflowRef: req.Ref}
-	child := Run{ID: reusableChildID(origin, "call", 0), WorkflowRef: "workflows/reuse.yml"}
+	child := Run{ID: reusableChildID(origin, "call", 1), WorkflowRef: "workflows/reuse.yml"}
 	childInputs, err := resolveInputs(all[child.WorkflowRef].On.WorkflowCall, args, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +201,8 @@ jobs:
 	if err != nil {
 		t.Fatal(err)
 	}
-	grandSnap.ReusableInvocation = &reusableInvocation{ParentRunID: child.ID, JobID: "nested"}
-	grandchild := Run{ID: reusableChildID(child.ID, "nested", 0), WorkflowRef: "workflows/leaf.yml"}
+	grandSnap.ReusableInvocation = &reusableInvocation{ParentRunID: child.ID, JobID: "nested", Iteration: 1}
+	grandchild := Run{ID: reusableChildID(child.ID, "nested", 1), WorkflowRef: "workflows/leaf.yml"}
 	// Every later verification receives only captured bytes, never these paths.
 	for _, name := range []string{workspace, directory} {
 		if err := os.RemoveAll(name); err != nil {
@@ -304,11 +304,11 @@ func TestNativePlanProjectionRejectsCoherentSnapshotAndAncestryChanges(t *testin
 			case "job":
 				snap.ReusableInvocation.JobID = "absent"
 			case "iteration":
-				snap.ReusableInvocation.Iteration = 1
+				snap.ReusableInvocation.Iteration = 0
 			case "grandparent":
 				snap.ReusableInvocation.ParentRunID = f.root.ID
 			case "root-edge":
-				snap.ReusableInvocation = &reusableInvocation{ParentRunID: f.root.ID, JobID: "call"}
+				snap.ReusableInvocation = &reusableInvocation{ParentRunID: f.root.ID, JobID: "call", Iteration: 1}
 			}
 			// A matching changed hash is not evidence for changed definitions.
 			for ref, w := range snap.Definitions {

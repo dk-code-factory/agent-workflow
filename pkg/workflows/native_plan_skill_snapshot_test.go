@@ -315,11 +315,17 @@ func TestNativeBoundSelectedSkillRunsAndResumesRetainedAssets(t *testing.T) {
 			}
 			req := RunRequest{Ref: "workflows/main.yml", Inputs: inputs, NativePlan: &NativePlanExecution{ExpectedIdentity: engine.source, Entry: "workflows/main.yml", Capture: capture, Engine: json.RawMessage(`{"fixture":"selected-boundary"}`)}}
 			var run *Run
+			var preparedSkills map[string]string
 			if mode == "run" {
 				run, err = e.Run(t.Context(), req)
 			} else {
 				run, err = e.Prepare(t.Context(), req)
 				if err == nil {
+					_, prepared, loadErr := store.Load(t.Context(), run.ID)
+					if loadErr != nil || len(prepared.SkillInputs) != 1 {
+						t.Fatal("prepare lost captured skill identities", prepared.SkillInputs, loadErr)
+					}
+					preparedSkills = prepared.SkillInputs
 					run, err = e.Resume(t.Context(), run.ID, nil, false)
 				}
 			}
@@ -329,6 +335,9 @@ func TestNativeBoundSelectedSkillRunsAndResumesRetainedAssets(t *testing.T) {
 			_, snap, err := store.Load(t.Context(), run.ID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if preparedSkills != nil && !reflect.DeepEqual(preparedSkills, snap.SkillInputs) {
+				t.Fatal("resume changed the trusted entry skill identities", preparedSkills, snap.SkillInputs)
 			}
 			plan := snap.Definitions["workflows/main.yml"].Jobs["work"].Steps[0].Skill
 			if plan == nil || len(plan.Binding.Assets.Entries) != 0 || plan.Binding.Assets.nativePlanAssets == nil || plan.ID != skillPlanID(plan) {

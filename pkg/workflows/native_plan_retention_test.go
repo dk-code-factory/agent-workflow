@@ -102,7 +102,7 @@ func nativeRetentionInputsFixture(t *testing.T, input retainedPlanInputCase) ret
 	if err := s.Admit(t.Context(), root, snap); err != nil {
 		t.Fatal(err)
 	}
-	child := &Run{ID: reusableChildID(root.ID, "call", 0), Version: 1, WorkflowRef: "workflows/reuse.yml", Status: RunStatusSucceeded, NativePlanSHA: root.NativePlanSHA}
+	child := &Run{ID: reusableChildID(root.ID, "call", 1), Version: 1, WorkflowRef: "workflows/reuse.yml", Status: RunStatusSucceeded, NativePlanSHA: root.NativePlanSHA}
 	// Match execute: defaults enter the expression context, while snapshotFor
 	// receives the raw request and renderMap supplies the child's raw request.
 	resolved, err := resolveInputs(all[root.WorkflowRef].On.WorkflowCall, input.inputs, nil)
@@ -121,7 +121,7 @@ func nativeRetentionInputsFixture(t *testing.T, input retainedPlanInputCase) ret
 		t.Fatal(err)
 	}
 	childSnap.Version, childSnap.NativePlan = snap.Version, binding
-	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: root.ID, JobID: "call"}
+	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: root.ID, JobID: "call", Iteration: 1}
 	if err := s.Admit(t.Context(), child, childSnap); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestNativePlanRetentionRejectsIndependentMarkersAndActualSnapshotChanges(t 
 				case "job":
 					s.ReusableInvocation.JobID = "absent"
 				case "iteration":
-					s.ReusableInvocation.Iteration = 1
+					s.ReusableInvocation.Iteration = 0
 				case "child-workflow":
 					r.WorkflowRef = "workflows/main.yml"
 				case "cycle":
@@ -384,6 +384,15 @@ func TestNativePlanRetentionRejectsMissingReferencesAndCorruptedOwnedAssets(t *t
 					t.Fatal(err)
 				}
 			} else if variant == "registered-manifest" {
+				// Normal writes must not alter registered immutable assets. Only
+				// this disposable fixture removes the guard to model corruption
+				// underneath the write boundary, then tests read-only rejection.
+				if _, err := f.store.db.Exec("UPDATE helper_assets SET manifest='{}' WHERE id=?", bundle.ID); err == nil {
+					t.Fatal("registered manifest lost its immutable write guard")
+				}
+				if _, err := f.store.db.Exec("DROP TRIGGER helper_assets_immutable"); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := f.store.db.Exec("UPDATE helper_assets SET manifest='{}' WHERE id=?", bundle.ID); err != nil {
 					t.Fatal(err)
 				}

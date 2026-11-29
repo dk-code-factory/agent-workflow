@@ -533,14 +533,16 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 	}
 	alias := snapshotJSON(s)
 	alias.Definitions = nil
+	remaining := int64(maxNativeSnapshotBytes)
+	// Inspect the promoted envelope directly: reflection skips the private
+	// embedded alias, while encoding/json includes its exported fields.
+	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !nativeSnapshotWeight(reflect.ValueOf(defs), &remaining, 0) {
+		return nil, nativeSnapshotLimit()
+	}
 	wire := struct {
 		snapshotJSON
 		Definitions *nativeSnapshotDefinitions `json:"definitions"`
 	}{alias, defs}
-	remaining := int64(maxNativeSnapshotBytes)
-	if !nativeSnapshotWeight(reflect.ValueOf(wire), &remaining, 0) {
-		return nil, nativeSnapshotLimit()
-	}
 	return json.Marshal(wire)
 }
 func (s *Snapshot) UnmarshalJSON(raw []byte) error {

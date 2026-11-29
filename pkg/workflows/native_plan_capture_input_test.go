@@ -8,13 +8,13 @@ import (
 
 func nativeInputCaptureFixture(t *testing.T, call bool) *NativePlanCapture {
 	t.Helper()
-	job := "jobs: {work: {steps: [{run: echo retained}]}}"
+	job := "jobs: {work: {steps: [{run: echo retained, shell: sh}]}}"
 	if call {
 		job = "jobs: {work: {uses: workflows/child.yml, with: {payload: '${{ inputs.payload }}'}}}"
 	}
 	sources := []NativePlanSource{{Classification: "nonsecret", Input: AssetInput{Path: "workflows/main.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {payload: {type: string, default: x}}}}\n" + job)}}}
 	if call {
-		sources = append(sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {payload: {type: string, required: true}}}}\njobs: {work: {steps: [{run: echo retained}]}}")}})
+		sources = append(sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {payload: {type: string, required: true}}}}\njobs: {work: {steps: [{run: echo retained, shell: sh}]}}")}})
 	}
 	capture, err := CaptureNativePlan(t.Context(), sources)
 	if err != nil {

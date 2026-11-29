@@ -195,6 +195,9 @@ func (v compactForbiddenMarshaler) MarshalJSON() ([]byte, error) {
 func TestNativeSnapshotRejectsCustomEncodingBeforeCallingIt(t *testing.T) {
 	calls := 0
 	snap := compactSnapshotFixture(t)
+	if snap.Version != nativePlanSnapshotVersion || snap.NativePlan == nil {
+		t.Fatal("custom encoding guard fixture must use the bound snapshot path")
+	}
 	snap.Metadata["custom"] = compactForbiddenMarshaler{calls: &calls}
 	if _, err := json.Marshal(snap); err == nil || calls != 0 {
 		t.Fatal("custom encoder escaped preflight", err, calls)

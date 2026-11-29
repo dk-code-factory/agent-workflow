@@ -95,8 +95,9 @@ func TestCapturedClosureAgreesWithOrdinaryDefinitionAdmission(t *testing.T) {
 		t.Fatal("returned closure mutated capture", err)
 	}
 	probe.calls = nil
-	denyOutput := func(*AgentOutputContract) error { return errors.New("output denied") }
-	if _, err := e.loadCaptured(t.Context(), capture, "workflows/main.yml", probe.AdmitNativeTask, denyOutput); err == nil || err.Error() != "output denied" || len(probe.calls) != 0 {
+	outputDenied := errors.New("output denied")
+	denyOutput := func(*AgentOutputContract) error { return outputDenied }
+	if _, err := e.loadCaptured(t.Context(), capture, "workflows/main.yml", probe.AdmitNativeTask, denyOutput); !errors.Is(err, outputDenied) || err.Error() != "step step_1: output denied" || len(probe.calls) != 0 {
 		t.Fatal("definition admission preceded output refusal", probe.calls, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())

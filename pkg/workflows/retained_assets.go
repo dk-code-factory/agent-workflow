@@ -58,6 +58,16 @@ type AssetBundle struct {
 	nativePlanAssets *nativePlanAssetView
 }
 
+// CanonicalAssetPath validates the exact relative source selector used by
+// retained assets. Workflow references apply their additional directory rules.
+func CanonicalAssetPath(name string) (string, error) {
+	canonical, err := assetPath(name)
+	if err != nil || canonical == "." || canonical != name || !utf8.ValidString(name) || len(name) > 4096 {
+		return "", fmt.Errorf("invalid retained asset path")
+	}
+	return canonical, nil
+}
+
 func assetBundleID(entries []AssetEntry) string {
 	return actionHash(struct {
 		Version int          `json:"version"`
@@ -104,8 +114,8 @@ func assetDirectories(entries []AssetEntry) (map[string]bool, error) {
 	var total int64
 	previous := ""
 	for _, entry := range entries {
-		name, err := assetPath(entry.Path)
-		if err != nil || name == "." || name != entry.Path || !utf8.ValidString(name) || len(name) > 4096 || entry.Mode > 0777 || entry.Path <= previous {
+		name, err := CanonicalAssetPath(entry.Path)
+		if err != nil || entry.Mode > 0777 || entry.Path <= previous {
 			return nil, fmt.Errorf("invalid or unsorted retained asset path/mode %q", entry.Path)
 		}
 		previous = entry.Path

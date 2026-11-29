@@ -133,9 +133,11 @@ func TestPlanRoleProjectionAgreesWithActualOrdinaryDerivation(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(cfg, ordinary) {
 		t.Fatal("captured role projection differs from ordinary pin/discovery", cfg, ordinary, err)
 	}
-	nullHash := sha256.Sum256([]byte("null"))
-	if cfg.ToolCatalog != nil || cfg.CatalogFingerprint != hex.EncodeToString(nullHash[:]) || cfg.MCPServers["unused"].Command != "/PRIVATE_CANARY/never-run" || cfg.Agents["writer"].Model != "writer-model" {
-		t.Fatal("nil catalog, unused server or sibling isolation changed", cfg)
+	// discoverMCP returns an allocated empty granted catalog even when no
+	// connector is eligible; projection must retain that exact [] identity.
+	emptyHash := sha256.Sum256([]byte("[]"))
+	if cfg.ToolCatalog == nil || len(cfg.ToolCatalog) != 0 || cfg.CatalogFingerprint != hex.EncodeToString(emptyHash[:]) || cfg.MCPServers["unused"].Command != "/PRIVATE_CANARY/never-run" || cfg.Agents["writer"].Model != "writer-model" {
+		t.Fatal("empty granted catalog, unused server or sibling isolation changed", cfg)
 	}
 	runner := &Runner{Config: cfg, Workspace: capture.request.Workspace}
 	if err := runner.verifyPlanRoleSnapshot(capture, roles, cfg.CommandExecutionPolicy()); err != nil {
@@ -427,5 +429,32 @@ func TestNativePlanSharedRoleStampAndCatalogRepresentations(t *testing.T) {
 	}
 	if withNativePlanCatalog(stamped, nil).CatalogFingerprint == withNativePlanCatalog(stamped, []workflows.ToolDefinition{}).CatalogFingerprint {
 		t.Fatal("nil and empty catalog fingerprints were normalized")
+	}
+}
+
+func TestPlanVerificationConfigSelectorsUseActualSourcePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		valid bool
+	}{
+		{"root", "agents.yml", true},
+		{"nested", "config/agents.yml", true},
+		{"dot", "./agents.yml", false},
+		{"traversal", "../agents.yml", false},
+		{"expression", "${{ inputs.config }}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := planVerificationRecord{Version: 1, Policy: planPolicyRevision, PlanSHA256: strings.Repeat("a", 64), SourceSHA256: strings.Repeat("b", 64), Build: buildinfo.Metadata(), Config: tc.path, Workflow: "workflows/main.yml"}
+			raw, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, codecErr := decodePlanVerificationRecord(raw)
+			_, sourceErr := workflows.CaptureNativePlan(t.Context(), []workflows.NativePlanSource{{Classification: "nonsecret", Input: workflows.AssetInput{Path: tc.path, Mode: 0644, Data: []byte("version: 1\n")}}})
+			if (codecErr == nil) != tc.valid || (sourceErr == nil) != tc.valid {
+				t.Fatal("private selector codec disagrees with the actual source path rule", codecErr, sourceErr)
+			}
+		})
 	}
 }

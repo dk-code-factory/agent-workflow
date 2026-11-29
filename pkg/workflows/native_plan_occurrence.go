@@ -289,7 +289,13 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				continue
 			}
 			if job.Uses != "" {
-				value, err := renderNativePlanValue(job.With, inputs, materialization.inputValues)
+				// The actual renderMap producer treats omitted arguments as an empty
+				// map. Keep that valid call shape within the same bounded renderer.
+				with := job.With
+				if with == nil {
+					with = map[string]any{}
+				}
+				value, err := renderNativePlanValue(with, inputs, materialization.inputValues)
 				args, ok := value.(map[string]any)
 				ref, _ := CanonicalLocalRef(job.Uses)
 				supplied := args

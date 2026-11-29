@@ -48,11 +48,12 @@ func decodePlanVerificationRecord(raw json.RawMessage) (planVerificationRecord, 
 	if err != nil || !bytes.Equal(canonical, raw) || record.Version != 1 || record.Policy != planPolicyRevision || len(record.Build) == 0 || !managedHex(record.PlanSHA256, 64) || !managedHex(record.SourceSHA256, 64) {
 		return planVerificationRecord{}, invalidPlanVerification()
 	}
-	for _, ref := range []string{record.Config, record.Workflow} {
-		canonical, err := workflows.CanonicalLocalRef(ref)
-		if err != nil || canonical != ref {
-			return planVerificationRecord{}, invalidPlanVerification()
-		}
+	if _, err := workflows.CanonicalAssetPath(record.Config); err != nil {
+		return planVerificationRecord{}, invalidPlanVerification()
+	}
+	workflow, err := workflows.CanonicalLocalRef(record.Workflow)
+	if err != nil || workflow != record.Workflow {
+		return planVerificationRecord{}, invalidPlanVerification()
 	}
 	return record, nil
 }
@@ -135,8 +136,9 @@ func (c *capturedPlan) projectedRoleConfig() (Config, error) {
 	if _, err := nativeTaskRole(cfg, cfg.NativeRole()); err != nil {
 		return Config{}, invalidPlanVerification()
 	}
-	// discoverMCP starts with a nil catalog and visits no servers without grants.
-	return withNativePlanCatalog(stampNativePlanRoles(cfg), nil), nil
+	// discoverMCP returns an allocated empty filtered catalog without grants.
+	// Preserve that exact [] identity even though no server is contacted.
+	return withNativePlanCatalog(stampNativePlanRoles(cfg), []workflows.ToolDefinition{}), nil
 }
 
 // This role-only helper remains a partial comparison. It does not invoke

@@ -347,7 +347,7 @@ func TestNativeBoundCalledSelectedTextUsesActualInvocationInputs(t *testing.T) {
 		t.Fatal("selected root/child source binding failed", err)
 	}
 	for _, job := range []string{"left", "right"} {
-		if _, _, err = store.Load(t.Context(), reusableChildID(run.ID, job, 0)); err != nil {
+		if _, _, err = store.Load(t.Context(), reusableChildID(run.ID, job, 1)); err != nil {
 			t.Fatal("called selected snapshot did not recover", err)
 		}
 	}
