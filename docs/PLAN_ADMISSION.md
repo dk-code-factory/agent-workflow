@@ -37,12 +37,13 @@ including separators, before text allocation. Static payload checks share the
 production prompt/message fallback and exact encoded-input bound. Absolute
 definition paths and retained dynamic step-definition bindings remain unadmitted.
 
-This library slice supports static native definition/default occurrences and
-literal selected-skill occurrences. Catalogs, reusable calls, package skill
-references, conversations, iteration/condition selection and dynamic model or
-workspace controls remain unadmitted. They cannot yield a successful whole-plan
-identity. There is no CLI or execution admission gate yet; this slice does not
-complete #191.
+This library slice supports static native definition/default occurrences,
+selected skills, captured reusable workflow calls and exact catalog selections.
+Package skill references, conversations, iteration/condition selection,
+reusable-callee step-definition reuse, job containers and dynamic model/workspace controls
+remain unadmitted. Static entry-workflow step-definition bindings retain their
+existing admission checks. Unresolved occurrences cannot yield a successful whole-plan identity. There is
+no CLI or execution admission gate yet; this slice does not complete #191.
 
 Selected skills use `inputs_classification: nonsecret`, a JSON `inputs` object
 and `skills` entries with `input` and `prefix`. Each entry input must be declared
@@ -86,6 +87,40 @@ controls retain their existing 64 KiB limit. Both inspection and execution admit
 authored workspace text with this rule before joining the declared base. Report
 construction reuses the admitted selected workspace for role-scope checks without
 joining it again.
+
+Reusable workflow closure uses production parsing, validation, canonical
+workspace-relative references and workflow-call input/default/type rules.
+Caller inputs can forward typed objects, numbers and declared-input expressions
+through the actual expression renderer. One separate request-wide 32 MiB weighted
+allowance accounts for derived-input construction and traversal across root and
+callee defaults, reusable arguments and catalog selectors. It charges 64 units
+per visited/constructed value, checked declaration and container slot,
+authored/map-key/string bytes,
+temporary formatted text and
+final interpolation bytes. Borrowed strings count as traversal work; this is not
+an RSS bound. Containers reserve their slots before allocation, complete clone
+weights are reserved before copying, and interpolated output is measured with
+the shared formatter rules before formatting. Cancellation is checked inside
+the actual rendering, default and clone traversals. Exhaustion produces the
+fixed `input_materialization_limit` reason without an admitted occurrence.
+Steps/needs/session/secret references
+and unknown inputs remain unresolved. Calls cannot introduce new skill sources:
+forwarded values must exactly identify an entry input's immutable captured
+binding, with the same resource-availability and ambiguity rules as execution.
+Secret forwarding is unadmitted even when its value would be empty.
+Bounded input/default validation and map construction use lexical key order, including early failures, so rejected
+calls spend a deterministic amount before later occurrences. Ordinary execution
+keeps its existing traversal. Key-order scratch is covered by prospective slot
+or declaration reservation, with cancellation during collection and ordering.
+
+Every literal catalog member is parsed and admitted against the exact selected
+role before the selected occurrence can be admitted. Unsupported or missing
+unselected members reject the binding too; a sibling's tools or profile cannot
+expand the selected role. The report records `catalog_selection` and the exact
+selected definition/model. Coordinates retain every reusable-call ancestor and
+physical lifecycle/step position. Called named outputs use the callee's schema
+scope. Closure depth/count, call expansion and cancellation are bounded; any
+unresolved occurrence suppresses the whole-plan binding.
 
 Declared inputs must contain bounded plain JSON values. Custom Go JSON
 marshalers, excessive depth/size, secret/unclassified inputs and common

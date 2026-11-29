@@ -59,11 +59,11 @@ func (e *Executor) executeAgentTask(ctx context.Context, step Step, ec expressio
 		return nil, err
 	}
 	if selection, ok := args["agent"].(map[string]any); ok {
-		name, ok := selection["select"].(string)
-		if !ok || step.Definitions[name] == nil {
+		definition, ok := selectedAgentDefinition(step.Definitions, selection["select"])
+		if !ok {
 			return nil, fmt.Errorf("unknown admitted agent definition selection: %v", selection["select"])
 		}
-		request.Definition = step.Definitions[name]
+		request.Definition = definition
 	} else if step.Definition == nil {
 		reference, _ = args["agent"].(string)
 		if !strings.HasPrefix(reference, "agent_") {

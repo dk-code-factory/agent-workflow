@@ -500,11 +500,9 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 					if err != nil {
 						return step, err
 					}
-					identity := actionHash(entryInputs[name])
-					if prior := step.SkillAdmissions[identity]; prior != nil && actionHash(prior) != actionHash(binding) {
-						return step, fmt.Errorf("ambiguous captured skill input reference")
+					if err := admitSkillInputBinding(step.SkillAdmissions, entryInputs[name], binding); err != nil {
+						return step, err
 					}
-					step.SkillAdmissions[identity] = binding
 				}
 				if len(step.SkillAdmissions) == 0 {
 					return step, fmt.Errorf("selected skill requires an admitted entry input")
@@ -518,6 +516,21 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 		}
 	}
 	return nil
+}
+
+// Admission and occurrence binding share the exact captured entry-input key.
+// A later call can select an existing binding, never introduce a source path.
+func admitSkillInputBinding(bindings map[string]*SkillBinding, input any, binding *SkillBinding) error {
+	identity := actionHash(input)
+	if prior := bindings[identity]; prior != nil && actionHash(prior) != actionHash(binding) {
+		return fmt.Errorf("ambiguous captured skill input reference")
+	}
+	bindings[identity] = binding
+	return nil
+}
+
+func selectedSkillInputBinding(bindings map[string]*SkillBinding, input any) *SkillBinding {
+	return bindings[actionHash(input)]
 }
 
 func (e *Executor) captureSkillBinding(ctx context.Context, source *SkillSource, selection *SkillSelection, secrets map[string]string, persist bool) (*SkillBinding, error) {
@@ -844,6 +857,15 @@ func preflightSkillText(value string, ec expressionContext) (int, error) {
 // Other Go values retain execution's existing formatting behavior; captured
 // inspection rejects non-JSON values before reaching invocation construction.
 func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
+	return skillTextValueFitsChecked(value, remaining, nil, nil)
+}
+
+// Optional visits bound/cancel captured-input formatting before fmt allocates.
+// Nil preserves the existing execution preflight and exact fmt representation.
+func skillTextValueFitsChecked(value any, remaining *int, visit func() bool, check func() error) (fits, plain bool) {
+	if visit != nil && !visit() {
+		return false, true
+	}
 	take := func(n int) bool {
 		if n > *remaining {
 			return false
@@ -866,7 +888,7 @@ func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
 			if i > 0 && !take(1) {
 				return false, true
 			}
-			if fits, plain := skillTextValueFits(item, remaining); !fits || !plain {
+			if fits, plain := skillTextValueFitsChecked(item, remaining, visit, check); !fits || !plain {
 				return fits, plain
 			}
 		}
@@ -874,8 +896,15 @@ func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
 		if !take(5) {
 			return false, true
 		}
+		if visit != nil && len(value) > *remaining/64 {
+			return false, true
+		}
 		first := true
-		for key, item := range value {
+		for key, err := range constructionKeys(value, check) {
+			if err != nil {
+				return false, true
+			}
+			item := value[key]
 			if !first && !take(1) {
 				return false, true
 			}
@@ -883,7 +912,7 @@ func skillTextValueFits(value any, remaining *int) (fits, plain bool) {
 			if !take(len(key)) || !take(1) {
 				return false, true
 			}
-			if fits, plain := skillTextValueFits(item, remaining); !fits || !plain {
+			if fits, plain := skillTextValueFitsChecked(item, remaining, visit, check); !fits || !plain {
 				return fits, plain
 			}
 		}

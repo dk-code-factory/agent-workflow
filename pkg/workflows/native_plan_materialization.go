@@ -13,14 +13,20 @@ import (
 type nativePlanMaterialization struct {
 	ctx             context.Context
 	validation      *nativePlanValidation
+	inputValues     *nativePlanInputMaterialization
 	skillText       *nativePlanSkillText
 	definitions     map[string]*AgentDefinition
-	namedWeights    map[string]int64
+	namedWeights    map[nativePlanNamedWeightKey]int64
 	outputRemaining int64
 }
 
+type nativePlanNamedWeightKey struct {
+	workflow *Workflow
+	name     string
+}
+
 func newNativePlanMaterialization(ctx context.Context) *nativePlanMaterialization {
-	return &nativePlanMaterialization{ctx: ctx, skillText: newNativePlanSkillText(ctx), definitions: map[string]*AgentDefinition{}, namedWeights: map[string]int64{}, outputRemaining: MaxHelperBytes}
+	return &nativePlanMaterialization{ctx: ctx, inputValues: newNativePlanInputMaterialization(ctx), skillText: newNativePlanSkillText(ctx), definitions: map[string]*AgentDefinition{}, namedWeights: map[nativePlanNamedWeightKey]int64{}, outputRemaining: MaxHelperBytes}
 }
 
 func (m *nativePlanMaterialization) definition(name string, data []byte) (*AgentDefinition, error) {
@@ -59,7 +65,7 @@ func (m *nativePlanMaterialization) outputWeight(w *Workflow, raw any) (int64, s
 		}
 		if named {
 			name := output["schema"].(string)
-			cost, cached := m.namedWeights[name]
+			cost, cached := m.namedWeights[nativePlanNamedWeightKey{w, name}]
 			if !cached {
 				if containsExpression(schema) {
 					return 0, "unresolved_output_contract"
@@ -68,7 +74,7 @@ func (m *nativePlanMaterialization) outputWeight(w *Workflow, raw any) (int64, s
 				if !ok {
 					return 0, "output_materialization_limit"
 				}
-				m.namedWeights[name] = cost
+				m.namedWeights[nativePlanNamedWeightKey{w, name}] = cost
 			}
 			weight += cost
 		}

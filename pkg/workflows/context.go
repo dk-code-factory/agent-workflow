@@ -106,21 +106,44 @@ type AgentRunner interface {
 }
 
 func cloneJSONValue(v any) any {
+	value, _ := cloneJSONValueChecked(v, nil)
+	return value
+}
+
+// The optional check belongs to a bounded caller; ordinary clones retain the
+// same values and ownership without imposing a new execution admission policy.
+func cloneJSONValueChecked(v any, check func() error) (any, error) {
+	if check != nil {
+		if err := check(); err != nil {
+			return nil, err
+		}
+	}
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
-		for k, v := range x {
-			out[k] = cloneJSONValue(v)
+		for k, err := range constructionKeys(x, check) {
+			if err != nil {
+				return nil, err
+			}
+			value, err := cloneJSONValueChecked(x[k], check)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = value
 		}
-		return out
+		return out, nil
 	case []any:
 		out := make([]any, len(x))
 		for i, v := range x {
-			out[i] = cloneJSONValue(v)
+			value, err := cloneJSONValueChecked(v, check)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = value
 		}
-		return out
+		return out, nil
 	default:
-		return v
+		return v, nil
 	}
 }
 
