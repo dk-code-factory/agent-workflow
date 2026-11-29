@@ -56,7 +56,9 @@ func renderValue(value any, ctx expressionContext) (any, error) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for key, err := range constructionKeys(v, nativePlanInputCheck(ctx.nativePlanInputs)) {
-			if err != nil { return nil, err }
+			if err != nil {
+				return nil, err
+			}
 			rendered, err := renderValue(v[key], ctx)
 			if err != nil {
 				return nil, err

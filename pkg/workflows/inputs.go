@@ -28,7 +28,9 @@ func resolveInputsWith(call *WorkflowCall, supplied map[string]any, secrets map[
 	}
 	out := map[string]any{}
 	for k, err := range constructionKeys(supplied, check) {
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		v := supplied[k]
 		if check != nil {
 			if err := check(); err != nil {
@@ -41,7 +43,9 @@ func resolveInputsWith(call *WorkflowCall, supplied map[string]any, secrets map[
 		return out, nil
 	}
 	for k, err := range constructionKeys(supplied, check) {
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		if check != nil {
 			if err := check(); err != nil {
 				return nil, err
@@ -52,7 +56,9 @@ func resolveInputsWith(call *WorkflowCall, supplied map[string]any, secrets map[
 		}
 	}
 	for k, err := range constructionKeys(call.Inputs, check) {
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		spec := call.Inputs[k]
 		if check != nil {
 			if err := check(); err != nil {
@@ -97,7 +103,9 @@ func resolveInputsWith(call *WorkflowCall, supplied map[string]any, secrets map[
 		}
 	}
 	for k, err := range constructionKeys(call.Secrets, check) {
-		if err != nil { return nil, err }
+		if err != nil {
+			return nil, err
+		}
 		spec := call.Secrets[k]
 		if check != nil {
 			if err := check(); err != nil {
@@ -118,35 +126,60 @@ func resolveInputsWith(call *WorkflowCall, supplied map[string]any, secrets map[
 func constructionKeys[T any](values map[string]T, check func() error) func(func(string, error) bool) {
 	return func(yield func(string, error) bool) {
 		if check == nil {
-			for key := range values { if !yield(key, nil) { return } }
+			for key := range values {
+				if !yield(key, nil) {
+					return
+				}
+			}
 			return
 		}
-		if err := check(); err != nil { yield("", err); return }
+		if err := check(); err != nil {
+			yield("", err)
+			return
+		}
 		keys := make([]string, 0, len(values))
 		for key := range values {
-			if err := check(); err != nil { yield("", err); return }
+			if err := check(); err != nil {
+				yield("", err)
+				return
+			}
 			keys = append(keys, key)
 		}
-		if err := check(); err != nil { yield("", err); return }
+		if err := check(); err != nil {
+			yield("", err)
+			return
+		}
 		scratch := make([]string, len(keys))
 		// Bottom-up merge sorting checks cancellation while ordering, as well
 		// as while collecting/yielding. No recursive or uncancellable sort.
 		for width := 1; width < len(keys); width *= 2 {
-			for start := 0; start < len(keys); start += 2*width {
+			for start := 0; start < len(keys); start += 2 * width {
 				middle, end := min(start+width, len(keys)), min(start+2*width, len(keys))
 				left, right := start, middle
 				for out := start; out < end; out++ {
-					if err := check(); err != nil { yield("", err); return }
+					if err := check(); err != nil {
+						yield("", err)
+						return
+					}
 					if left < middle && (right == end || keys[left] <= keys[right]) {
-						scratch[out] = keys[left]; left++
-					} else { scratch[out] = keys[right]; right++ }
+						scratch[out] = keys[left]
+						left++
+					} else {
+						scratch[out] = keys[right]
+						right++
+					}
 				}
 			}
 			keys, scratch = scratch, keys
 		}
 		for _, key := range keys {
-			if err := check(); err != nil { yield("", err); return }
-			if !yield(key, nil) { return }
+			if err := check(); err != nil {
+				yield("", err)
+				return
+			}
+			if !yield(key, nil) {
+				return
+			}
 		}
 	}
 }

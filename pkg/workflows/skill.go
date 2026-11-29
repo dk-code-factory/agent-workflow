@@ -901,7 +901,9 @@ func skillTextValueFitsChecked(value any, remaining *int, visit func() bool, che
 		}
 		first := true
 		for key, err := range constructionKeys(value, check) {
-			if err != nil { return false, true }
+			if err != nil {
+				return false, true
+			}
 			item := value[key]
 			if !first && !take(1) {
 				return false, true

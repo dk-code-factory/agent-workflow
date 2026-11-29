@@ -116,7 +116,10 @@ func renderNativePlanValue(value any, inputs map[string]any, owner *nativePlanIn
 				return false
 			}
 			for key, err := range constructionKeys(value, owner.check) {
-				if err != nil { checkErr = err; return false }
+				if err != nil {
+					checkErr = err
+					return false
+				}
 				if !check(value[key]) {
 					return false
 				}

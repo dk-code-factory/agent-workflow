@@ -122,7 +122,9 @@ func cloneJSONValueChecked(v any, check func() error) (any, error) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, err := range constructionKeys(x, check) {
-			if err != nil { return nil, err }
+			if err != nil {
+				return nil, err
+			}
 			value, err := cloneJSONValueChecked(x[k], check)
 			if err != nil {
 				return nil, err
