@@ -12,6 +12,7 @@ import (
 // Each occurrence still owns its definition struct and mutable output contract.
 type nativePlanMaterialization struct {
 	ctx             context.Context
+	validation      *nativePlanValidation
 	definitions     map[string]*AgentDefinition
 	namedWeights    map[string]int64
 	outputRemaining int64
