@@ -330,10 +330,10 @@ func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin str
 		}
 		var run struct {
 			Owner json.RawMessage `json:"native_plan_owner"`
-			Plan json.RawMessage `json:"native_plan_sha"`
+			Plan  json.RawMessage `json:"native_plan_sha"`
 		}
 		var snap struct {
-			Plan json.RawMessage `json:"native_plan"`
+			Plan    json.RawMessage `json:"native_plan"`
 			Version json.RawMessage `json:"version"`
 		}
 		if json.Unmarshal(record, &run) != nil || json.Unmarshal(snapshot, &snap) != nil {

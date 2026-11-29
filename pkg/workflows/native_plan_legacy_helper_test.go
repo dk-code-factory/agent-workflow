@@ -55,19 +55,32 @@ func TestNativePlanLegacyHelperCacheCannotHideFamilyEvidence(t *testing.T) {
 			}
 			field := ""
 			switch variant {
-			case "owner-empty": field = `"native_plan_owner":""`
-			case "owner-null": field = `"native_plan_owner":null`
-			case "owner-folded": field = `"NATIVE_PLAN_OWNER":null`
-			case "owner-escaped": field = `"\u006eative_plan_owner":null`
-			case "owner-duplicate": field = `"native_plan_owner":"","native_plan_owner":null`
-			case "sha-empty": field = `"native_plan_sha":""`
-			case "sha-null": field = `"native_plan_sha":null`
-			case "plan-null": snapshot = []byte(`{"version":1,"native_plan":null}`)
-			case "plan-folded": snapshot = []byte(`{"version":1,"NATIVE_PLAN":null}`)
-			case "plan-escaped": snapshot = []byte(`{"version":1,"\u006eative_plan":null}`)
-			case "plan-duplicate": snapshot = []byte(`{"version":1,"native_plan":{},"native_plan":null}`)
-			case "bound-version": snapshot = []byte(`{"version":2}`)
-			case "malformed": snapshot = []byte(`{`)
+			case "owner-empty":
+				field = `"native_plan_owner":""`
+			case "owner-null":
+				field = `"native_plan_owner":null`
+			case "owner-folded":
+				field = `"NATIVE_PLAN_OWNER":null`
+			case "owner-escaped":
+				field = `"\u006eative_plan_owner":null`
+			case "owner-duplicate":
+				field = `"native_plan_owner":"","native_plan_owner":null`
+			case "sha-empty":
+				field = `"native_plan_sha":""`
+			case "sha-null":
+				field = `"native_plan_sha":null`
+			case "plan-null":
+				snapshot = []byte(`{"version":1,"native_plan":null}`)
+			case "plan-folded":
+				snapshot = []byte(`{"version":1,"NATIVE_PLAN":null}`)
+			case "plan-escaped":
+				snapshot = []byte(`{"version":1,"\u006eative_plan":null}`)
+			case "plan-duplicate":
+				snapshot = []byte(`{"version":1,"native_plan":{},"native_plan":null}`)
+			case "bound-version":
+				snapshot = []byte(`{"version":2}`)
+			case "malformed":
+				snapshot = []byte(`{`)
 			}
 			if field != "" {
 				record = append(append(record[:len(record)-1], ','), []byte(field+"}")...)
