@@ -221,14 +221,30 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 	for _, assignment := range options.Environment {
 		args = append(args, "--env", assignment)
 	}
-	child := append([]string(nil), cmd.Args...)
-	if options.Bridge {
+	child, err := containerWorkloadArguments(cmd.Args, workspace, options.Bridge)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, "--entrypoint", ContainerGuardian, policy.Image, "__container_workload_guardian_v1", "/engine-lifetime/lease", owner.Labels["agent-workflow.token"], "--")
+	return append(args, child...), nil
+}
+
+func containerWorkloadArguments(argv []string, workspace string, bridge bool) ([]string, error) {
+	child := append([]string(nil), argv...)
+	managed := len(child) > 0 && child[0] == "__managed_image_v1"
+	if managed && (len(child) < 5 || child[3] != process.ManagedContainerImage) {
+		return nil, fmt.Errorf("invalid managed container image identity")
+	}
+	if bridge {
 		if len(child) < 2 {
 			return nil, fmt.Errorf("bridge command missing script")
 		}
 		child[1] = ContainerBridge
 	}
 	for index, arg := range child {
+		if managed && index == 3 {
+			continue // The held executable belongs to the container image.
+		}
 		if filepath.IsAbs(arg) {
 			relative, err := filepath.Rel(workspace, arg)
 			if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
@@ -236,8 +252,7 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 			}
 		}
 	}
-	args = append(args, "--entrypoint", ContainerGuardian, policy.Image, "__container_workload_guardian_v1", "/engine-lifetime/lease", owner.Labels["agent-workflow.token"], "--")
-	return append(args, child...), nil
+	return child, nil
 }
 
 func PrepareContainer(ctx context.Context, cmd *exec.Cmd, policy Policy, options ContainerOptions) (func(), error) {

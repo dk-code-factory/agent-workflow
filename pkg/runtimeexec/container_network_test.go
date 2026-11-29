@@ -10,8 +10,64 @@ import (
 	"testing"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/containerapi"
+	"github.com/dk-code-factory/agent-workflow/pkg/process"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec/network"
 )
+
+func TestContainerWorkloadArgumentsPreserveManagedImage(t *testing.T) {
+	for _, tc := range []struct{ name, workspace string }{{"prefix", filepath.Dir(process.ManagedContainerImage)}, {"equal", process.ManagedContainerImage}, {"root", "/"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			argv := []string{"__managed_image_v1", strings.Repeat("a", 64), "1", process.ManagedContainerImage, filepath.Join(tc.workspace, "task")}
+			mapped, err := containerWorkloadArguments(argv, tc.workspace, false)
+			if err != nil || mapped[3] != process.ManagedContainerImage || mapped[4] != "/workspace/task" || argv[4] != filepath.Join(tc.workspace, "task") {
+				t.Fatalf("image or host argument mapping changed: %q %v", mapped, err)
+			}
+		})
+	}
+	for _, argv := range [][]string{{"__managed_image_v1"}, {"__managed_image_v1", "hash", "1", "/workspace/managed-codex", "arg"}} {
+		if _, err := containerWorkloadArguments(argv, "/", false); err == nil {
+			t.Fatal("malformed managed marker accepted")
+		}
+	}
+}
+
+func TestBuildContainerPreservesManagedImageAndHostArguments(t *testing.T) {
+	t.Setenv("HOME", "") // Pure command construction; no root filesystem is mounted.
+	for _, tc := range []struct{ name, workspace string }{{"root", "/"}, {"ordinary", t.TempDir()}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("__managed_image_v1", strings.Repeat("a", 64), "1", process.ManagedContainerImage, filepath.Join(tc.workspace, "task"))
+			args, err := BuildContainer(cmd, Policy{Mode: "container", Image: "fixture"}, ContainerOptions{Workspace: tc.workspace, State: t.TempDir()}, containerapi.Owner{}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := args[len(args)-len(cmd.Args):]
+			if child[0] != "__managed_image_v1" || child[3] != process.ManagedContainerImage || child[4] != "/workspace/task" {
+				t.Fatalf("managed command composition changed: %q", child)
+			}
+		})
+	}
+}
+
+func TestBuildContainerMapsOrdinaryAndBridgeArguments(t *testing.T) {
+	workspace := t.TempDir()
+	for _, bridge := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bridge=%v", bridge), func(t *testing.T) {
+			cmd := exec.Command(filepath.Join(workspace, "tool"), filepath.Join(workspace, "script"), workspace, filepath.Join(workspace, "task"))
+			args, err := BuildContainer(cmd, Policy{Mode: "container", Image: "fixture"}, ContainerOptions{Workspace: workspace, State: t.TempDir(), Bridge: bridge}, containerapi.Owner{}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := args[len(args)-len(cmd.Args):]
+			script := "/workspace/script"
+			if bridge {
+				script = ContainerBridge
+			}
+			if child[0] != "/workspace/tool" || child[1] != script || child[2] != "/workspace" || child[3] != "/workspace/task" {
+				t.Fatalf("ordinary/bridge mapping changed: %q", child)
+			}
+		})
+	}
+}
 
 func TestContainerNetworkPolicyRejectsUnsupportedAndConflictingModes(t *testing.T) {
 	for _, mode := range []string{"", "none", "bridge"} {
