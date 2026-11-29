@@ -311,7 +311,7 @@ func (f *fixtureNative) emitChildEvents(ctx context.Context, q workflows.Session
 		if event.Terminal != nil {
 			o := FixtureChildObservation{Session: event.Terminal.Session, Raw: event.Terminal.Raw}
 			bound, raw, err := o.bound(session)
-			if err != nil || len(events) != 1 || q.SessionID == "" || q.SessionID != session || bound.SessionID != session || raw["session_id"] != session || q.SkillEvidence == nil || q.SkillEvidence.Complete(q.Skill) != nil {
+			if err != nil || len(events) != 1 || event.Authorize != nil || event.Observe != nil || event.RetainedRead != nil || q.SessionID == "" || q.SessionID != session || bound.SessionID != session || raw["session_id"] != session || q.SkillEvidence == nil || q.SkillEvidence.Complete(q.Skill) != nil {
 				return outputs, fmt.Errorf("child continuation terminal requires complete original evidence and the same retained session")
 			}
 			outputs, err = fixtureChildTerminalUsage(ctx, q, session, "continuation", raw, false)
@@ -396,6 +396,10 @@ func fixtureChildTerminalUsage(ctx context.Context, q workflows.SessionRequest, 
 		return map[string]any{"usage_incomplete": true}, errors.Join(parentErr, err)
 	}
 	update, usageErr := workflows.SkillChildUsage(raw)
+	if raw["subtype"] != "success" || raw["is_error"] != false {
+		update.Incomplete = true
+		usageErr = errors.Join(usageErr, fmt.Errorf("fixture child accounting terminal is not an explicit success"))
+	}
 	if missingRead {
 		update.Incomplete = true
 		usageErr = errors.Join(usageErr, fmt.Errorf("fixture child requires exactly one original retained Read and a final accounting terminal"))

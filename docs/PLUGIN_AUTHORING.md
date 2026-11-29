@@ -633,6 +633,8 @@ parent usage plus cumulative modelUsage and cost. Original80/15/$0.000465 then
 96/18/$0.000558 retains the latter total and charges only16/3/$0.000093 for the
 continuation. Replaying an original durable receipt deduplicates under its original
 invocation identity; older totals supplied as a new turn conflict with highwater.
+The result requires `subtype: success` and boolean `is_error: false`; failed or
+malformed terminals still retain observed known charges and an incomplete hold.
 
 The real controller can reconcile a lost local completion write only for its
 original running message, full retained lifecycle/output and complete original

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
+	"gopkg.in/yaml.v3"
 )
 
 func fixtureChildContinuation() FixtureSkillChildEvent {
@@ -119,6 +120,23 @@ func TestPluginFixtureChildContinuationRetainsOriginalReceiptAndDelta(t *testing
 	}
 	originalIdentity := originalUsage.Invocations[0].UsageIdentity
 	originalEvidence, originalPermits := w.SkillEvidence, w.SkillChildPermits
+	t.Run("callback-cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls, emitted := 0, 0
+		event := fixtureChildContinuation()
+		q := workflows.SessionRequest{AgentRequest: workflows.AgentRequest{Skill: w.Skill, SkillEvidence: w.SkillEvidence,
+			AuthorizeSkillChild: func(context.Context, workflows.SkillChildObservation) error {
+				t.Fatal("continuation reauthorized child")
+				return nil
+			},
+			ObserveUsage: func(workflows.UsageUpdate) error { calls++; cancel(); return nil }}, SessionID: w.SessionID}
+		f := &fixtureNative{ports: newFixturePorts(nil)}
+		outputs, err := f.emitChildEvents(ctx, q, w.SessionID, []FixtureSkillChildEvent{event}, func(workflows.ProviderEvent) { emitted++ })
+		if err == nil || ctx.Err() == nil || calls != 1 || emitted != 0 || outputs["usage_incomplete"] != true || event.Terminal.Session != "current" || event.Terminal.Raw["session_id"] != "current" {
+			t.Fatal("terminal cancellation continued callbacks or mutated literals", outputs, calls, emitted, err)
+		}
+	})
 	for _, dir := range []string{source.test.Inputs["selected"].(map[string]any)["directory"].(string), root} {
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
@@ -168,7 +186,7 @@ func TestPluginFixtureChildContinuationRetainsOriginalReceiptAndDelta(t *testing
 }
 
 func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing.T) {
-	for _, variant := range []string{"old-as-new", "reset", "cost-reset", "foreign-model", "foreign-session", "foreign-raw-session", "lifecycle-replay", "missing-terminal"} {
+	for _, variant := range []string{"old-as-new", "reset", "cost-reset", "floor-only", "terminal-status", "terminal-error-flag", "foreign-model", "foreign-session", "foreign-raw-session", "lifecycle-replay", "missing-terminal"} {
 		t.Run(variant, func(t *testing.T) {
 			root := fixtureChildContinuationProject(t, true)
 			editFixtureChildCase(t, root, func(c *FixtureCase) {
@@ -182,6 +200,10 @@ func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing
 					model["inputTokens"], model["outputTokens"] = 64, 12
 				case "cost-reset":
 					terminal.Raw["total_cost_usd"], model["costUSD"] = 0.000465, 0.000465
+				case "terminal-status":
+					terminal.Raw["subtype"] = "error_max_turns"
+				case "terminal-error-flag":
+					terminal.Raw["is_error"] = "false"
 				case "foreign-model":
 					model["canonicalModel"] = "foreign-model"
 				case "foreign-session":
@@ -243,7 +265,7 @@ func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing
 }
 
 func TestPluginFixtureChildContinuationRequiresOriginalEvidenceAndStrictSchema(t *testing.T) {
-	for _, variant := range []string{"initial-terminal", "terminal-union", "parent-replay", "two-terminals", "empty-session"} {
+	for _, variant := range []string{"initial-terminal", "terminal-union", "parent-replay", "two-terminals", "empty-session", "null", "session-coercion", "raw-null", "raw-coercion", "unknown", "bytes"} {
 		t.Run(variant, func(t *testing.T) {
 			root := fixtureChildProject(t, fixtureChildScript())
 			editFixtureChildCase(t, root, func(c *FixtureCase) {
@@ -259,8 +281,55 @@ func TestPluginFixtureChildContinuationRequiresOriginalEvidenceAndStrictSchema(t
 					op.SkillChildEvents = append(op.SkillChildEvents, fixtureChildContinuation())
 				case "empty-session":
 					op.SkillChildEvents[0].Terminal.Session = ""
+				case "bytes":
+					op.SkillChildEvents[0].Terminal.Raw["overflow"] = strings.Repeat("x", workflows.MaxSkillEvidenceBytes+1)
 				}
 			})
+			if variant == "null" || variant == "session-coercion" || variant == "raw-null" || variant == "raw-coercion" || variant == "unknown" {
+				data, err := os.ReadFile(filepath.Join(root, "fixtures/example.yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var document yaml.Node
+				if err := yaml.Unmarshal(data, &document); err != nil {
+					t.Fatal(err)
+				}
+				var find func(*yaml.Node, string) *yaml.Node
+				find = func(n *yaml.Node, key string) *yaml.Node {
+					for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+						if n.Content[i].Value == key {
+							return n.Content[i+1]
+						}
+					}
+					for _, child := range n.Content {
+						if found := find(child, key); found != nil {
+							return found
+						}
+					}
+					return nil
+				}
+				terminal := find(&document, "terminal")
+				if terminal == nil {
+					t.Fatal("missing actual terminal mapping")
+				}
+				switch variant {
+				case "null":
+					*terminal = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+				case "session-coercion":
+					*find(terminal, "session") = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "123"}
+				case "raw-null":
+					*find(terminal, "raw") = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
+				case "raw-coercion":
+					*find(terminal, "raw") = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"}
+				case "unknown":
+					terminal.Content[0].Value = "unknown-field"
+				}
+				data, err = yaml.Marshal(&document)
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, root, "fixtures/example.yaml", string(data))
+			}
 			if variant != "initial-terminal" {
 				r := Test(t.Context(), root)
 				if r.Passed || len(r.Cases) != 0 || len(r.Diagnostics) != 1 || r.Diagnostics[0].Code != "fixture.invalid" {
@@ -369,6 +438,10 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 				}
 			}
 			originalEvidence, originalPermit := w.SkillEvidence, w.SkillChildPermits[0]
+			originalRows, rowErr := engine.store.ToolCalls(t.Context(), prepared.ID, false)
+			if rowErr != nil || len(originalRows) != 1 || originalRows[0].InvocationID != originalPermit.InvocationID || originalRows[0].ArgumentFingerprint != originalPermit.Fingerprint || calls == 1 && originalRows[0].Status != "dispatched" || calls == 2 && originalRows[0].Status != "completed" {
+				t.Fatal("completion fault lost actual original dispatch", originalRows, rowErr)
+			}
 			cancel()
 			select {
 			case err := <-done:
@@ -394,6 +467,9 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 			if rowErr != nil || len(rows) != 1 || after.ID != w.ID || after.SessionID != w.SessionID || len(recovered) != calls || recovered[calls-1].ID != messages[calls-1].ID || after.Remaining != w.Remaining || !reflect.DeepEqual(originalEvidence, after.SkillEvidence) || !reflect.DeepEqual([]workflows.SkillChildPermit{originalPermit}, after.SkillChildPermits) || rows[0].InvocationID != originalPermit.InvocationID || rows[0].ArgumentFingerprint != originalPermit.Fingerprint || engine.ports.count() != calls {
 				t.Fatal("recovery replaced original durable identities/evidence", after, recovered, rows, rowErr)
 			}
+			if rows[0].CallID != originalRows[0].CallID || rows[0].Server != originalRows[0].Server || rows[0].Tool != originalRows[0].Tool || rows[0].Generation != originalRows[0].Generation || !rows[0].AdmittedAt.Equal(originalRows[0].AdmittedAt) || calls == 2 && !reflect.DeepEqual(originalRows, rows) {
+				t.Fatal("recovery rewrote the original journal owner", originalRows, rows)
+			}
 			if variant == "complete" {
 				if resumeErr != nil || run.Status != workflows.RunStatusSucceeded || after.SkillTurnUncertain || recovered[0].Status != workflows.RunStatusSucceeded || recovered[0].Result.Outputs["text"] != "Original parent terminal." || rows[0].Status != "completed" {
 					t.Fatal("original lost completion was not reconciled", run, after, recovered, rows, resumeErr)
@@ -403,9 +479,14 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 					t.Fatal("recovery lost full original child output", rows)
 				}
 				requireFixtureChildTotals(t, engine, prepared.ID, 80, 15, 0.000465, true)
-				waited, err := engine.executor.Workers.WaitMessage(t.Context(), workflows.WorkerWaitRequest{RunID: prepared.ID, WorkerID: w.ID, MessageID: messages[0].ID, OperationID: "recovered-original", Deadline: time.Now().Add(time.Second)})
-				if err != nil || waited.ID != messages[0].ID || waited.Status != workflows.RunStatusSucceeded || engine.ports.finish() != nil {
-					t.Fatal("original waiter was not reattached", waited, err)
+				var waitRaw []byte
+				var waited struct {
+					Status string                   `json:"status"`
+					Result *workflows.WorkerMessage `json:"result"`
+				}
+				err := db.QueryRow("SELECT record FROM worker_waits WHERE run_id=? AND json_extract(CAST(record AS TEXT),'$.message_id')=?", prepared.ID, messages[0].ID).Scan(&waitRaw)
+				if err != nil || json.Unmarshal(waitRaw, &waited) != nil || waited.Status != "completed" || waited.Result == nil || waited.Result.ID != messages[0].ID || waited.Result.Status != workflows.RunStatusSucceeded || engine.ports.finish() != nil {
+					t.Fatal("executor did not reattach the original durable waiter", waited, err)
 				}
 			} else {
 				if resumeErr == nil || !after.SkillTurnUncertain || recovered[calls-1].Status != workflows.RunStatusRunning || calls == 1 && rows[0].Status == "completed" || calls == 2 && rows[0].Status != "completed" {
@@ -413,6 +494,17 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 				}
 				if _, err := engine.executor.Workers.Send(t.Context(), prepared.ID, after.ID, "replacement", "Retry"); err == nil {
 					t.Fatal("unreconciled original permitted a replacement")
+				}
+				switch variant {
+				case "missing-terminal":
+					usage, err := engine.store.Usage(t.Context(), prepared.ID)
+					if err != nil || usage.Summary.Complete || usage.Summary.CostComplete || usage.Summary.InputTokens == nil || *usage.Summary.InputTokens != 32 || usage.Summary.OutputTokens == nil || *usage.Summary.OutputTokens != 6 || usage.Summary.KnownCostUSD != nil {
+						t.Fatal("missing terminal lost known child floor or invented cost", usage, err)
+					}
+				case "later-turn":
+					requireFixtureChildTotals(t, engine, prepared.ID, 96, 18, 0.000558, true)
+				default:
+					requireFixtureChildTotals(t, engine, prepared.ID, 80, 15, 0.000465, false)
 				}
 			}
 		})
@@ -440,7 +532,8 @@ func TestPluginFixtureChildFailedOriginalIsNotLostCompletion(t *testing.T) {
 	}
 }
 
-func TestPluginFixtureChildReusableOccurrencesKeepSiblingAuthoritySeparate(t *testing.T) {
+func fixtureReusableChildProject(t *testing.T) (string, []string, map[string]string) {
+	t.Helper()
 	root := fixtureChildProject(t, fixtureChildScript())
 	main, err := os.ReadFile(filepath.Join(root, "workflows/main.yml"))
 	if err != nil {
@@ -494,6 +587,11 @@ jobs:
 			c.Operations = append(c.Operations, op, FixtureOperation{Uses: "agent/run", Call: fixtureInteger(2 + i*3), SkillChildEvents: []FixtureSkillChildEvent{fixtureChildContinuation()}}, FixtureOperation{Uses: "agent/run", Call: fixtureInteger(3 + i*3), Result: map[string]any{"text": "ordinary sibling"}})
 		}
 	})
+	return root, sources, original
+}
+
+func TestPluginFixtureChildReusableOccurrencesKeepSiblingAuthoritySeparate(t *testing.T) {
+	root, sources, original := fixtureReusableChildProject(t)
 	engine, prepared, _ := prepareSkillFixture(t, root)
 	for _, source := range append(sources, root) {
 		if err := os.RemoveAll(source); err != nil {
@@ -508,6 +606,10 @@ jobs:
 	workers, err := engine.executor.Workers.List(t.Context(), prepared.ID)
 	if err != nil || len(workers) != 4 || engine.ports.count() != 6 || engine.ports.finish() != nil {
 		t.Fatal(workers, err)
+	}
+	rows, err := engine.store.ToolCalls(t.Context(), prepared.ID, false)
+	if err != nil || len(rows) != 2 || rows[0].Status != "completed" || rows[1].Status != "completed" || rows[0].InvocationID == rows[1].InvocationID {
+		t.Fatal("reusable child rows were duplicated or shared", rows, err)
 	}
 	selected := map[string]workflows.Worker{}
 	for _, worker := range workers {
@@ -552,5 +654,65 @@ jobs:
 	reopenSkillFixture(t, engine)
 	if _, err := engine.executor.Resume(t.Context(), prepared.ID, nil, false); err != nil || engine.ports.count() != 6 || !reflect.DeepEqual(originalRecords, skillFixtureRecords(t, engine, prepared.ID)) {
 		t.Fatal("completed reusable children replayed", err)
+	}
+}
+
+func TestPluginFixtureChildReusableRejectsSiblingSessionAndCompletion(t *testing.T) {
+	for _, variant := range []string{"foreign-session", "foreign-completion"} {
+		t.Run(variant, func(t *testing.T) {
+			root, sources, _ := fixtureReusableChildProject(t)
+			editFixtureChildCase(t, root, func(c *FixtureCase) {
+				op := &c.Operations[3]
+				if variant == "foreign-session" {
+					op.SkillChildEvents[0].Authorize.Session = "fixture-session-1"
+					op.SkillChildEvents[0].Authorize.Raw["session_id"] = "fixture-session-1"
+					op.SkillChildEvents[0].Authorize.ParentMessage["session_id"] = "fixture-session-1"
+				} else {
+					op.SkillEvents = nil
+					op.SkillChildEvents = []FixtureSkillChildEvent{fixtureChildContinuation()}
+					op.SkillChildEvents[0].Terminal.Session = "fixture-session-1"
+					op.SkillChildEvents[0].Terminal.Raw["session_id"] = "fixture-session-1"
+				}
+			})
+			engine, prepared, _ := prepareSkillFixture(t, root)
+			for _, dir := range append(sources, root) {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if _, err := engine.executor.Resume(ctx, prepared.ID, nil, false); err == nil || ctx.Err() != nil || engine.ports.count() != 4 {
+				t.Fatal("sibling authority succeeded or replaced the original", err)
+			}
+			workers, err := engine.executor.Workers.List(t.Context(), prepared.ID)
+			rows, rowErr := engine.store.ToolCalls(t.Context(), prepared.ID, false)
+			if err != nil || rowErr != nil || len(workers) != 3 || len(rows) != 1 || rows[0].Status != "completed" {
+				t.Fatal(workers, rows, err, rowErr)
+			}
+			var first workflows.Worker
+			for _, w := range workers {
+				if w.Skill == nil {
+					if len(w.SkillChildPermits) != 0 || w.SkillEvidence != nil {
+						t.Fatal("ordinary sibling acquired a child", w)
+					}
+				} else if w.Skill.Arguments == "first" {
+					first = w
+				} else if !w.SkillTurnUncertain || len(w.SkillChildPermits) != 0 || w.Remaining != 31 || w.SkillEvidence != nil && len(w.SkillEvidence.Children) != 0 {
+					t.Fatal("foreign original acquired or cleared child authority", w)
+				}
+			}
+			if first.ID == "" || first.Remaining != 30 || first.SkillTurnUncertain || first.SkillEvidence.Complete(first.Skill) != nil || len(first.SkillChildPermits) != 1 || first.SkillChildPermits[0].InvocationID != rows[0].InvocationID {
+				t.Fatal("foreign attempt altered first original child", first, rows)
+			}
+			reopenSkillFixture(t, engine)
+			if _, err := engine.executor.Resume(t.Context(), prepared.ID, nil, true); err == nil || engine.ports.count() != 4 {
+				t.Fatal("foreign failed original recovered using sibling completion", err)
+			}
+			after, err := engine.store.ToolCalls(t.Context(), prepared.ID, false)
+			if err != nil || !reflect.DeepEqual(rows, after) {
+				t.Fatal("foreign recovery rewrote original child row", rows, after, err)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +12,8 @@ import (
 
 type childAccountingSession struct {
 	*suppliedSession
-	fixture skillChildFixture
+	fixture  skillChildFixture
+	complete bool
 }
 
 func (f *childAccountingSession) AdmitSkillTask(plan *SkillInvocation) (*SkillInvocation, error) {
@@ -34,6 +36,13 @@ func (f *childAccountingSession) RunTurn(ctx context.Context, req SessionRequest
 	f.requests = append(f.requests, req)
 	f.mu.Unlock()
 	session := f.fixture.Session
+	if req.SessionID != "" {
+		if req.SkillEvidence == nil || req.SkillEvidence.Complete(req.Skill) != nil {
+			return SessionResult{}, fmt.Errorf("continuation lost original child evidence")
+		}
+		update := childUsage(96, 18, 0.000558)
+		return SessionResult{SessionID: session, Status: RunStatusSucceeded, Outputs: map[string]any{"text": "later business success", "provider": update.Provider, "model": update.Model, "session_id": session, "usage": update.Usage, "cost_usd": update.CostUSD, "usage_counter_basis": update.CounterBasis, "usage_incomplete": true}}, nil
+	}
 	for _, kind := range []string{"invocation", "result"} {
 		o := SkillObservation{Key: kind + ":skill", Kind: kind, SessionID: session, CallID: "skill", Name: req.Skill.Binding.Name, Arguments: req.Skill.Arguments, Raw: json.RawMessage(`{"original_native_skill":true}`)}
 		b, _ := json.Marshal(o)
@@ -50,7 +59,9 @@ func (f *childAccountingSession) RunTurn(ctx context.Context, req SessionRequest
 		_ = json.Unmarshal(b, &o)
 		if o.Kind == "parent_terminal" {
 			terminal = childRaw(o)
-			childObject(childObject(terminal["modelUsage"])["claude-sonnet-4-6"])["inputTokens"] = float64(64)
+			if !f.complete {
+				childObject(childObject(terminal["modelUsage"])["claude-sonnet-4-6"])["inputTokens"] = float64(64)
+			}
 			o.Raw, _ = json.Marshal(terminal)
 		}
 		if o.Kind == "permit" {
@@ -74,6 +85,74 @@ func (f *childAccountingSession) RunTurn(ctx context.Context, req SessionRequest
 		return SessionResult{}, err
 	}
 	return SessionResult{SessionID: session, Status: RunStatusSucceeded, Outputs: map[string]any{"text": "original parent output", "provider": update.Provider, "model": update.Model, "session_id": session, "usage": update.Usage, "cost_usd": update.CostUSD, "usage_counter_basis": update.CounterBasis}}, nil
+}
+
+func TestSkillChildLaterIncompleteAccountingKeepsOriginalCompletionAndHold(t *testing.T) {
+	_, _, fixture := childLedgerFixture(t, "selected-child")
+	source := strings.Replace(skillWorkflow, "evidence: {invocation: required}", fmt.Sprintf("evidence: {invocation: required, children: [review]}, children: [{name: review, prompt: %q, description: %q, tools: [Read], resources: [reference.txt], model: inherit, max-turns: 2, max-calls: 1, background: false}]", fixture.Prompt, fixture.Description), 1)
+	_, inputs := suppliedSkillFixture(t)
+	e, s, base := skillExecutorFixture(t, source, false)
+	runner := &childAccountingSession{suppliedSession: base, fixture: fixture, complete: true}
+	e.Agents = runner
+	e.Workers.Factory = func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
+		return runner, nil, nil, nil
+	}
+	run, err := e.Prepare(t.Context(), RunRequest{Ref: "workflows/main.yml", Inputs: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status = RunStatusRunning
+	if err := s.Claim(t.Context(), run, RunStatusQueued); err != nil {
+		t.Fatal(err)
+	}
+	_, snap, err := s.Load(t.Context(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var step Step
+	for _, definition := range snap.Definitions {
+		step = definition.Jobs["work"].Steps[0]
+	}
+	ctx := fenceContext(t.Context(), run)
+	w, err := e.Workers.Spawn(ctx, WorkerSpec{RunID: run.ID, Role: "native", Definition: step.Definition, Skill: step.Skill, TaskWorkspace: step.Skill.Workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := e.Workers.sendTask(ctx, run.ID, w.ID, "original", AgentRequest{Prompt: "Work.", Definition: step.Definition, Skill: step.Skill, Model: step.Skill.Model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited, err := e.Workers.WaitMessage(ctx, WorkerWaitRequest{RunID: run.ID, WorkerID: w.ID, MessageID: original.ID, OperationID: "original", Deadline: time.Now().Add(3 * time.Second)})
+	before, rowErr := s.ToolCalls(ctx, run.ID, false)
+	if err != nil || waited.Status != RunStatusSucceeded || rowErr != nil || len(before) != 1 || before[0].Status != "completed" {
+		t.Fatal("original real child did not complete", waited, before, err, rowErr)
+	}
+	later, err := e.Workers.Send(ctx, run.ID, w.ID, "later", "Continue.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited, err = e.Workers.WaitMessage(ctx, WorkerWaitRequest{RunID: run.ID, WorkerID: w.ID, MessageID: later.ID, OperationID: "later", Deadline: time.Now().Add(3 * time.Second)})
+	if err != nil || waited.Status != RunStatusFailed || !strings.Contains(waited.Error, "accounting remains incomplete") {
+		t.Fatal("later incomplete accounting falsely completed", waited, err)
+	}
+	reopened, err := OpenSQLite(s.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	m := &WorkerManager{Store: reopened, Factory: e.Workers.Factory}
+	w, err = m.Get(t.Context(), run.ID, w.ID)
+	after, rowErr := reopened.ToolCalls(t.Context(), run.ID, false)
+	if err != nil || rowErr != nil || !w.SkillTurnUncertain || w.SkillActiveMessageID != later.ID || w.Remaining != 30 || len(w.SkillChildPermits) != 1 || w.SkillChildPermits[0].InvocationID != original.ID || !reflect.DeepEqual(before, after) {
+		t.Fatal("later completion reset hold or rewrote original child", w, before, after, err, rowErr)
+	}
+	report, err := reopened.Usage(t.Context(), run.ID)
+	if err != nil || report.Summary.Complete || report.Summary.CostComplete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 96 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 18 || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD != 0.000558 {
+		t.Fatal("later known charges or incomplete disposition lost", report, err)
+	}
+	if _, err := m.Send(t.Context(), run.ID, w.ID, "replacement", "Retry"); err == nil || len(runner.requests) != 2 {
+		t.Fatal("held later message dispatched a replacement", err)
+	}
 }
 
 func TestSkillChildAccountingRejectionFinishesOriginalWorkerAndWait(t *testing.T) {
