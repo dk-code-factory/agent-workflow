@@ -23,6 +23,7 @@ import (
 func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	identity := managedNativeFixtureIdentity(t)
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	stateRoot := filepath.Join(root, "state")
 	store, err := workflows.OpenSQLite(stateRoot)
 	if err != nil {
@@ -42,7 +43,7 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/responses") {
 			t.Error("unexpected fake API path", r.URL.Path)
 			w.WriteHeader(404)
@@ -59,10 +60,11 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 		// supplied. Ending this owned fake stream must not mint a replacement call.
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"unknown-original\"}}\n\n")
-	}))
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	t.Setenv("MANAGED_UNKNOWN_FIXTURE_KEY", "synthetic-no-provider-key")
-	runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"empty": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_UNKNOWN_FIXTURE_KEY"}}}}}
+	runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"empty": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_UNKNOWN_FIXTURE_KEY"}}}}})
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 4}
 	fixture := &managedEngineFixture{runner: runner, identity: identity, pool: pool}
 	factory := func(context.Context, string, string, []string) (workflows.SessionRunner, []string, map[string]string, error) {
@@ -95,7 +97,7 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	firstCtx, stopFirst := context.WithCancel(ctx)
+	firstCtx, stopFirst := context.WithCancel(t.Context())
 	firstDone := make(chan struct{})
 	go func() { manager.Serve(firstCtx); close(firstDone) }()
 	defer func() { stopFirst(); awaitManagedServe(t, firstDone) }()
@@ -117,6 +119,12 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	// A terminal mailbox commit can precede active-turn retirement.
 	stopFirst()
 	awaitManagedServe(t, firstDone)
+	if err := ctx.Err(); err != nil {
+		t.Fatal("unknown original observation deadline", err)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	current, err := manager.Get(ctx, run.ID, worker.ID)
 	if err != nil || current.Remaining != 0 || current.Status != workflows.RunStatusNeedsAttention {
 		t.Fatal(current, err)
@@ -128,6 +136,9 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 		t.Fatal("unknown original accepted new mailbox work", err)
 	}
 	report, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil || report.Summary.Complete || report.Summary.InputTokens != nil || report.Summary.OutputTokens != nil {
 		t.Fatal("unknown usage became synthetic zero/completed", report, err)
 	}
@@ -137,6 +148,10 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	if err = store.CheckInvocationCleanup(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	evidence.observe("joined-before-reopen", store, run.ID)
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +180,13 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	if err = manager.Resume(ctx, run.ID, worker.ID); !errors.Is(err, workflows.ErrActionIntegrity) {
 		t.Fatal("restart acknowledged unknown first attempt", err)
 	}
-	secondCtx, stopSecond := context.WithCancel(ctx)
+	if err := ctx.Err(); err != nil {
+		t.Fatal("unknown recovery setup deadline", err)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	secondCtx, stopSecond := context.WithCancel(t.Context())
 	secondDone := make(chan struct{})
 	go func() { manager.Serve(secondCtx); close(secondDone) }()
 	defer func() { stopSecond(); awaitManagedServe(t, secondDone) }()
@@ -177,6 +198,15 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	observationErr := ctx.Err()
+	cancel()
+	stopSecond()
+	awaitManagedServe(t, secondDone)
+	if observationErr != nil {
+		t.Fatal("unknown native-free hold observation deadline", observationErr)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
 	messages, err := manager.Messages(ctx, run.ID, worker.ID)
 	if err != nil || len(messages) != 2 || messages[0].ID != message.ID || !messages[0].StartedAt.Equal(failed.StartedAt) || messages[0].FailureAcknowledgement != nil || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || requests.Load() != 1 {
 		t.Fatal("unknown attempt gained fresh work", messages, requests.Load(), err)
@@ -186,6 +216,9 @@ func TestManagedCodexUnknownFirstAttemptHoldsAdmissionAndMailbox(t *testing.T) {
 		t.Fatal("unknown retry reset original allowance", current, err)
 	}
 	report, err = store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil || report.Summary.Complete || report.Summary.InputTokens != nil {
 		t.Fatal(report, err)
 	}

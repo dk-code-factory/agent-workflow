@@ -110,6 +110,9 @@ func prepareManagedSchedulerWitness(t *testing.T, ctx context.Context, manager *
 
 func killOwnedManagedFixture(t *testing.T, identity *ManagedCodexBuildIdentity, state string) int {
 	t.Helper()
+	if os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" {
+		return killOwnedManagedContainerFixture(t, identity, state)
+	}
 	expected, err := os.Stat(identity.BinaryPath)
 	if err != nil {
 		t.Fatal(err)
@@ -247,6 +250,7 @@ func TestManagedCodexForeignRawCallHoldsOriginalRecovery(t *testing.T) {
 func managedCodexRestartFixture(t *testing.T, mode string) {
 	identity := managedNativeFixtureIdentity(t)
 	root := t.TempDir()
+	evidence := newManagedNativeEvidence(t, root)
 	stateRoot := filepath.Join(root, "state")
 	store, err := workflows.OpenSQLite(stateRoot)
 	if err != nil {
@@ -268,7 +272,7 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 	originalOwner, originalGeneration := run.Owner, run.Generation
 	defs := managedEffectDefinitions()
 	var requests, effects atomic.Int32
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway := httptest.NewServer(evidence.handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/responses") {
 			t.Error("unexpected native API path", r.URL.Path)
 			w.WriteHeader(404)
@@ -313,10 +317,11 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 			send(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "message", "role": "assistant", "id": "recovered-final", "content": []any{map[string]any{"type": "output_text", "text": "ORIGINAL_EFFECTS_RECOVERED"}}}})
 		}
 		send(map[string]any{"type": "response.completed", "response": map[string]any{"id": response[number-1], "usage": map[string]any{"input_tokens": 11, "output_tokens": 3, "total_tokens": 14}}})
-	}))
+	})))
 	defer gateway.Close()
+	defer evidence.finish(gateway.Close)
 	t.Setenv("MANAGED_RESTART_FIXTURE_KEY", "synthetic-no-provider-key")
-	runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"effects": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_RESTART_FIXTURE_KEY"}}}}}
+	runner := managedContainerFixtureRunner(&Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"effects": {Provider: "codex-app-server", Model: "gpt-5.4", Authentication: Authentication{Mode: "api-key", CredentialEnv: "MANAGED_RESTART_FIXTURE_KEY"}}}}})
 	pool := &workflows.Capacity{Slots: make(chan struct{}, 1), MaxSuspended: 4}
 	fixture := &managedEngineFixture{runner: runner, identity: identity, pool: pool}
 	var blockOnce sync.Once
@@ -495,6 +500,7 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 	if mode == "foreign-raw" {
 		insertForeignManagedRawCall(t, state)
 	}
+	evidence.observe("joined-before-reopen", store, run.ID)
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -617,6 +623,9 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 			t.Fatal("held source allowed model/effect replay", requests.Load(), effects.Load())
 		}
 		report, err := store.Usage(ctx, run.ID)
+		if err == nil {
+			evidence.usage(run.ID, report)
+		}
 		if err != nil || report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 11 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 3 {
 			t.Fatal("hold lost original known charge", report, err)
 		}
@@ -697,10 +706,17 @@ func managedCodexRestartFixture(t *testing.T, mode string) {
 		}
 	}
 	report, err := store.Usage(ctx, run.ID)
+	if err == nil {
+		evidence.usage(run.ID, report)
+	}
 	if err != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 22 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 6 || !report.Summary.Complete {
 		t.Fatal("original usage lost/reset/recharged", report, err)
 	}
-	t.Logf("binary=%s killed-owned-native=%d owner=%s/%d→%s/%d original=%s started=%s Remaining=0 physical-effects=2 APIs=2 usage=22/6 cleaned-runtime-rows=2", identity.BinarySHA256, killedPID, originalOwner, originalGeneration, resumed.Owner, resumed.Generation, message.ID, before.StartedAt.Format(time.RFC3339Nano))
+	cut := "native-pidfd"
+	if os.Getenv("AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE") != "" {
+		cut = "owned-container-loss"
+	}
+	t.Logf("cut=%s binary=%s killed-owned-native=%d owner=%s/%d→%s/%d original=%s started=%s Remaining=0 physical-effects=2 APIs=2 usage=22/6 cleaned-runtime-rows=2", cut, identity.BinarySHA256, killedPID, originalOwner, originalGeneration, resumed.Owner, resumed.Generation, message.ID, before.StartedAt.Format(time.RFC3339Nano))
 }
 
 // Alter only the owned native raw history, leaving the sealed journal and
