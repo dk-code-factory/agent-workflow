@@ -55,6 +55,7 @@ type AssetBundle struct {
 	OriginID string       `json:"origin_run_id"`
 	ID       string       `json:"id"`
 	Entries  []AssetEntry `json:"entries"`
+	nativePlanAssets *nativePlanAssetView
 }
 
 func assetBundleID(entries []AssetEntry) string {
@@ -328,6 +329,13 @@ func (s *SQLiteStore) CaptureAssetBundle(ctx context.Context, origin string, inp
 }
 
 func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
+	if bundle != nil && bundle.nativePlanAssets != nil {
+		entries, err := bundle.ManifestEntries()
+		if err != nil { return err }
+		copy := *bundle
+		copy.Entries, copy.nativePlanAssets = entries, nil
+		bundle = &copy
+	}
 	if bundle.Version != AssetBundleVersion || bundle.ID != assetBundleID(bundle.Entries) {
 		return fmt.Errorf("retained asset manifest identity mismatch")
 	}

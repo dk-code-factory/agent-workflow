@@ -89,20 +89,18 @@ func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, orig
 	if err != nil {
 		return nil, nil, nativePlanInvalid()
 	}
-	sources, err := capturedPlanSkills(ctx, all[entry], inputs, c.sources, c.selection)
+	sources, err := capturedOwnedPlanSkills(ctx, all[entry], inputs, c.sources, c.selection)
 	if err != nil {
 		return nil, nil, nativePlanInvalid()
 	}
+	projections := newNativePlanSkillProjections()
+	bindings := &NativePlanSkillBindings{}
 	err = admitSkillSteps(all, entry, sources, inputs, func() bool { return true }, func(source *SkillSource, selection *SkillSelection, _ bool) (*SkillBinding, error) {
-		entries, err := projectSkillAssets(source, selection)
-		if err != nil {
-			return nil, err
-		}
-		bundle, _, _, err := describeAssetInputs(ctx, origin, entries)
-		if err != nil {
-			return nil, err
-		}
-		return skillBinding(source, bundle), nil
+		binding, err := projections.binding(ctx, source, selection)
+		if err != nil { return nil, err }
+		binding.Assets.OriginID = origin
+		id := bindings.Add(*binding)
+		return bindings.reference(id)
 	}, func(step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, inputs map[string]any) (Step, error) {
 		// An explicit absolute workspace prevents filepath.Abs from reading CWD.
 		workspace := c.selection.Workspace

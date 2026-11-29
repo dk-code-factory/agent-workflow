@@ -247,11 +247,16 @@ Only the bound snapshot version uses a compact definition projection. Complete
 admitted definitions, including source, resolved model and native policy, have
 canonical content references; immutable text is interned separately so control
 variants do not duplicate large shared instruction/source strings. Hydration
-creates independent definition structs and mutable policies, and actual-engine
+creates independent definition structs and mutable policies. Selected skill
+bindings in steps and catalog/callee admissions use the same compact asset table
+and exact manifest references rather than repeating complete entry arrays.
+Hydrated occurrence headers and controls are detached; asset consumers, control
+hashes and ordinary worker JSON receive the full verified manifest. The bound
+executor retains compact views during admission as well as storage. Actual-engine
 verification compares their full source-derived values. Missing, conflicting,
 unused or noncanonical references are rejected before execution. The actual
 compact graph is checked before JSON encoding against a 256 MiB conservative
-encoded-size allowance and 1,048,576 definition references. These storage
+encoded-size allowance and 1,048,576 definition/skill-binding references. These storage
 materialization errors are separate from structural support; no limit is placed
 on the hypothetical expanded copies of repeated definition text. Source,
 workflow, output and cancellation bounds remain in force. Legacy version-1

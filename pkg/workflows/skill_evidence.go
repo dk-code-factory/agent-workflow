@@ -44,7 +44,9 @@ func (e *SkillEvidence) Observe(plan *SkillInvocation, observation SkillObservat
 	case "consumption":
 		matched := false
 		if plan.Binding.Assets != nil {
-			for _, entry := range plan.Binding.Assets.Entries {
+			entries, err := plan.Binding.Assets.ManifestEntries()
+			if err != nil { return err }
+			for _, entry := range entries {
 				if entry.Path == plan.Binding.Entry && entry.SHA256 != "" && entry.SHA256 == observation.BodySHA256 {
 					matched = true
 				}
@@ -108,7 +110,9 @@ func (e *SkillEvidence) InvocationComplete(plan *SkillInvocation) error {
 	results := map[string]bool{}
 	for _, o := range e.Observations {
 		if o.Kind == "consumption" && o.BodySHA256 != "" {
-			for _, entry := range plan.Binding.Assets.Entries {
+			entries, err := plan.Binding.Assets.ManifestEntries()
+			if err != nil { return err }
+			for _, entry := range entries {
 				if entry.Path == plan.Binding.Entry && entry.SHA256 == o.BodySHA256 {
 					return nil
 				}

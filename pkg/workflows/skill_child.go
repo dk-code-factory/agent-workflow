@@ -75,7 +75,9 @@ func admitSkillChildren(plan *SkillInvocation, selection *SkillSelection, ec exp
 			return fmt.Errorf("skill child resource %s exceeds parent resources", name)
 		}
 		found := false
-		for _, entry := range plan.Binding.Assets.Entries {
+		entries, err := plan.Binding.Assets.ManifestEntries()
+		if err != nil { return err }
+		for _, entry := range entries {
 			if entry.Path == path.Join(path.Dir(plan.Binding.Entry), name) && entry.Kind == "file" {
 				found = true
 			}

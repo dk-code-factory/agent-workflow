@@ -26,6 +26,7 @@ type nativeSnapshotDefinitions struct {
  Workflows map[string]*nativeSnapshotWorkflow `json:"workflows"`
  Agents map[string]nativeSnapshotAgent `json:"agents"`
  Text map[string]string `json:"text"`
+ Skills *NativePlanSkillBindings `json:"skills,omitempty"`
 }
 type nativeSnapshotAgent struct {
  Name string `json:"name"`
@@ -46,8 +47,14 @@ type nativeSnapshotJob struct {
  Job
  Steps []nativeSnapshotStep `json:"steps,omitempty"`
 }
+type nativeSnapshotSkill struct {
+ SkillInvocation
+ BindingReference string `json:"binding"`
+}
 type nativeSnapshotStep struct {
  Step
+ Skill *nativeSnapshotSkill `json:"skill,omitempty"`
+ SkillAdmissions map[string]string `json:"skill_admissions,omitempty"`
  Definition string `json:"agent_definition,omitempty"`
  Definitions map[string]string `json:"agent_definitions,omitempty"`
  OnResult []nativeSnapshotStep `json:"onResult,omitempty"`
@@ -111,6 +118,20 @@ func (b *nativeSnapshotBuilder) steps(src []Step,depth int) ([]nativeSnapshotSte
   n.Definition,err=b.agent(s.Definition);if err!=nil{return nil,err}
   if s.Definitions!=nil {n.Definitions=map[string]string{};for _,key:=range nativeSnapshotKeys(s.Definitions){id,err:=b.agent(s.Definitions[key]);if err!=nil{return nil,err};n.Definitions[key]=id}}
   n.Step.Definition=nil;n.Step.Definitions=nil
+
+  if s.Skill!=nil {
+   id,err:=b.binding(s.Skill.Binding);if err!=nil{return nil,err}
+   invocation:=*s.Skill;invocation.Binding=SkillBinding{}
+   n.Skill=&nativeSnapshotSkill{SkillInvocation:invocation,BindingReference:id}
+  }
+  if s.SkillAdmissions!=nil {
+   n.SkillAdmissions=map[string]string{}
+   for _,key:=range nativeSnapshotKeys(s.SkillAdmissions) {
+    binding:=s.SkillAdmissions[key];if binding==nil{return nil,nativePlanInvalid()}
+    id,err:=b.binding(*binding);if err!=nil{return nil,err};n.SkillAdmissions[key]=id
+   }
+  }
+  n.Step.Skill=nil;n.Step.SkillAdmissions=nil
   for _,pair:=range []struct{source []Step;target *[]nativeSnapshotStep;clear *[]Step}{{s.OnResult,&n.OnResult,&n.Step.OnResult},{s.OnComplete,&n.OnComplete,&n.Step.OnComplete},{s.OnIncomplete,&n.OnIncomplete,&n.Step.OnIncomplete},{s.OnError,&n.OnError,&n.Step.OnError},{s.OnFailure,&n.OnFailure,&n.Step.OnFailure},{s.Finally,&n.Finally,&n.Step.Finally},{s.Parallel,&n.Parallel,&n.Step.Parallel},{s.Sequence,&n.Sequence,&n.Step.Sequence}} {
    *pair.target,err=b.steps(pair.source,depth+1);if err!=nil{return nil,err};*pair.clear=nil
   }
@@ -138,7 +159,12 @@ func compactNativeDefinitions(ctx context.Context,all map[string]*Workflow) (*na
 func nativeSnapshotWeight(v reflect.Value,remaining *int64,depth int) bool {
  if !v.IsValid(){return true};if depth>128 || *remaining<32{return false};*remaining-=32
  if v.CanInterface(){
-  if _,ok:=v.Interface().(json.RawMessage);!ok {
+  _,bundleValue:=v.Interface().(AssetBundle)
+  _,bundlePointer:=v.Interface().(*AssetBundle)
+
+  if value,ok:=v.Interface().(AssetBundle);ok && value.nativePlanAssets!=nil{return false}
+  if value,ok:=v.Interface().(*AssetBundle);ok && value!=nil && value.nativePlanAssets!=nil{return false}
+  if _,ok:=v.Interface().(json.RawMessage);!ok && !bundleValue && !bundlePointer {
    if _,custom:=v.Interface().(json.Marshaler);custom{return false}
    if _,custom:=v.Interface().(encoding.TextMarshaler);custom{return false}
   }
@@ -172,8 +198,18 @@ func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow,error) {
  steps=func(src []nativeSnapshotStep)([]Step,error){if src==nil{return nil,nil};out:=make([]Step,0,len(src));for _,n:=range src {
   s:=n.Step
   // Full inline copies in a compact slot are never an alternate authority.
-  if s.Definition!=nil||s.Definitions!=nil||s.OnResult!=nil||s.OnComplete!=nil||s.OnIncomplete!=nil||s.OnError!=nil||s.OnFailure!=nil||s.Finally!=nil||s.Parallel!=nil||s.Sequence!=nil{return nil,nativePlanInvalid()}
+  if s.Skill!=nil||s.SkillAdmissions!=nil||s.Definition!=nil||s.Definitions!=nil||s.OnResult!=nil||s.OnComplete!=nil||s.OnIncomplete!=nil||s.OnError!=nil||s.OnFailure!=nil||s.Finally!=nil||s.Parallel!=nil||s.Sequence!=nil{return nil,nativePlanInvalid()}
   var err error;s.Definition,err=agent(n.Definition);if err!=nil{return nil,err}
+
+  if n.Skill!=nil {
+   if n.Skill.SkillInvocation.Binding.Assets!=nil||n.Skill.SkillInvocation.Binding.Name!=""||n.Skill.SkillInvocation.Binding.Entry!=""||n.Skill.SkillInvocation.Binding.SourceDigest!=""||n.Skill.SkillInvocation.Binding.Version!=0{return nil,nativePlanInvalid()}
+   binding,err:=d.Skills.reference(n.Skill.BindingReference);if err!=nil{return nil,nativePlanInvalid()}
+   invocation:=cloneNativeSnapshotSkill(&n.Skill.SkillInvocation);invocation.Binding=*binding;s.Skill=invocation
+  }
+  if n.SkillAdmissions!=nil {
+   s.SkillAdmissions=map[string]*SkillBinding{}
+   for key,ref:=range n.SkillAdmissions {binding,err:=d.Skills.reference(ref);if err!=nil{return nil,nativePlanInvalid()};s.SkillAdmissions[key]=binding}
+  }
   if n.Definitions!=nil{s.Definitions=map[string]*AgentDefinition{};for key,id:=range n.Definitions{v,err:=agent(id);if err!=nil{return nil,err};s.Definitions[key]=v}}
   for _,pair:=range []struct{source []nativeSnapshotStep;target *[]Step}{{n.OnResult,&s.OnResult},{n.OnComplete,&s.OnComplete},{n.OnIncomplete,&s.OnIncomplete},{n.OnError,&s.OnError},{n.OnFailure,&s.OnFailure},{n.Finally,&s.Finally},{n.Parallel,&s.Parallel},{n.Sequence,&s.Sequence}}{*pair.target,err=steps(pair.source);if err!=nil{return nil,err}}
   out=append(out,s)

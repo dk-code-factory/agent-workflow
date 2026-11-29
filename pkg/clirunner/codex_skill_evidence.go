@@ -61,7 +61,9 @@ func codexSkillObservation(req workflows.SessionRequest, session, turn string, r
 	digest := sha256.Sum256(body)
 	bodyDigest := hex.EncodeToString(digest[:])
 	verified := false
-	for _, asset := range req.Skill.Binding.Assets.Entries {
+	assets, err := req.Skill.Binding.Assets.ManifestEntries()
+	if err != nil { return nil, err }
+	for _, asset := range assets {
 		if asset.Path == req.Skill.Binding.Entry && asset.SHA256 == bodyDigest {
 			verified = true
 		}

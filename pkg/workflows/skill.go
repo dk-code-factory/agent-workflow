@@ -455,11 +455,17 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 	if err != nil {
 		return err
 	}
+	// Only bound execution owns immutable captured sources. Its occurrences retain
+	// detached headers against one request table; ordinary admission stays full.
+	var boundBindings *nativeBoundSkillBindings
+	if e.nativePlan != nil { boundBindings=&nativeBoundSkillBindings{table:&NativePlanSkillBindings{},keys:map[string]string{}} }
 	return admitSkillSteps(all, canonical, sources, entryInputs, func() bool {
 		_, ok := e.Agents.(SkillTaskRunner)
 		return ok
 	}, func(source *SkillSource, selection *SkillSelection, persist bool) (*SkillBinding, error) {
-		return e.captureSkillBinding(ctx, source, selection, req.Secrets, persist)
+		capture:=func()(*SkillBinding,error){return e.captureSkillBinding(ctx,source,selection,req.Secrets,persist)}
+		if boundBindings!=nil {return boundBindings.capture(ctx,source,selection,persist,capture)}
+		return capture()
 	}, func(step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, inputs map[string]any) (Step, error) {
 		return e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: inputs}, req.Secrets)
 	})
