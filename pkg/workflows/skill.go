@@ -829,7 +829,7 @@ func preflightSkillText(value string, ec expressionContext) (int, error) {
 	if len(value)-end > remaining {
 		return 0, limit()
 	}
-	return (64<<10)-remaining+len(value)-end, nil
+	return (64 << 10) - remaining + len(value) - end, nil
 }
 
 // fmt.Sprint embeds JSON strings without quotes and containers with separators.
