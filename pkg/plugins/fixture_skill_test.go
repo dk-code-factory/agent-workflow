@@ -260,8 +260,8 @@ func TestPluginFixtureSelectedSkillRawYAMLRejectsValueChanges(t *testing.T) {
 }
 
 func TestPluginFixtureSelectedSkillRawYAMLIsDurable(t *testing.T) {
-	const authored = `{floats: [!!float 012, !!float -012, !!float +012, !!float 0o12, !!float -0o12, !!float +0o12, !!float 0xA, !!float -0xA, !!float +0xA, !!float 0b1010, !!float -0b1010, !!float +0b1010, !!float 1_000, !!float 0_12, !!float 0o1_2, !!float 018, !!float 0100000000000000000000, !!float 0.1, !!float 1.5e2], integers: [012, -012, +012, 0o12, -0o12, 0xA, -0xA, 0b1010, -0b1010, 1_000, 0_12, 0o1_2], large: 9007199254740993, maximum: 18446744073709551615, nested: [{octals: [012, -012, !!float 012, !!float -012], "true": current, values: [true, null, 0.1, 1.5e2, -2]}]}`
-	const expected = `{"floats":[10,-10,10,10,-10,10,10,-10,10,10,-10,10,1000,10,10,18,100000000000000000000,0.1,150],"integers":[10,-10,10,10,-10,10,-10,10,-10,1000,10,10],"large":9007199254740993,"maximum":18446744073709551615,"nested":[{"octals":[10,-10,10,-10],"true":"current","values":[true,null,0.1,150,-2]}]}`
+	const authored = `{floats: [!!float 012, !!float -012, !!float +012, !!float 0o12, !!float -0o12, !!float +0o12, !!float 0xA, !!float -0xA, !!float +0xA, !!float 0b1010, !!float -0b1010, !!float +0b1010, !!float 1_000, !!float 0_12, !!float 0o1_2, !!float 018, !!float 010000000000000000000000, !!float 0.1, !!float 1.5e2], integers: [012, -012, +012, 0o12, -0o12, 0xA, -0xA, 0b1010, -0b1010, 1_000, 0_12, 0o1_2], large: 9007199254740993, maximum: 18446744073709551615, nested: [{octals: [012, -012, !!float 012, !!float -012], "true": current, values: [true, null, 0.1, 1.5e2, -2]}]}`
+	const expected = `{"floats":[10,-10,10,10,-10,10,10,-10,10,10,-10,10,1000,10,10,18,1e+22,0.1,150],"integers":[10,-10,10,10,-10,10,-10,10,-10,1000,10,10],"large":9007199254740993,"maximum":18446744073709551615,"nested":[{"octals":[10,-10,10,-10],"true":"current","values":[true,null,0.1,150,-2]}]}`
 	for _, provider := range []string{"claude-sdk", "codex-app-server"} {
 		t.Run(provider, func(t *testing.T) {
 			events, arguments := strings.Replace(fixtureSkillPair, "{fixture: invocation}", authored, 1), "exact"
