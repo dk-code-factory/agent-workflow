@@ -16,8 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const ManagedContainerImage = "/opt/agent-workflow/managed-codex"
-
 // A managed container executes the held image, rather than reopening a checked
 // pathname. The immutable image supplies libraries; this is not a claim about
 // an untrusted image owner or native filesystem isolation.
