@@ -151,6 +151,7 @@ type workflowDocker struct {
 	stallPhase            string
 	stallRelease          chan struct{}
 	stallOnce, stallUsed  bool
+	startupObservation    *containerStartupObservation
 	startDelayInspections int
 }
 
@@ -273,7 +274,19 @@ func (d *workflowDocker) serve(w http.ResponseWriter, r *http.Request) {
 	if d.stallPhase != "" && (d.stallPhase == "create" && p == "/containers/create" || d.stallPhase != "create" && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/"+d.stallPhase)) {
 		d.mu.Lock()
 		stall := !d.stallOnce || !d.stallUsed
-		d.stallUsed = true
+		if d.startupObservation != nil {
+			parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
+			c := d.containers[parts[1]]
+			if c == nil {
+				stall = false
+			} else {
+				original := d.startupObservation.observe(d.stallPhase, c.labels)
+				stall = stall && original
+			}
+		}
+		if stall {
+			d.stallUsed = true
+		}
 		d.mu.Unlock()
 		if stall {
 			select {
@@ -323,6 +336,10 @@ func (d *workflowDocker) serve(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
+		original := false
+		if d.startupObservation != nil {
+			original = d.startupObservation.observe("create", q.Labels)
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.creates++
@@ -334,7 +351,14 @@ func (d *workflowDocker) serve(w http.ResponseWriter, r *http.Request) {
 		c := &fakeContainer{id: id, name: r.URL.Query().Get("name"), dir: dir, workingDir: q.WorkingDir, env: q.Env, labels: q.Labels, argv: argv, resident: len(argv) > 1 && argv[1] == "__container_idle_v1", started: make(chan struct{}), done: make(chan struct{}), removed: make(chan struct{}), startDelayInspections: d.startDelayInspections}
 		c.commandContext, c.cancelCommands = context.WithCancel(d.commandContext)
 		if d.stallOnce && d.stallPhase == "running" {
-			d.startDelayInspections = 0
+			if d.startupObservation != nil {
+				c.startDelayInspections = 0
+				if original {
+					c.startDelayInspections = -1
+				}
+			} else {
+				d.startDelayInspections = 0
+			}
 		}
 		for _, m := range q.HostConfig.Mounts {
 			if runtimeexec.ValidatePersistentStateTarget(m.Target) == nil {
@@ -414,6 +438,15 @@ func (d *workflowDocker) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"message":"No such container"}`, 404)
 		return
 	}
+	if d.startupObservation != nil {
+		phase := "remove"
+		if r.Method != "DELETE" {
+			phase = parts[2]
+		}
+		if phase != "attach" && phase != "start" || phase != d.stallPhase {
+			d.startupObservation.observe(phase, c.labels)
+		}
+	}
 	if r.Method == "DELETE" {
 		if d.removalStarted != nil {
 			select {
@@ -440,6 +473,9 @@ func (d *workflowDocker) serve(w http.ResponseWriter, r *http.Request) {
 		defer c.mu.Unlock()
 		select {
 		case <-c.started:
+			if d.startupObservation != nil && c.startDelayInspections < 0 {
+				d.startupObservation.observe("running", c.labels)
+			}
 			if c.startDelayInspections > 0 {
 				c.startDelayInspections--
 				c.running = c.startDelayInspections == 0
@@ -1169,59 +1205,7 @@ func TestSharedContainerStartupFailureAllowsCleanContinuation(t *testing.T) {
 	for _, phase := range []string{"attach", "start", "running"} {
 		for _, handler := range []string{"", "onError", "finally"} {
 			t.Run(phase+"/"+handler, func(t *testing.T) {
-				e, store, d := containerExecutor(t)
-				d.stallPhase, d.stallRelease, d.stallOnce = phase, make(chan struct{}), true
-				if phase == "running" {
-					d.startDelayInspections = -1
-				}
-				defer close(d.stallRelease)
-				first := "{id: first, timeout: 100ms, run: echo first, continue-on-error: true"
-				wantExecs := 1
-				if handler != "" {
-					first += ", " + handler + ": [{id: recovered, run: echo recovered}]"
-					wantExecs++
-				}
-				writeWorkflow(t, e.WorkspaceDir, "test.yml", "jobs: {build: {container: ubuntu:24.04, steps: ["+first+"}, {id: next, run: echo next}]}}")
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
-				run, err := e.Run(ctx, RunRequest{Ref: "workflows/test.yml"})
-				if err != nil || run == nil || run.Jobs["build"].Steps["next"].Outputs["stdout"] != "next\n" {
-					t.Fatalf("startup failure poisoned continuation: run=%+v err=%v", run, err)
-				}
-				firstResult := run.Jobs["build"].Steps["first"]
-				if handler == "onError" {
-					if firstResult.Lifecycle == nil || firstResult.Lifecycle.OriginalClass != "timeout" {
-						t.Fatalf("fixture missed startup timeout: %+v", firstResult)
-					}
-				} else if firstResult.FailureClass != "timeout" {
-					t.Fatalf("fixture missed startup timeout: %+v", firstResult)
-				}
-				if handler != "" {
-					if firstResult.Lifecycle == nil {
-						t.Fatalf("missing handler lifecycle: %+v", firstResult)
-					}
-					results := firstResult.Lifecycle.Handlers[handler]
-					if len(results) != 1 || results[0].Outputs["stdout"] != "recovered\n" {
-						t.Fatalf("handler used an unready parent: %+v", firstResult)
-					}
-				}
-				if len(e.Slots) != 0 {
-					t.Fatal("startup recovery leaked capacity")
-				}
-				records, err := store.Invocations(t.Context(), run.ID, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, record := range records {
-					if record.State != "cleaned" {
-						t.Fatalf("startup recovery left an unresolved invocation: %+v", record)
-					}
-				}
-				d.mu.Lock()
-				defer d.mu.Unlock()
-				if d.creates != 2 || d.executions != wantExecs || len(d.containers) != 0 {
-					t.Fatalf("unexpected startup recovery: creates=%d execs=%d retained=%d", d.creates, d.executions, len(d.containers))
-				}
+				sharedContainerStartupContinuation(t, phase, handler)
 			})
 		}
 	}
