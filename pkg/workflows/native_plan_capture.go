@@ -1,0 +1,208 @@
+package workflows
+
+import (
+	"context"
+	"fmt"
+)
+
+// NativePlanCapture owns classified immutable bytes and JSON inputs. It carries
+// no execution authority, source reader, store, provider or engine attestation.
+type NativePlanCapture struct {
+	sources   []NativePlanSource
+	selection NativePlanSelection
+	bundle    *AssetBundle
+	files     map[string][]byte
+}
+
+// NativePlanRecord is a private-storage payload, not an admission assertion.
+// Restore always validates bytes/classification and recomputes its identity.
+// Callers must bind engine/policy separately and retain it in owned storage.
+type NativePlanRecord struct {
+	Version   int                 `json:"version"`
+	Identity  string              `json:"identity"`
+	Sources   []NativePlanSource  `json:"sources"`
+	Selection NativePlanSelection `json:"selection"`
+}
+
+func CaptureNativePlan(ctx context.Context, sources []NativePlanSource, options ...NativePlanSelection) (*NativePlanCapture, error) {
+	selection, err := nativePlanSelection(options)
+	if err != nil {
+		return nil, err
+	}
+	if len(sources) > MaxHelperFiles {
+		return nil, fmt.Errorf("invalid_sources")
+	}
+	sources = append([]NativePlanSource(nil), sources...)
+	inputs := make([]AssetInput, len(sources))
+	var total int64
+	for i, source := range sources {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("canceled")
+		}
+		if int64(len(source.Input.Data)) > MaxHelperBytes-total {
+			return nil, fmt.Errorf("invalid_sources")
+		}
+		total += int64(len(source.Input.Data))
+		if source.Classification != "nonsecret" {
+			return nil, fmt.Errorf("source_identity_unverified")
+		}
+		if nativePlanCredentialMaterial([]string{source.Input.Path, string(source.Input.Data)}) {
+			return nil, fmt.Errorf("source_identity_unverified")
+		}
+		inputs[i] = source.Input
+		inputs[i].Data = append([]byte(nil), source.Input.Data...)
+		sources[i].Input = inputs[i]
+	}
+	bundle, files, _, err := describeAssetSource(ctx, inputs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid_sources")
+	}
+	return &NativePlanCapture{sources: sources, selection: selection, bundle: bundle, files: files}, nil
+}
+
+func (c *NativePlanCapture) Record() NativePlanRecord {
+	if c == nil {
+		return NativePlanRecord{}
+	}
+	sources := append([]NativePlanSource(nil), c.sources...)
+	for i := range sources {
+		sources[i].Input.Data = append([]byte(nil), sources[i].Input.Data...)
+	}
+	selection, _ := nativePlanSelection([]NativePlanSelection{c.selection})
+	return NativePlanRecord{Version: 1, Identity: actionHash([]any{c.bundle.ID, c.selection}), Sources: sources, Selection: selection}
+}
+
+func RestoreNativePlan(ctx context.Context, record NativePlanRecord) (*NativePlanCapture, error) {
+	if record.Version != 1 {
+		return nil, fmt.Errorf("invalid_capture_record")
+	}
+	capture, err := CaptureNativePlan(ctx, record.Sources, record.Selection)
+	if err != nil {
+		return nil, err
+	}
+	if capture.Record().Identity != record.Identity {
+		return nil, fmt.Errorf("capture_identity_changed")
+	}
+	return capture, nil
+}
+
+func (c *NativePlanCapture) Inspect(ctx context.Context, ref string) (*NativePlan, error) {
+	if c == nil {
+		return nil, fmt.Errorf("invalid_capture_record")
+	}
+	// Rebuild public views on every call; parsed workflows/tasks never alias the
+	// capture. The report's asset entries likewise cannot mutate retained state.
+	sources := c.Record().Sources
+	inputs := make([]AssetInput, len(sources))
+	for i, source := range sources {
+		inputs[i] = source.Input
+	}
+	bundle, files, _, err := describeAssetSource(ctx, inputs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid_sources")
+	}
+	selection := c.selection
+	canonical, err := CanonicalLocalRef(ref)
+	if err != nil || canonical != ref {
+		return nil, fmt.Errorf("invalid_workflow_reference")
+	}
+	validation := newNativePlanValidation(ctx)
+	closure, err := nativePlanClosure(ctx, files, ref, validation)
+	if err != nil {
+		return nil, err
+	}
+	w := closure[ref]
+	resolved, err := resolveInputs(w.On.WorkflowCall, selection.Inputs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("unresolved_workflow_inputs")
+	}
+	// Build every capture view from these exact owned/hashed bytes, once.
+	for i := range sources { sources[i].Input.Data = files[sources[i].Input.Path] }
+	skills, err := capturedOwnedPlanSkills(ctx, w, resolved, sources, selection)
+	if err != nil {
+		return nil, err
+	}
+	materialization := newNativePlanMaterialization(ctx)
+	materialization.validation = validation
+	return nativePlanOccurrences(ctx, closure, files, ref, resolved, skills, selection.Workspace, bundle, materialization)
+}
+
+// ReadFile returns only an explicitly captured regular file, detached from the
+// retained bytes. Absolute references and host fallback are never permitted.
+func (c *NativePlanCapture) ReadFile(ref string) ([]byte, bool) {
+	if c == nil {
+		return nil, false
+	}
+	data, ok := c.files[ref]
+	return append([]byte(nil), data...), ok
+}
+
+// Not wired to Run/Prepare: the later binding gate must select this source
+// before any execution effects. Callers supply structural admission functions,
+// never runtime prerequisite/preflight methods. Ordinary admissions retain
+// their existing runner methods, including runtime prerequisite verification.
+func (e *Executor) loadCaptured(ctx context.Context, capture *NativePlanCapture, ref string, task func(*AgentDefinition) (*AgentDefinition, error), output func(*AgentOutputContract) error) (map[string]*Workflow, error) {
+	if capture == nil {
+		return nil, fmt.Errorf("invalid_capture_record")
+	}
+	validation := newNativePlanValidation(ctx)
+	materialization := newNativePlanMaterialization(ctx)
+	materialization.validation = validation
+	all, err := loadWorkflowClosure(ref, func(ref string) (ResolvedRef, error) {
+		if ctx.Err() != nil {
+			return ResolvedRef{}, fmt.Errorf("canceled")
+		}
+		canonical, err := CanonicalLocalRef(ref)
+		return ResolvedRef{Canonical: canonical}, err
+	}, func(resolved ResolvedRef) (*Workflow, error) {
+		data, ok := capture.ReadFile(resolved.Canonical)
+		if !ok {
+			return nil, fmt.Errorf("missing_workflow")
+		}
+		w, err := Parse(data)
+		if err != nil {
+			return nil, err
+		}
+		if err = validateWorkflow(w, validation.schemas, validation.step, validation.protocol, validation.references, nativePlanKeys(w.Jobs)); err != nil {
+			return nil, err
+		}
+		// Bound every retained output expansion before shared admission or the
+		// ordinary lifecycle expander can normalize/copy named mutable data.
+		for _, id := range nativePlanKeys(w.Jobs) {
+			for _, step := range lifecycleSteps(w.Jobs[id].Steps) {
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("canceled")
+				}
+				weight, reason := materialization.outputWeight(w, step.With["output"])
+				if reason != "" {
+					return nil, fmt.Errorf("%s", reason)
+				}
+				materialization.outputRemaining -= weight
+			}
+		}
+		err = admitAgentDefinitionsFrom(w, func(name string) (*AgentDefinition, error) {
+			definition, reason := nativePlanDefinition(capture.files, resolved.Canonical, name, materialization)
+			if reason != "" {
+				return nil, fmt.Errorf("%s", reason)
+			}
+			return definition, nil
+		}, task, output)
+		if err != nil {
+			return nil, err
+		}
+		for id, job := range w.Jobs {
+			if err := expandLifecycleOutputs(w, job.Steps); err != nil {
+				return nil, err
+			}
+			w.Jobs[id] = job
+		}
+		return w, nil
+	}, nativePlanKeys[Job], nil)
+	if err != nil {
+		return nil, err
+	}
+	if err = e.validateLoadedAgents(all); err != nil {
+		return nil, err
+	}
+	return all, nil
+}

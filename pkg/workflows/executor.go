@@ -113,100 +113,75 @@ type RunRequest struct {
 // Load snapshots and validates the entire reusable workflow closure before any
 // subprocess starts. Definitions cannot change underneath an admitted run.
 func (e *Executor) Load(ref string) (map[string]*Workflow, error) {
-	all := map[string]*Workflow{}
-	active := map[string]bool{}
-	var load func(string, int) error
-	load = func(ref string, depth int) error {
-		if depth > maxReusableWorkflowDepth {
-			return fmt.Errorf("reusable workflow depth exceeds %d", maxReusableWorkflowDepth)
-		}
-		resolved, err := (Resolver{WorkspaceDir: e.sourceRoot(), DefinitionsDir: e.DefinitionsDir}).ResolveLocal(ref)
-		if err != nil {
-			return err
-		}
-		ref = resolved.Canonical
-		if active[ref] {
-			return fmt.Errorf("reusable workflow cycle at %s", ref)
-		}
-		if all[ref] != nil {
-			return nil
-		}
+	all, err := loadWorkflowClosure(ref, func(ref string) (ResolvedRef, error) {
+		return (Resolver{WorkspaceDir: e.sourceRoot(), DefinitionsDir: e.DefinitionsDir}).ResolveLocal(ref)
+	}, func(resolved ResolvedRef) (*Workflow, error) {
 		var data []byte
 		if e.packageFiles != nil {
-			entry, ok := e.packageFiles[ref]
+			entry, ok := e.packageFiles[resolved.Canonical]
 			if !ok || entry.Mode.IsDir() {
-				return fmt.Errorf("workflow %s is absent from captured package", ref)
+				return nil, fmt.Errorf("workflow %s is absent from captured package", resolved.Canonical)
 			}
 			data = entry.Data
 		} else {
 			f, err := os.Open(resolved.Path)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			var readErr error
 			data, readErr = readDefinition(f)
 			_ = f.Close()
 			if readErr != nil {
-				return readErr
+				return nil, readErr
 			}
 		}
 		w, err := Parse(data)
 		if err != nil {
-			return fmt.Errorf("%s: %w", ref, err)
+			return nil, fmt.Errorf("%s: %w", resolved.Canonical, err)
 		}
 		if err := Validate(w); err != nil {
-			return fmt.Errorf("%s: %w", ref, err)
+			return nil, fmt.Errorf("%s: %w", resolved.Canonical, err)
 		}
 		if err := e.admitAgentDefinitions(w, resolved.Path); err != nil {
-			return err
+			return nil, err
 		}
 		// Expand local names before snapshotting, including handler contracts.
 		for id, job := range w.Jobs {
 			if err := expandLifecycleOutputs(w, job.Steps); err != nil {
-				return err
+				return nil, err
 			}
 			w.Jobs[id] = job
 		}
 
-		if len(all) >= maxWorkflowDefinitions {
-			return fmt.Errorf("workflow closure exceeds %d definitions", maxWorkflowDefinitions)
-		}
-		active[ref] = true
-		all[ref] = w
-		for _, j := range w.Jobs {
-			if j.Uses != "" {
-				if err := load(j.Uses, depth+1); err != nil {
-					return err
-				}
-				canonical, _ := CanonicalLocalRef(j.Uses)
-				if all[canonical].On.WorkflowCall == nil {
-					return fmt.Errorf("%s must declare on.workflow_call", canonical)
-				}
-			}
-		}
-		active[ref] = false
-		return nil
-	}
-	if err := load(ref, 0); err != nil {
+		return w, nil
+	}, nil, nil)
+	if err != nil {
 		return nil, err
 	}
+	if err := e.validateLoadedAgents(all); err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
+func (e *Executor) validateLoadedAgents(all map[string]*Workflow) error {
 	if catalog, ok := e.Agents.(interface{ HasAgent(string) bool }); ok {
 		for ref, w := range all {
 			for _, j := range w.Jobs {
 				for _, s := range lifecycleSteps(j.Steps) {
 					for _, role := range s.Conversation {
 						if !catalog.HasAgent(role) {
-							return nil, fmt.Errorf("%s references unconfigured conversation agent %q", ref, role)
+							return fmt.Errorf("%s references unconfigured conversation agent %q", ref, role)
 						}
 					}
 					if strings.HasPrefix(s.Uses, "agent/") && !catalog.HasAgent(e.nativeRole()) {
-						return nil, fmt.Errorf("%s references unconfigured agent %q", ref, s.Uses)
+						return fmt.Errorf("%s references unconfigured agent %q", ref, s.Uses)
 					}
 				}
 			}
 		}
 	}
-	return all, nil
+	return nil
 }
 
 func (e *Executor) Run(ctx context.Context, req RunRequest) (*Run, error) {

@@ -1,5 +1,13 @@
 # Native plan structural evidence
 
+Captured source ownership is separate from execution permission. The library's
+`NativePlanCapture` owns detached classified bytes and normalized inputs; its
+record/restore primitives recompute source identity and return detached views.
+They do not attest an engine or enable a run. Private engine-bound retention
+also recomputes admission against actual build metadata and policy. Wiring that
+capture into Run/Prepare, owned storage and recovery before effects remains
+pending; the CLI continues to provide inspection reports only.
+
 `clirunner.InspectPlan` accepts a version-1 `PlanAdmissionRequest` containing a
 configuration reference, workflow reference, declared workspace identity and
 captured `PlanSource` artifacts. It uses supplied memory only. It does not read

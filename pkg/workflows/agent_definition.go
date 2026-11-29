@@ -190,6 +190,38 @@ func selectedAgentDefinition(definitions map[string]*AgentDefinition, selector a
 }
 
 func (e *Executor) admitAgentDefinitions(w *Workflow, path string) error {
+	read := func(reference string) (*AgentDefinition, error) {
+		if !filepath.IsAbs(reference) {
+			reference = filepath.Join(filepath.Dir(path), reference)
+		}
+		if e.DefinitionRoot != "" {
+			if !workflowPathStrictlyInside(e.DefinitionRoot, reference) {
+				return nil, fmt.Errorf("package agent definition escapes source root")
+			}
+		}
+		var definition *AgentDefinition
+		var err error
+		if e.packageFiles != nil {
+			definition, err = e.capturedAgent(reference)
+		} else {
+			definition, err = LoadAgentDefinition(reference)
+		}
+		return definition, err
+	}
+	var task func(*AgentDefinition) (*AgentDefinition, error)
+	if runner, ok := e.Agents.(NativeTaskRunner); ok {
+		task = runner.AdmitNativeTask
+	}
+	var output func(*AgentOutputContract) error
+	if runner, ok := e.Agents.(interface {
+		AdmitNativeOutput(*AgentOutputContract) error
+	}); ok {
+		output = runner.AdmitNativeOutput
+	}
+	return admitAgentDefinitionsFrom(w, read, task, output)
+}
+
+func admitAgentDefinitionsFrom(w *Workflow, read func(string) (*AgentDefinition, error), task func(*AgentDefinition) (*AgentDefinition, error), output func(*AgentOutputContract) error) error {
 	for id, job := range w.Jobs {
 		steps, err := mapSteps(job.Steps, "", func(step Step) (Step, error) {
 			if step.Uses != "agent/run" {
@@ -197,41 +229,23 @@ func (e *Executor) admitAgentDefinitions(w *Workflow, path string) error {
 			}
 			// This loader runs only for new admissions. Recovery consumes saved
 			// definitions directly, preserving historical accepted contracts.
-			if validator, ok := e.Agents.(interface {
-				AdmitNativeOutput(*AgentOutputContract) error
-			}); ok {
-				output, err := resolveNamedOutput(w, step.With["output"])
+			if output != nil {
+				value, err := resolveNamedOutput(w, step.With["output"])
 				if err != nil {
 					return step, err
 				}
-				contract, err := ParseAgentOutputContract(output)
+				contract, err := ParseAgentOutputContract(value)
 				if err != nil {
 					return step, err
 				}
-				if err := validator.AdmitNativeOutput(contract); err != nil {
+				if err := output(contract); err != nil {
 					return step, err
 				}
 			}
 			load := func(reference string) (*AgentDefinition, error) {
-				if !filepath.IsAbs(reference) {
-					reference = filepath.Join(filepath.Dir(path), reference)
-				}
-				if e.DefinitionRoot != "" {
-					if !workflowPathStrictlyInside(e.DefinitionRoot, reference) {
-						return nil, fmt.Errorf("package agent definition escapes source root")
-					}
-				}
-				var definition *AgentDefinition
-				var err error
-				if e.packageFiles != nil {
-					definition, err = e.capturedAgent(reference)
-				} else {
-					definition, err = LoadAgentDefinition(reference)
-				}
-				if err == nil {
-					if runner, ok := e.Agents.(NativeTaskRunner); ok {
-						definition, err = runner.AdmitNativeTask(definition)
-					}
+				definition, err := read(reference)
+				if err == nil && task != nil {
+					definition, err = task(definition)
 				}
 				return definition, err
 			}
