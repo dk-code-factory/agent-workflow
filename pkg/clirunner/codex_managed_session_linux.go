@@ -11,12 +11,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/pkg/containerapi"
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
@@ -71,14 +75,20 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 	if err != nil {
 		return result, err
 	}
-	image, err := openManagedExecutable(identity)
-	if err != nil {
-		return result, err
-	}
-	defer image.file.Close()
 	argv := append([]string(nil), identity.StartupArgv...)
 	argv = append(argv, "--config", "skills.bundled.enabled=false", "--config", "skills.include_instructions=false", "--config", "features.plugins=false")
-	cmd := image.command(ctx, argv)
+	var image *managedExecutable
+	var cmd *exec.Cmd
+	if agent.Execution.Mode == "container" {
+		cmd = exec.CommandContext(ctx, "__managed_image_v1", append([]string{identity.BinarySHA256, strconv.FormatInt(identity.BinaryBytes, 10), process.ManagedContainerImage}, argv...)...)
+	} else {
+		image, err = openManagedExecutable(identity)
+		if err != nil {
+			return result, err
+		}
+		defer image.file.Close()
+		cmd = image.command(ctx, argv)
+	}
 	cmd.Dir = workspace
 	cmd.Env = providerEnvironment("")
 	cmd.Env = append(cmd.Env, "CODEX_HOME="+state, "HOME="+filepath.Join(state, "home"))
@@ -106,7 +116,14 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 	}
 	var stderr boundedBuffer
 	cmd.Stderr = &stderr
-	stop, err := runtimeexec.SuperviseLocalDescriptors(ctx, cmd, agent.Execution.policy(), []int{3})
+	var stop func()
+	var containerOwner containerapi.Owner
+	if agent.Execution.Mode == "container" {
+		stop, err = superviseContainer(ctx, cmd, agent, workspace, state, false, &containerOwner)
+		workspace = "/workspace"
+	} else {
+		stop, err = runtimeexec.SuperviseLocalDescriptors(ctx, cmd, agent.Execution.policy(), []int{3})
+	}
 	if err != nil {
 		return result, err
 	}
@@ -140,6 +157,18 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 				}
 			}
 		}
+		if rpc != nil && result.ProviderStatus == "" && parent.Err() == nil && (cause == nil || errors.Is(cause, context.Canceled)) && containerOwner.ID != "" {
+			select {
+			case <-rpc.done:
+				probe, done := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+				running, inspectErr := containerapi.Running(probe, containerOwner)
+				done()
+				if inspectErr == nil && !running {
+					returnErr = errors.Join(returnErr, workflows.ErrManagedCodexProcessLost)
+				}
+			default:
+			}
+		}
 		if active := controller.Load(); active != nil {
 			active.close()
 		}
@@ -159,19 +188,16 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 			returnErr = errors.Join(returnErr, fmt.Errorf("%w: %v", process.ErrCleanup, waitErr))
 		}
 	}()
-	// The guardian is only a launcher. Verify its actual owned child before
-	// starting any RPC reader that could write protocol callback responses.
 	interrupt := func(failure error) { cancel(failure); _ = control.interrupt() }
-	rpc, nativePID, err = startVerifiedManagedRPC(ctx, stdout, stdin, func(checkCtx context.Context) (int, error) {
-		return image.verifyGuardianChild(checkCtx, cmd.Process)
-	}, func(callbackCtx context.Context, frame rpcFrame) (any, error) {
+	handle := func(callbackCtx context.Context, frame rpcFrame) (any, error) {
 		if active := controller.Load(); active != nil {
 			return active.handle(callbackCtx, frame)
 		}
 		err := fmt.Errorf("managed empty catalog denies all callbacks")
 		interrupt(err)
 		return nil, err
-	}, func(frame rpcFrame) {
+	}
+	notify := func(frame rpcFrame) {
 		control.notify(frame)
 		if frame.Method == "agentWorkflow/modelCompleted" {
 			var witness codexModelWitness
@@ -188,7 +214,20 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 		} else if frame.Method == "agentWorkflow/batchParked" {
 			interrupt(fmt.Errorf("empty managed catalog produced a broker batch"))
 		}
-	})
+	}
+	if image != nil {
+		// Verify the local guardian's actual owned child before any RPC IO.
+		rpc, nativePID, err = startVerifiedManagedRPC(ctx, stdout, stdin, func(checkCtx context.Context) (int, error) {
+			return image.verifyGuardianChild(checkCtx, cmd.Process)
+		}, handle, notify)
+	} else {
+		// The container guardian holds and verifies the executable image
+		// before executing the app server.
+		if err = context.Cause(ctx); err != nil {
+			return result, err
+		}
+		rpc = newAppRPC(context.WithoutCancel(ctx), stdout, stdin, handle, notify)
+	}
 	if err != nil {
 		return result, err
 	}

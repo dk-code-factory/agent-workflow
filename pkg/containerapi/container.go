@@ -220,3 +220,48 @@ func Remove(ctx context.Context, owner Owner) error {
 	}
 	return nil
 }
+
+// Running observes only an already owned immutable container identity. Runtime
+// failures remain unknown; they never establish that native work has exited.
+func Running(ctx context.Context, owner Owner) (bool, error) {
+	if owner.Selection != nil {
+		r, err := Open(*owner.Selection)
+		if err != nil {
+			return false, err
+		}
+		defer r.Close()
+		object, exists, err := VerifyOwned(ctx, r, owner)
+		if err != nil {
+			return false, err
+		}
+		if !exists && owner.ID != "" {
+			_, retained, probeErr := r.Inspect(ctx, owner.ID)
+			if probeErr != nil || retained {
+				return false, fmt.Errorf("retained container absence is unconfirmed: exists=%v err=%v", retained, probeErr)
+			}
+		}
+		if exists && !object.RunningKnown {
+			return false, fmt.Errorf("container running state is unknown")
+		}
+		return exists && object.Running, nil
+	}
+	id, exists, err := Inspect(ctx, owner)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	raw, err := outputAt(ctx, owner.Runtime, owner.Network, true, "container", "inspect", "--format", "{{.State.Running}}", id)
+	if err != nil {
+		return false, err
+	}
+	switch strings.TrimSpace(string(raw)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("container running state is unknown")
+	}
+}

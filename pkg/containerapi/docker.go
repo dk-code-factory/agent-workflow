@@ -2,6 +2,7 @@ package containerapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -151,7 +152,12 @@ func (r *dockerRuntime) Inspect(ctx context.Context, id string) (Object, bool, e
 	if o.Config == nil || o.State == nil {
 		return Object{}, true, fmt.Errorf("incomplete container inspection")
 	}
-	return Object{ID: o.ID, Name: o.Name, Labels: o.Config.Labels, Running: o.State.Running}, true, nil
+	// Match the SDK's State pointer so a repeated null clears earlier fields.
+	var metadata struct{ State *struct{ Running *bool } }
+	if err := json.Unmarshal(v.Raw, &metadata); err != nil {
+		return Object{}, true, fmt.Errorf("invalid container state: %w", err)
+	}
+	return Object{ID: o.ID, Name: o.Name, Labels: o.Config.Labels, Running: o.State.Running, RunningKnown: metadata.State != nil && metadata.State.Running != nil}, true, nil
 }
 func (r *dockerRuntime) Remove(ctx context.Context, id string) error {
 	_, err := r.client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})

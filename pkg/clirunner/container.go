@@ -26,12 +26,19 @@ func containerCommand(cmd *exec.Cmd, a Agent, workspace, state string, bridge bo
 	data, _ := json.Marshal(owner)
 	return []string{"__container_cleanup_v2", string(data)}, nil
 }
-func superviseContainer(ctx context.Context, cmd *exec.Cmd, a Agent, workspace, state string, bridge bool) (func(), error) {
+func superviseContainer(ctx context.Context, cmd *exec.Cmd, a Agent, workspace, state string, bridge bool, owned ...*containerapi.Owner) (func(), error) {
 	if a.Execution.Mode != "container" {
 		return runtimeexec.SupervisePolicy(ctx, cmd, a.Execution.policy())
 	}
 	if a.Execution.ownerRoot == "" {
 		return nil, fmt.Errorf("container execution requires an originating workspace owner")
 	}
-	return runtimeexec.PrepareContainer(ctx, cmd, a.Execution.policy(), runtimeexec.ContainerOptions{Workspace: workspace, State: state, Root: a.Execution.ownerRoot, Bridge: bridge, CredentialEnv: a.Authentication.CredentialEnv, CredentialFile: a.Authentication.CredentialFile})
+	options := runtimeexec.ContainerOptions{Workspace: workspace, State: state, Root: a.Execution.ownerRoot, Bridge: bridge, CredentialEnv: a.Authentication.CredentialEnv, CredentialFile: a.Authentication.CredentialFile, RequiredLabels: managedContainerLabels(a)}
+	if a.ManagedBuild != nil {
+		options.RequiredPlatform = "linux/amd64"
+	}
+	if len(owned) > 0 && owned[0] != nil {
+		options.Owned = func(owner containerapi.Owner) { *owned[0] = owner }
+	}
+	return runtimeexec.PrepareContainer(ctx, cmd, a.Execution.policy(), options)
 }

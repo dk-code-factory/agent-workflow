@@ -107,7 +107,11 @@ func (r *Runner) Preflight(ctx context.Context, ids []string) error {
 			if a.Provider == "codex-app-server" {
 				expected["agent-workflow.codex-cli"] = CodexProtocolVersion
 			}
-			err := runtimeexec.CheckImage(probe, a.Execution.policy(), a.Provider == "claude-sdk", expected)
+			platform := ""
+			if a.ManagedBuild != nil {
+				platform = "linux/amd64"
+			}
+			err := runtimeexec.CheckImagePlatform(probe, a.Execution.policy(), a.Provider == "claude-sdk", platform, expected, managedContainerLabels(a))
 			cancel()
 			if err != nil {
 				return fmt.Errorf("agent %s: %w", id, err)

@@ -30,7 +30,11 @@ type ContainerOptions struct {
 	CredentialFile         string
 	CredentialEnv          string
 	// Environment contains explicit workload assignments, separate from the host runtime environment.
-	Environment []string
+	Environment      []string
+	RequiredLabels   map[string]string
+	RequiredPlatform string
+	// Owned is notified only after the created identity is durable and verified.
+	Owned func(containerapi.Owner)
 }
 
 func RuntimePath(policy Policy) (string, error) {
@@ -45,6 +49,10 @@ func RuntimePath(policy Policy) (string, error) {
 }
 
 func CheckImage(ctx context.Context, policy Policy, bridge bool, requiredLabels ...map[string]string) error {
+	return CheckImagePlatform(ctx, policy, bridge, "", requiredLabels...)
+}
+
+func CheckImagePlatform(ctx context.Context, policy Policy, bridge bool, platform string, requiredLabels ...map[string]string) error {
 	parts := strings.Split(policy.Image, "@sha256:")
 	digest := ""
 	if len(parts) == 2 {
@@ -67,12 +75,17 @@ func CheckImage(ctx context.Context, policy Policy, bridge bool, requiredLabels 
 		return err
 	}
 	var images []struct {
-		Config struct {
+		OS           string `json:"Os"`
+		Architecture string `json:"Architecture"`
+		Config       struct {
 			Labels map[string]string `json:"Labels"`
 		} `json:"Config"`
 	}
 	if json.Unmarshal(data, &images) != nil || len(images) != 1 {
 		return fmt.Errorf("invalid image metadata")
+	}
+	if platform != "" && images[0].OS+"/"+images[0].Architecture != platform {
+		return fmt.Errorf("container image platform differs from admitted %s", platform)
 	}
 	labels := images[0].Config.Labels
 	for _, expected := range requiredLabels {
@@ -208,14 +221,30 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 	for _, assignment := range options.Environment {
 		args = append(args, "--env", assignment)
 	}
-	child := append([]string(nil), cmd.Args...)
-	if options.Bridge {
+	child, err := containerWorkloadArguments(cmd.Args, workspace, options.Bridge)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, "--entrypoint", ContainerGuardian, policy.Image, "__container_workload_guardian_v1", "/engine-lifetime/lease", owner.Labels["agent-workflow.token"], "--")
+	return append(args, child...), nil
+}
+
+func containerWorkloadArguments(argv []string, workspace string, bridge bool) ([]string, error) {
+	child := append([]string(nil), argv...)
+	managed := len(child) > 0 && child[0] == "__managed_image_v1"
+	if managed && (len(child) < 5 || child[3] != process.ManagedContainerImage) {
+		return nil, fmt.Errorf("invalid managed container image identity")
+	}
+	if bridge {
 		if len(child) < 2 {
 			return nil, fmt.Errorf("bridge command missing script")
 		}
 		child[1] = ContainerBridge
 	}
 	for index, arg := range child {
+		if managed && index == 3 {
+			continue // The held executable belongs to the container image.
+		}
 		if filepath.IsAbs(arg) {
 			relative, err := filepath.Rel(workspace, arg)
 			if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
@@ -223,12 +252,11 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 			}
 		}
 	}
-	args = append(args, "--entrypoint", ContainerGuardian, policy.Image, "__container_workload_guardian_v1", "/engine-lifetime/lease", owner.Labels["agent-workflow.token"], "--")
-	return append(args, child...), nil
+	return child, nil
 }
 
 func PrepareContainer(ctx context.Context, cmd *exec.Cmd, policy Policy, options ContainerOptions) (func(), error) {
-	if err := CheckImage(ctx, policy, options.Bridge); err != nil {
+	if err := CheckImagePlatform(ctx, policy, options.Bridge, options.RequiredPlatform, options.RequiredLabels); err != nil {
 		return nil, err
 	}
 	runtime, err := RuntimePath(policy)
@@ -314,6 +342,9 @@ func PrepareContainer(ctx context.Context, cmd *exec.Cmd, policy Policy, options
 		i.StopHeartbeat()
 		_ = i.Save(context.WithoutCancel(ctx), "uncertain")
 		return nil, fmt.Errorf("%w: created container ownership is unconfirmed", process.ErrCleanup)
+	}
+	if options.Owned != nil {
+		options.Owned(owner)
 	}
 	cmd.Path = runtime
 	cmd.Err = nil
