@@ -2,7 +2,6 @@ package workflows
 
 import (
 	"context"
-	"errors"
 	"fmt"
 )
 
@@ -120,15 +119,9 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 		return nil, nil, err
 	}
 	w := closure[ref]
-	resolved, err := materialization.inputValues.resolveInputs(w.On.WorkflowCall, selection.Inputs)
+	resolved, err := materialization.inputValues.resolveRootInputs(w.On.WorkflowCall, selection.Inputs)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil, fmt.Errorf("canceled")
-		}
-		if errors.Is(err, errNativePlanInputMaterializationLimit) {
-			return nil, nil, errNativePlanInputMaterializationLimit
-		}
-		return nil, nil, fmt.Errorf("unresolved_workflow_inputs")
+		return nil, nil, err
 	}
 	if nativePlanCredentialMaterial(resolved) {
 		return nil, nil, fmt.Errorf("input_identity_unverified")
