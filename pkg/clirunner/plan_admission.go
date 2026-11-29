@@ -91,22 +91,22 @@ type PlanSkillEvidence struct {
 // PlanAdmissionReport is structural evidence, never permission to execute.
 // Only fully bound supported occurrences receive a whole-plan identity.
 type PlanAdmissionReport struct {
-	SchemaVersion      int                      `json:"schema_version"`
-	Kind               string                   `json:"kind"`
-	PolicyRevision     string                   `json:"policy_revision"`
-	EngineIdentity     string                   `json:"engine_identity"`
-	Build              map[string]string        `json:"build"`
-	ExecutionAuthority string                   `json:"execution_authority"`
-	LocalRuntime       string                   `json:"local_runtime"`
-	WorkerPolicy       string                   `json:"worker_policy"`
-	LiveConformance    string                   `json:"live_conformance"`
-	Admitted           bool                     `json:"admitted"`
-	Identity           string                   `json:"identity,omitempty"`
-	ConfigDigest       string                   `json:"config_digest,omitempty"`
-	Sources            []workflows.AssetEntry   `json:"sources,omitempty"`
-	Roles              []PlanRoleEvidence       `json:"roles,omitempty"`
-	Occurrences        []PlanOccurrenceEvidence `json:"occurrences,omitempty"`
-	Diagnostics        []string                 `json:"diagnostics,omitempty"`
+	SchemaVersion      int                                `json:"schema_version"`
+	Kind               string                             `json:"kind"`
+	PolicyRevision     string                             `json:"policy_revision"`
+	EngineIdentity     string                             `json:"engine_identity"`
+	Build              map[string]string                  `json:"build"`
+	ExecutionAuthority string                             `json:"execution_authority"`
+	LocalRuntime       string                             `json:"local_runtime"`
+	WorkerPolicy       string                             `json:"worker_policy"`
+	LiveConformance    string                             `json:"live_conformance"`
+	Admitted           bool                               `json:"admitted"`
+	Identity           string                             `json:"identity,omitempty"`
+	ConfigDigest       string                             `json:"config_digest,omitempty"`
+	Sources            []workflows.AssetEntry             `json:"sources,omitempty"`
+	Roles              []PlanRoleEvidence                 `json:"roles,omitempty"`
+	Occurrences        []PlanOccurrenceEvidence           `json:"occurrences,omitempty"`
+	Diagnostics        []string                           `json:"diagnostics,omitempty"`
 	SkillBindings      *workflows.NativePlanSkillBindings `json:"skill_bindings,omitempty"`
 }
 
@@ -258,7 +258,9 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	for _, task := range plan.Tasks {
 		if task.Skill != nil {
 			binding, err := plan.SkillBinding(task.SkillBinding)
-			if err != nil { return fail("invalid_skill_binding") }
+			if err != nil {
+				return fail("invalid_skill_binding")
+			}
 			invocation := *task.Skill
 			invocation.Binding = *binding
 			task.Skill = &invocation
@@ -294,7 +296,9 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 			assets := *binding.Assets
 			assets.Entries = nil
 			compact.Assets = &assets
-			if report.SkillBindings == nil { report.SkillBindings = &workflows.NativePlanSkillBindings{} }
+			if report.SkillBindings == nil {
+				report.SkillBindings = &workflows.NativePlanSkillBindings{}
+			}
 			skill.BindingRef = report.SkillBindings.Add(binding)
 			skill.Binding = compact
 		}

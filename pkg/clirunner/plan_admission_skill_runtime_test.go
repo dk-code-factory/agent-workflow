@@ -35,7 +35,9 @@ func TestInspectPlanSelectedSkillStructuralRuntimeEvidenceSeparation(t *testing.
 				}
 				invocation := *plan.Tasks[0].Skill
 				binding, err := plan.SkillBinding(plan.Tasks[0].SkillBinding)
-				if err != nil { t.Fatal(err) }
+				if err != nil {
+					t.Fatal(err)
+				}
 				invocation.Binding = *binding
 				if plan.Tasks[0].SkillDefaultModel {
 					invocation.Model = role.Model

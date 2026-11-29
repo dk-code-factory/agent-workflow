@@ -12,12 +12,12 @@ import (
 // This representation is comparison evidence and cannot authorize execution.
 type NativePlanSkillBinding struct {
 	Binding SkillBinding `json:"binding"`
-	Members []byte `json:"members"`
+	Members []byte       `json:"members"`
 }
 
 type NativePlanSkillBindings struct {
-	Assets []AssetEntry `json:"assets"`
-	Bindings map[string]NativePlanSkillBinding `json:"bindings"`
+	Assets     []AssetEntry                      `json:"assets"`
+	Bindings   map[string]NativePlanSkillBinding `json:"bindings"`
 	assetIndex map[AssetEntry]int
 }
 
@@ -40,11 +40,17 @@ func nativePlanSkillBindingID(binding SkillBinding) string {
 // than a fresh array of entries. Ordinary execution storage is unchanged.
 func (t *NativePlanSkillBindings) Add(binding SkillBinding) string {
 	id := nativePlanSkillBindingID(binding)
-	if _, exists := t.Bindings[id]; exists { return id }
-	if t.Bindings == nil { t.Bindings = map[string]NativePlanSkillBinding{} }
+	if _, exists := t.Bindings[id]; exists {
+		return id
+	}
+	if t.Bindings == nil {
+		t.Bindings = map[string]NativePlanSkillBinding{}
+	}
 	if t.assetIndex == nil {
 		t.assetIndex = map[AssetEntry]int{}
-		for i, entry := range t.Assets { t.assetIndex[entry] = i }
+		for i, entry := range t.Assets {
+			t.assetIndex[entry] = i
+		}
 	}
 	var members []byte
 	for _, entry := range binding.Assets.Entries {
@@ -54,7 +60,9 @@ func (t *NativePlanSkillBindings) Add(binding SkillBinding) string {
 			t.assetIndex[entry] = i
 			t.Assets = append(t.Assets, entry)
 		}
-		for len(members) <= i/8 { members = append(members, 0) }
+		for len(members) <= i/8 {
+			members = append(members, 0)
+		}
 		members[i/8] |= 1 << uint(i%8)
 	}
 	t.Bindings[id] = NativePlanSkillBinding{Binding: compactNativePlanSkillBinding(binding), Members: members}
@@ -65,20 +73,30 @@ func (t *NativePlanSkillBindings) Add(binding SkillBinding) string {
 // the complete manifest identity. No stored/report table is execution authority.
 func (t *NativePlanSkillBindings) Binding(reference string) (*SkillBinding, error) {
 	invalid := func() (*SkillBinding, error) { return nil, fmt.Errorf("invalid_skill_binding") }
-	if t == nil { return invalid() }
+	if t == nil {
+		return invalid()
+	}
 	projection, ok := t.Bindings[reference]
-	if !ok || projection.Binding.Assets == nil || nativePlanSkillBindingID(projection.Binding) != reference || len(projection.Binding.Assets.Entries) != 0 || len(projection.Members) == 0 || projection.Members[len(projection.Members)-1] == 0 || len(projection.Members) > (len(t.Assets)+7)/8 { return invalid() }
+	if !ok || projection.Binding.Assets == nil || nativePlanSkillBindingID(projection.Binding) != reference || len(projection.Binding.Assets.Entries) != 0 || len(projection.Members) == 0 || projection.Members[len(projection.Members)-1] == 0 || len(projection.Members) > (len(t.Assets)+7)/8 {
+		return invalid()
+	}
 	binding := compactNativePlanSkillBinding(projection.Binding)
 	for i, bits := range projection.Members {
 		for bit := 0; bit < 8; bit++ {
-			if bits & (1 << uint(bit)) == 0 { continue }
-			index := i*8+bit
-			if index >= len(t.Assets) { return invalid() }
+			if bits&(1<<uint(bit)) == 0 {
+				continue
+			}
+			index := i*8 + bit
+			if index >= len(t.Assets) {
+				return invalid()
+			}
 			binding.Assets.Entries = append(binding.Assets.Entries, t.Assets[index])
 		}
 	}
 	sort.Slice(binding.Assets.Entries, func(i, j int) bool { return binding.Assets.Entries[i].Path < binding.Assets.Entries[j].Path })
-	if err := ValidateAssetEntries(binding.Assets.Entries); err != nil || assetBundleID(binding.Assets.Entries) != binding.Assets.ID { return invalid() }
+	if err := ValidateAssetEntries(binding.Assets.Entries); err != nil || assetBundleID(binding.Assets.Entries) != binding.Assets.ID {
+		return invalid()
+	}
 	return &binding, nil
 }
 
@@ -86,7 +104,7 @@ func (t *NativePlanSkillBindings) Binding(reference string) (*SkillBinding, erro
 // buffer is exposed through an occurrence; controls and hydration are detached.
 type nativePlanSkillProjections struct {
 	bySelection map[string]string
-	table NativePlanSkillBindings
+	table       NativePlanSkillBindings
 }
 
 func newNativePlanSkillProjections() *nativePlanSkillProjections {
@@ -94,17 +112,27 @@ func newNativePlanSkillProjections() *nativePlanSkillProjections {
 }
 
 func (p *nativePlanSkillProjections) binding(ctx context.Context, source *SkillSource, selection *SkillSelection) (*SkillBinding, error) {
-	if err := ctx.Err(); err != nil { return nil, err }
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	key, err := json.Marshal(struct {
 		Name, Entry, Source, Content string
-		Resources []string
+		Resources                    []string
 	}{source.Name, source.Entry, source.SourceDigest, source.ContentDigest, selection.Resources})
-	if err != nil { return nil, err }
-	if id, ok := p.bySelection[string(key)]; ok { return p.table.Binding(id) }
+	if err != nil {
+		return nil, err
+	}
+	if id, ok := p.bySelection[string(key)]; ok {
+		return p.table.Binding(id)
+	}
 	entries, err := projectSkillAssets(source, selection)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	bundle, _, _, err := describeAssetSource(ctx, entries)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	binding := skillBinding(source, bundle)
 	id := p.table.Add(*binding)
 	p.bySelection[string(key)] = id
@@ -112,6 +140,8 @@ func (p *nativePlanSkillProjections) binding(ctx context.Context, source *SkillS
 }
 
 func (p *NativePlan) SkillBinding(reference string) (*SkillBinding, error) {
-	if p == nil || p.skillProjections == nil { return nil, fmt.Errorf("invalid_skill_binding") }
+	if p == nil || p.skillProjections == nil {
+		return nil, fmt.Errorf("invalid_skill_binding")
+	}
 	return p.skillProjections.table.Binding(reference)
 }

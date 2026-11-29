@@ -43,20 +43,30 @@ func nativePlanCredentialMaterial(value any) bool {
 			return nativePlanCredential.MatchString(value)
 		case []string:
 			for _, item := range value {
-				if inspect(item, depth+1) { return true }
+				if inspect(item, depth+1) {
+					return true
+				}
 			}
 		case []any:
 			for _, item := range value {
-				if inspect(item, depth+1) { return true }
+				if inspect(item, depth+1) {
+					return true
+				}
 			}
 		case map[string]any:
 			for key, item := range value {
-				if inspect(key, depth+1) || inspect(item, depth+1) { return true }
+				if inspect(key, depth+1) || inspect(item, depth+1) {
+					return true
+				}
 			}
 		case NativePlanSelection:
-			if inspect(value.Workspace, depth+1) || inspect(value.Inputs, depth) { return true }
+			if inspect(value.Workspace, depth+1) || inspect(value.Inputs, depth) {
+				return true
+			}
 			for _, skill := range value.Skills {
-				if inspect(skill.Input, depth+1) || inspect(skill.Prefix, depth+1) { return true }
+				if inspect(skill.Input, depth+1) || inspect(skill.Prefix, depth+1) {
+					return true
+				}
 			}
 		default:
 			return true
@@ -139,7 +149,9 @@ func capturedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any,
 	// aliases. Prefix views only borrow this request's private immutable data.
 	owned := make([]NativePlanSource, len(sources))
 	for i, source := range sources {
-		if ctx.Err() != nil { return nil, fmt.Errorf("canceled") }
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("canceled")
+		}
 		owned[i] = source
 		owned[i].Input.Data = bytes.Clone(source.Input.Data)
 	}
@@ -195,7 +207,7 @@ func capturedOwnedPlanSkills(ctx context.Context, w *Workflow, inputs map[string
 		}
 		// NewSkillSource remains an owning external constructor. These private
 		// views already refer to owned bytes and must not copy them per alias.
-		source := &SkillSource{Name: name, Entry: "skills/"+name+"/SKILL.md", SourceDigest: digest, ContentDigest: digest, Entries: entries}
+		source := &SkillSource{Name: name, Entry: "skills/" + name + "/SKILL.md", SourceDigest: digest, ContentDigest: digest, Entries: entries}
 		if err := validateSkillSource(source); err != nil {
 			return nil, fmt.Errorf("invalid_skill_capture")
 		}
@@ -215,7 +227,9 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 		return nil, fmt.Errorf("missing_skill_capture")
 	}
 	binding, err := projections.binding(ctx, source, selection)
-	if err != nil { return nil, fmt.Errorf("invalid_skill_resources") }
+	if err != nil {
+		return nil, fmt.Errorf("invalid_skill_resources")
+	}
 	// Captured inspection has a declared workspace identity, never an ambient CWD.
 	if !path.IsAbs(workspace) || path.Clean(workspace) != workspace {
 		return nil, fmt.Errorf("invalid_workspace_identity")
