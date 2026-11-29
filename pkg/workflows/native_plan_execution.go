@@ -15,9 +15,9 @@ import (
 // derive controls and compare them before fresh or retained execution.
 type NativePlanExecution struct {
 	ExpectedIdentity string
-	Entry string
-	Capture *NativePlanCapture
-	Engine json.RawMessage
+	Entry            string
+	Capture          *NativePlanCapture
+	Engine           json.RawMessage
 }
 
 type NativePlanEngine interface {
@@ -27,7 +27,7 @@ type NativePlanEngine interface {
 
 type executorPlanVerifier struct {
 	executor *Executor
-	engine NativePlanEngine
+	engine   NativePlanEngine
 }
 
 func (v executorPlanVerifier) VerifyNativePlan(ctx context.Context, capture *NativePlanCapture, raw json.RawMessage, run Run, snap Snapshot) error {
@@ -37,13 +37,24 @@ func (v executorPlanVerifier) VerifyNativePlan(ctx context.Context, capture *Nat
 	return v.engine.VerifyNativePlan(ctx, capture, raw, run, snap)
 }
 
-func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context,c *NativePlanCapture,raw json.RawMessage,origin string) (NativePlanVerifier,error) {
- if v.executor.standardNativePlanEnvelope()!=nil{return nil,nativePlanInvalid()}
- factory,ok:=v.engine.(NativePlanVerifierFactory);if !ok{return v,nil}
- prepared,err:=factory.PrepareNativePlanVerification(ctx,c,raw,origin);if err!=nil{return nil,err}
- return NativePlanVerifierFunc(func(ctx context.Context,capture *NativePlanCapture,engine json.RawMessage,r Run,s Snapshot)error{
-  if v.executor.standardNativePlanEnvelope()!=nil{return nativePlanInvalid()};return prepared.VerifyNativePlan(ctx,capture,engine,r,s)
- }),nil
+func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, origin string) (NativePlanVerifier, error) {
+	if v.executor.standardNativePlanEnvelope() != nil {
+		return nil, nativePlanInvalid()
+	}
+	factory, ok := v.engine.(NativePlanVerifierFactory)
+	if !ok {
+		return v, nil
+	}
+	prepared, err := factory.PrepareNativePlanVerification(ctx, c, raw, origin)
+	if err != nil {
+		return nil, err
+	}
+	return NativePlanVerifierFunc(func(ctx context.Context, capture *NativePlanCapture, engine json.RawMessage, r Run, s Snapshot) error {
+		if v.executor.standardNativePlanEnvelope() != nil {
+			return nativePlanInvalid()
+		}
+		return prepared.VerifyNativePlan(ctx, capture, engine, r, s)
+	}), nil
 }
 
 func (e *Executor) standardNativePlanEnvelope() error {

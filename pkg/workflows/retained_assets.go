@@ -51,10 +51,10 @@ type AssetEntry struct {
 // modes, declared directories and exact file content, but excludes the owner.
 // It is separate from the historical HelperBundle format and identity scheme.
 type AssetBundle struct {
-	Version  int          `json:"version"`
-	OriginID string       `json:"origin_run_id"`
-	ID       string       `json:"id"`
-	Entries  []AssetEntry `json:"entries"`
+	Version          int          `json:"version"`
+	OriginID         string       `json:"origin_run_id"`
+	ID               string       `json:"id"`
+	Entries          []AssetEntry `json:"entries"`
 	nativePlanAssets *nativePlanAssetView
 }
 
@@ -331,7 +331,9 @@ func (s *SQLiteStore) CaptureAssetBundle(ctx context.Context, origin string, inp
 func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
 	if bundle != nil && bundle.nativePlanAssets != nil {
 		entries, err := bundle.ManifestEntries()
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		copy := *bundle
 		copy.Entries, copy.nativePlanAssets = entries, nil
 		bundle = &copy

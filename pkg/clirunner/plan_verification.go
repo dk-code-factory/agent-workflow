@@ -194,9 +194,15 @@ func (r *Runner) NativePlanControls(ctx context.Context, source *workflows.Nativ
 	if err != nil {
 		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
 	}
-	controls.Task = func(definition *workflows.AgentDefinition) (*workflows.AgentDefinition, error) { return admitNativeTaskControls(role, definition) }
-	controls.Output = func(contract *workflows.AgentOutputContract) error { return admitNativeOutputControls(projected.NativeRole(), role, contract) }
-	controls.Skill = func(plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) { return admitSkillTaskControls(role, plan) }
+	controls.Task = func(definition *workflows.AgentDefinition) (*workflows.AgentDefinition, error) {
+		return admitNativeTaskControls(role, definition)
+	}
+	controls.Output = func(contract *workflows.AgentOutputContract) error {
+		return admitNativeOutputControls(projected.NativeRole(), role, contract)
+	}
+	controls.Skill = func(plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) {
+		return admitSkillTaskControls(role, plan)
+	}
 	roles, err := json.Marshal(projected)
 	return controls, roles, projected.CommandExecutionPolicy(), err
 }
@@ -204,24 +210,41 @@ func (r *Runner) NativePlanControls(ctx context.Context, source *workflows.Nativ
 // VerifyNativePlan is the actual engine's complete retained-source comparison.
 // Runtime availability stays separate; ordinary execution prerequisites still run.
 func (r *Runner) VerifyNativePlan(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
- verifier,err:=r.PrepareNativePlanVerification(ctx,source,raw,run.OriginID);if err!=nil{return err}
- return verifier.VerifyNativePlan(ctx,source,raw,run,snap)
+	verifier, err := r.PrepareNativePlanVerification(ctx, source, raw, run.OriginID)
+	if err != nil {
+		return err
+	}
+	return verifier.VerifyNativePlan(ctx, source, raw, run, snap)
 }
 
 // PrepareNativePlanVerification never caches across captures or store reads.
 // One complete pure source projection serves the independently checked members.
-func (r *Runner) PrepareNativePlanVerification(ctx context.Context,source *workflows.NativePlanCapture,raw json.RawMessage,origin string) (workflows.NativePlanVerifier,error) {
- capture,err:=restorePlanVerification(ctx,source,raw);if err!=nil{return nil,invalidPlanVerification()}
- controls,roles,policy,err:=r.NativePlanControls(ctx,source,raw);if err!=nil{return nil,err}
- projection,err:=source.PrepareSnapshotVerification(ctx,capture.request.Workflow,origin,true,controls);if err!=nil{return nil,err}
- identity:=capture.identity;engine:=bytes.Clone(raw)
- return workflows.NativePlanVerifierFunc(func(ctx context.Context,actual *workflows.NativePlanCapture,record json.RawMessage,run workflows.Run,snap workflows.Snapshot)error {
-  if ctx.Err()!=nil || actual!=source || !bytes.Equal(record,engine) || identity!=run.NativePlanSHA || snap.NativePlan==nil || snap.NativePlan.SHA256!=identity || run.OriginID!=origin || !bytes.Equal(roles,snap.Roles) || !reflect.DeepEqual(policy,snap.Execution){return invalidPlanVerification()}
-  // Preserve the complete supported ordinary envelope; no field is erased to
-  // make a comparison pass. Other envelopes require their own trusted binding.
-  if snap.Parallel!=4 || snap.Package!=nil || len(snap.Event)!=0 || snap.RequestID!="" || len(snap.SecretRefs)!=0 || len(snap.CredentialAliases)!=0 || len(snap.RequiredSecrets)!=0 || len(snap.ActionContracts)!=0 || !workflows.JSONValuesEqual(snap.Metadata,map[string]any{"origin_run_id":origin}){return invalidPlanVerification()}
-  return projection.Verify(ctx,run,snap)
- }),nil
+func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, origin string) (workflows.NativePlanVerifier, error) {
+	capture, err := restorePlanVerification(ctx, source, raw)
+	if err != nil {
+		return nil, invalidPlanVerification()
+	}
+	controls, roles, policy, err := r.NativePlanControls(ctx, source, raw)
+	if err != nil {
+		return nil, err
+	}
+	projection, err := source.PrepareSnapshotVerification(ctx, capture.request.Workflow, origin, true, controls)
+	if err != nil {
+		return nil, err
+	}
+	identity := capture.identity
+	engine := bytes.Clone(raw)
+	return workflows.NativePlanVerifierFunc(func(ctx context.Context, actual *workflows.NativePlanCapture, record json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
+		if ctx.Err() != nil || actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
+			return invalidPlanVerification()
+		}
+		// Preserve the complete supported ordinary envelope; no field is erased to
+		// make a comparison pass. Other envelopes require their own trusted binding.
+		if snap.Parallel != 4 || snap.Package != nil || len(snap.Event) != 0 || snap.RequestID != "" || len(snap.SecretRefs) != 0 || len(snap.CredentialAliases) != 0 || len(snap.RequiredSecrets) != 0 || len(snap.ActionContracts) != 0 || !workflows.JSONValuesEqual(snap.Metadata, map[string]any{"origin_run_id": origin}) {
+			return invalidPlanVerification()
+		}
+		return projection.Verify(ctx, run, snap)
+	}), nil
 }
 
 // NativePlanRunner derives the complete ordinary configuration from exact owned

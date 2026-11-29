@@ -7,7 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
- "strings"
+	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/clirunner"
 	"github.com/dk-code-factory/agent-workflow/pkg/controller"
@@ -17,13 +17,20 @@ import (
 // Explicit bound execution has its own narrow envelope. It does not fall back
 // to ordinary config/source loading when the expected capture does not match.
 func executeNativePlanCLI(ctx context.Context, verb string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
- seen:=map[string]bool{}
- for _,arg:=range args {
-  if arg=="--" { break }
-  if !strings.HasPrefix(arg,"-") || arg=="-" {continue}
-  name:=strings.SplitN(strings.TrimLeft(arg,"-"),"=",2)[0]
-  if seen[name] {return fmt.Errorf("invalid_native_plan_execution_request")};seen[name]=true
- }
+	seen := map[string]bool{}
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		name := strings.SplitN(strings.TrimLeft(arg, "-"), "=", 2)[0]
+		if seen[name] {
+			return fmt.Errorf("invalid_native_plan_execution_request")
+		}
+		seen[name] = true
+	}
 	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	requestPath := flags.String("request", "", "explicit captured request file, or - for stdin")
@@ -37,7 +44,7 @@ func executeNativePlanCLI(ctx context.Context, verb string, args []string, stdin
 		}
 		return fmt.Errorf("invalid_native_plan_execution_request")
 	}
-	if (verb != "run-plan" && verb != "resume-plan") || *state == "" || len(*expected) != 64 || strings.Trim(*expected,"0123456789abcdef") != "" || verb == "resume-plan" && (len(flags.Arg(0)) != 32 || strings.Trim(flags.Arg(0),"0123456789abcdef") != "") || verb == "run-plan" && (flags.NArg() != 0 || *requestPath == "" || *retry) || verb == "resume-plan" && (flags.NArg() != 1 || *requestPath != "") {
+	if (verb != "run-plan" && verb != "resume-plan") || *state == "" || len(*expected) != 64 || strings.Trim(*expected, "0123456789abcdef") != "" || verb == "resume-plan" && (len(flags.Arg(0)) != 32 || strings.Trim(flags.Arg(0), "0123456789abcdef") != "") || verb == "run-plan" && (flags.NArg() != 0 || *requestPath == "" || *retry) || verb == "resume-plan" && (flags.NArg() != 1 || *requestPath != "") {
 		return fmt.Errorf("invalid_native_plan_execution_request")
 	}
 	var bound *workflows.NativePlanExecution
@@ -59,9 +66,13 @@ func executeNativePlanCLI(ctx context.Context, verb string, args []string, stdin
 		// Refuse unsupported execution envelopes and compact materialization
 		// before opening state or recovering workers. Run repeats these checks
 		// with its actual root identity before pinning or admission.
-		controls,_,_,controlErr:=runner.NativePlanControls(ctx,bound.Capture,bound.Engine)
-		if controlErr!=nil{return controlErr}
-		if _,err=bound.Capture.PrepareSnapshotVerification(ctx,bound.Entry,strings.Repeat("0",32),true,controls);err!=nil{return err}
+		controls, _, _, controlErr := runner.NativePlanControls(ctx, bound.Capture, bound.Engine)
+		if controlErr != nil {
+			return controlErr
+		}
+		if _, err = bound.Capture.PrepareSnapshotVerification(ctx, bound.Entry, strings.Repeat("0", 32), true, controls); err != nil {
+			return err
+		}
 	}
 	store, err := workflows.OpenSQLite(*state)
 	if err != nil {

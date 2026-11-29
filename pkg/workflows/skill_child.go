@@ -76,7 +76,9 @@ func admitSkillChildren(plan *SkillInvocation, selection *SkillSelection, ec exp
 		}
 		found := false
 		entries, err := plan.Binding.Assets.ManifestEntries()
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		for _, entry := range entries {
 			if entry.Path == path.Join(path.Dir(plan.Binding.Entry), name) && entry.Kind == "file" {
 				found = true

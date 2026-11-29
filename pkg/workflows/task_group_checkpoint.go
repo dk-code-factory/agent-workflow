@@ -28,7 +28,9 @@ func (s *SQLiteStore) checkpointTaskGroup(ctx context.Context, run string) (stri
 	if err := s.db.QueryRowContext(ctx, "SELECT record,snapshot,generation,owner FROM runs WHERE id=?", run).Scan(&record, &snapshot, &generation, &owner); err != nil {
 		return "", err
 	}
-	if err := s.verifyNativePlan(ctx, run, s.nativePlanVerifier()); err != nil { return "",err }
+	if err := s.verifyNativePlan(ctx, run, s.nativePlanVerifier()); err != nil {
+		return "", err
+	}
 	cache := s.taskGroupCache
 	cache.mu.Lock()
 	if cache.valid && cache.run == run && cache.generation == generation && cache.owner == owner &&

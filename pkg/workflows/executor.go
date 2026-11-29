@@ -15,7 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
- "reflect"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -55,8 +55,8 @@ type RunStore interface {
 }
 
 type Executor struct {
-	nativePlan *NativePlanExecution
-	nativePlanText *nativeBoundSkillText
+	nativePlan                 *NativePlanExecution
+	nativePlanText             *nativeBoundSkillText
 	ResolveSkillPackage        func(context.Context, SkillPackageReference) (*SkillSource, error)
 	Boundary                   ExecutionBoundary
 	ContainerGuardianDirectory string
@@ -92,9 +92,9 @@ type Executor struct {
 }
 
 type RunRequest struct {
-	NativePlan *NativePlanExecution
+	NativePlan        *NativePlanExecution
 	nativePlanBinding *NativePlanBinding
-	nativeSkillText *nativePlanSkillTextContext
+	nativeSkillText   *nativePlanSkillTextContext
 	reusable          *reusableInvocation
 	SkillSources      map[string]*SkillSource
 	skillInputs       map[string]string
@@ -283,9 +283,14 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	}
 	if depth == 0 {
 		if req.NativePlan != nil {
-			fingerprint,err:=admittedBoundFingerprint(all,e.Roles,req.Execution,e.packageBinding)
-			if err!=nil{return nil,err};e.executionFingerprint=fingerprint
-		} else { e.executionFingerprint = admittedFingerprint(all, e.Roles, req.Execution, e.packageBinding) }
+			fingerprint, err := admittedBoundFingerprint(all, e.Roles, req.Execution, e.packageBinding)
+			if err != nil {
+				return nil, err
+			}
+			e.executionFingerprint = fingerprint
+		} else {
+			e.executionFingerprint = admittedFingerprint(all, e.Roles, req.Execution, e.packageBinding)
+		}
 	}
 	ctx = context.WithValue(ctx, definitionKey{}, ref)
 	if req.credentialAliases == nil {
@@ -302,11 +307,17 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	if err != nil {
 		return nil, err
 	}
-	if req.NativePlan!=nil && nativePlanCredentialMaterial(inputs) {return nil,fmt.Errorf("input_identity_unverified")}
-	if req.NativePlan!=nil && req.nativeSkillText==nil {
-		if e.nativePlanText==nil {e.nativePlanText=newNativeBoundSkillText(ctx)}
-		req.nativeSkillText,err=e.nativePlanText.newContext(inputs)
-		if err!=nil{return nil,err}
+	if req.NativePlan != nil && nativePlanCredentialMaterial(inputs) {
+		return nil, fmt.Errorf("input_identity_unverified")
+	}
+	if req.NativePlan != nil && req.nativeSkillText == nil {
+		if e.nativePlanText == nil {
+			e.nativePlanText = newNativeBoundSkillText(ctx)
+		}
+		req.nativeSkillText, err = e.nativePlanText.newContext(inputs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	run := existing
 	if run == nil {
@@ -624,7 +635,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.FailureClass = classifyFailure(err)
 		return out
 	}
-	ec := expressionContext{skillText:req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
+	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
@@ -1080,9 +1091,14 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	}
 	e.CommandExecution = snap.Execution
 	if snap.NativePlan != nil {
-		fingerprint,err:=admittedBoundFingerprint(snap.Definitions,snap.Roles,snap.Execution,snap.Package)
-		if err!=nil{return nil,err};e.executionFingerprint=fingerprint
-	} else { e.executionFingerprint = admittedFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package) }
+		fingerprint, err := admittedBoundFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package)
+		if err != nil {
+			return nil, err
+		}
+		e.executionFingerprint = fingerprint
+	} else {
+		e.executionFingerprint = admittedFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package)
+	}
 	if origin := nativeString(snap.Metadata, "origin_run_id"); origin != "" && origin != run.ID {
 		return nil, fmt.Errorf("resume originating run %s", origin)
 	}
@@ -1138,18 +1154,21 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		}
 	}
 	if snap.NativePlan != nil {
-		hashes,hashErr:=nativeSnapshotHashes(snap.Definitions)
-		if hashErr!=nil || !reflect.DeepEqual(hashes,snap.Hashes) { return nil,nativePlanInvalid() }
-	} else { for ref, w := range snap.Definitions {
-		b, err := json.Marshal(w)
-		if err != nil {
-			return nil, err
+		hashes, hashErr := nativeSnapshotHashes(snap.Definitions)
+		if hashErr != nil || !reflect.DeepEqual(hashes, snap.Hashes) {
+			return nil, nativePlanInvalid()
 		}
-		hash := sha256.Sum256(b)
-		if hex.EncodeToString(hash[:]) != snap.Hashes[ref] {
-			return nil, fmt.Errorf("snapshot hash mismatch for %s", ref)
+	} else {
+		for ref, w := range snap.Definitions {
+			b, err := json.Marshal(w)
+			if err != nil {
+				return nil, err
+			}
+			hash := sha256.Sum256(b)
+			if hex.EncodeToString(hash[:]) != snap.Hashes[ref] {
+				return nil, fmt.Errorf("snapshot hash mismatch for %s", ref)
+			}
 		}
-	}
 	}
 	if err = e.validateSkillOccurrences(ctx, run.ID); err != nil {
 		return nil, err

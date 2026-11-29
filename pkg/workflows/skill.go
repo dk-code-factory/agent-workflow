@@ -459,21 +459,31 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 	// detached headers against one request table; ordinary admission stays full.
 	var boundBindings *nativeBoundSkillBindings
 	if e.nativePlan != nil {
-		if nativePlanCredentialMaterial(entryInputs) {return fmt.Errorf("input_identity_unverified")}
-		boundBindings=&nativeBoundSkillBindings{table:&NativePlanSkillBindings{},keys:map[string]string{}}
-		if e.nativePlanText==nil {e.nativePlanText=newNativeBoundSkillText(ctx)}
-		req.nativeSkillText,err=e.nativePlanText.newContext(entryInputs)
-		if err!=nil{return err}
+		if nativePlanCredentialMaterial(entryInputs) {
+			return fmt.Errorf("input_identity_unverified")
+		}
+		boundBindings = &nativeBoundSkillBindings{table: &NativePlanSkillBindings{}, keys: map[string]string{}}
+		if e.nativePlanText == nil {
+			e.nativePlanText = newNativeBoundSkillText(ctx)
+		}
+		req.nativeSkillText, err = e.nativePlanText.newContext(entryInputs)
+		if err != nil {
+			return err
+		}
 	}
 	return admitSkillSteps(all, canonical, sources, entryInputs, func() bool {
 		_, ok := e.Agents.(SkillTaskRunner)
 		return ok
 	}, func(source *SkillSource, selection *SkillSelection, persist bool) (*SkillBinding, error) {
-		capture:=func()(*SkillBinding,error){return e.captureSkillBinding(ctx,source,selection,req.Secrets,persist)}
-		if boundBindings!=nil {return boundBindings.capture(ctx,source,selection,persist,capture)}
+		capture := func() (*SkillBinding, error) {
+			return e.captureSkillBinding(ctx, source, selection, req.Secrets, persist)
+		}
+		if boundBindings != nil {
+			return boundBindings.capture(ctx, source, selection, persist, capture)
+		}
 		return capture()
 	}, func(step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, inputs map[string]any) (Step, error) {
-		return e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: inputs, skillText:req.nativeSkillText}, req.Secrets)
+		return e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: inputs, skillText: req.nativeSkillText}, req.Secrets)
 	})
 }
 
@@ -631,7 +641,7 @@ func skillBinding(source *SkillSource, bundle *AssetBundle) *SkillBinding {
 }
 
 func (e *Executor) admitSkillInvocation(ctx context.Context, step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, expressionCtx expressionContext, secrets map[string]string) (Step, error) {
-	plan, err := e.buildAdmittedSkillInvocation(step,w,binding,selection,expressionCtx)
+	plan, err := e.buildAdmittedSkillInvocation(step, w, binding, selection, expressionCtx)
 	if err != nil {
 		return step, err
 	}

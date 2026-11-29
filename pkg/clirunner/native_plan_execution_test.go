@@ -1,80 +1,158 @@
 package clirunner
 
 import (
- "crypto/sha256"
- "encoding/hex"
- "encoding/json"
- "os"
- "path/filepath"
- "strings"
- "testing"
- "github.com/dk-code-factory/agent-workflow/pkg/workflows"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
 )
 
-func requireRecordedBoundEngine(t *testing.T){t.Helper();if !recordedPlanEngine(){t.Skip("requires the actual reviewed recorded clean engine")}}
-
-func TestNativeExecutionExpectedIdentityRejectsChangedCapture(t *testing.T){
- requireRecordedBoundEngine(t)
- for _,variant:=range []string{"instructions","default-model","role-tools","selected-skill","catalog","call-input"}{t.Run(variant,func(t *testing.T){
-  request:=reusableCatalogPlanFixture();request.Workspace=filepath.Join(t.TempDir(),"absent")
-  before:=InspectPlan(t.Context(),request);if !before.Admitted{t.Fatal(before)}
-  switch variant{
-  case "instructions":replacePlanSource(&request,"role.md",func(s string)string{return s+"changed"})
-  case "default-model":replacePlanSource(&request,request.Config,func(s string)string{return strings.Replace(s,"reader-model","other-model",1)})
-  case "role-tools":replacePlanSource(&request,request.Config,func(s string)string{return strings.Replace(s,"tools: [Read]","tools: [Read, Glob]",1)})
-  case "selected-skill":replacePlanSource(&request,"captures/review/SKILL.md",func(s string)string{return s+"changed"})
-  case "catalog":replacePlanSource(&request,"workflows/sub/alternate.yaml",func(s string)string{return strings.Replace(s,"alternate-model","other-model",1)})
-  case "call-input":request.Inputs["subject"]="Changed proposal"
-  }
-  if bound,err:=BindNativePlan(t.Context(),request,before.Identity);err==nil||bound!=nil{t.Fatal("stale report rebound to supported replacement",variant,err)}
- })}
+func requireRecordedBoundEngine(t *testing.T) {
+	t.Helper()
+	if !recordedPlanEngine() {
+		t.Skip("requires the actual reviewed recorded clean engine")
+	}
 }
 
-func nativeActualSnapshotFixture(t *testing.T)(*Runner,*workflows.NativePlanExecution,workflows.Run,workflows.Snapshot){
- t.Helper();request:=nativePlanFixture();request.Workspace=filepath.Join(t.TempDir(),"absent")
- report:=InspectPlan(t.Context(),request);if !report.Admitted{t.Fatal(report)}
- bound,err:=BindNativePlan(t.Context(),request,report.Identity);if err!=nil{t.Fatal(err)}
- runner,err:=NativePlanRunner(t.Context(),bound);if err!=nil{t.Fatal(err)}
- controls,roles,policy,err:=runner.NativePlanControls(t.Context(),bound.Capture,bound.Engine);if err!=nil{t.Fatal(err)}
- plan,err:=bound.Capture.Inspect(t.Context(),bound.Entry);if err!=nil||len(plan.Tasks)!=1{t.Fatal(err)}
- definition,err:=controls.Task(plan.Tasks[0].Definition);if err!=nil{t.Fatal(err)}
- data,ok:=bound.Capture.ReadFile(bound.Entry);if !ok{t.Fatal("missing captured workflow")}
- workflow,err:=workflows.Parse(data);if err!=nil{t.Fatal(err)}
- job:=workflow.Jobs["review"];job.Steps[0].Definition=definition;workflow.Jobs["review"]=job
- origin:=strings.Repeat("a",32)
- run:=workflows.Run{Version:1,ID:origin,OriginID:origin,WorkflowRef:bound.Entry,NativePlanSHA:bound.ExpectedIdentity}
- snap:=workflows.Snapshot{Version:2,NativePlan:&workflows.NativePlanBinding{Version:1,SHA256:bound.ExpectedIdentity},Definitions:map[string]*workflows.Workflow{bound.Entry:workflow},Metadata:map[string]any{"origin_run_id":origin},Roles:roles,Execution:policy,Parallel:4}
- setActualSnapshotHash(t,&snap,bound.Entry)
- return runner,bound,run,snap
-}
-func setActualSnapshotHash(t *testing.T,snap *workflows.Snapshot,entry string){
- t.Helper();raw,err:=json.Marshal(snap);if err!=nil{t.Fatal(err)}
- var wire map[string]json.RawMessage;if err=json.Unmarshal(raw,&wire);err!=nil{t.Fatal(err)}
- sum:=sha256.Sum256(wire["definitions"]);snap.Hashes=map[string]string{entry:hex.EncodeToString(sum[:])}
+func TestNativeExecutionExpectedIdentityRejectsChangedCapture(t *testing.T) {
+	requireRecordedBoundEngine(t)
+	for _, variant := range []string{"instructions", "default-model", "role-tools", "selected-skill", "catalog", "call-input"} {
+		t.Run(variant, func(t *testing.T) {
+			request := reusableCatalogPlanFixture()
+			request.Workspace = filepath.Join(t.TempDir(), "absent")
+			before := InspectPlan(t.Context(), request)
+			if !before.Admitted {
+				t.Fatal(before)
+			}
+			switch variant {
+			case "instructions":
+				replacePlanSource(&request, "role.md", func(s string) string { return s + "changed" })
+			case "default-model":
+				replacePlanSource(&request, request.Config, func(s string) string { return strings.Replace(s, "reader-model", "other-model", 1) })
+			case "role-tools":
+				replacePlanSource(&request, request.Config, func(s string) string { return strings.Replace(s, "tools: [Read]", "tools: [Read, Glob]", 1) })
+			case "selected-skill":
+				replacePlanSource(&request, "captures/review/SKILL.md", func(s string) string { return s + "changed" })
+			case "catalog":
+				replacePlanSource(&request, "workflows/sub/alternate.yaml", func(s string) string { return strings.Replace(s, "alternate-model", "other-model", 1) })
+			case "call-input":
+				request.Inputs["subject"] = "Changed proposal"
+			}
+			if bound, err := BindNativePlan(t.Context(), request, before.Identity); err == nil || bound != nil {
+				t.Fatal("stale report rebound to supported replacement", variant, err)
+			}
+		})
+	}
 }
 
-func TestNativeExecutionActualVerifierChecksHydratedControlsAndEnvelope(t *testing.T){
- requireRecordedBoundEngine(t)
- for _,variant:=range []string{"captured-positive","model-and-hash","native-grant-and-hash","definition-bytes-and-hash","roles","parallel","event","metadata","secret-refs","request-id","package","required-secrets","action-contract"}{t.Run(variant,func(t *testing.T){
-  runner,bound,run,snap:=nativeActualSnapshotFixture(t)
-  if _,err:=os.Stat(runner.Workspace);!os.IsNotExist(err){t.Fatal("fixture unexpectedly has host sources",err)}
-  job:=snap.Definitions[bound.Entry].Jobs["review"]
-  switch variant{
-  case "model-and-hash":job.Steps[0].Definition.Model="unauthorized"
-  case "native-grant-and-hash":job.Steps[0].Definition.NativePolicy.NativeTools=[]string{"Write"}
-  case "definition-bytes-and-hash":job.Steps[0].Definition.Bytes+="changed"
-  case "roles":snap.Roles=json.RawMessage(`{"foreign":true}`)
-  case "parallel":snap.Parallel=3
-  case "event":snap.Event=map[string]any{"kind":"outside"}
-  case "metadata":snap.Metadata["outside"]=true
-  case "secret-refs":snap.SecretRefs=map[string]string{"token":"outside"}
-  case "request-id":snap.RequestID="outside"
-  case "package":snap.Package=&workflows.PackageBinding{}
-  case "required-secrets":snap.RequiredSecrets=[]string{"outside"}
-  case "action-contract":snap.ActionContracts=map[string]workflows.ActionContract{"outside":{}}
-  }
-  snap.Definitions[bound.Entry].Jobs["review"]=job;setActualSnapshotHash(t,&snap,bound.Entry)
-  err:=runner.VerifyNativePlan(t.Context(),bound.Capture,bound.Engine,run,snap)
-  if variant=="captured-positive"{if err!=nil{t.Fatal("actual captured comparison failed",err)}}else if err==nil{t.Fatal("coherent mutation accepted",variant)}
- })}
+func nativeActualSnapshotFixture(t *testing.T) (*Runner, *workflows.NativePlanExecution, workflows.Run, workflows.Snapshot) {
+	t.Helper()
+	request := nativePlanFixture()
+	request.Workspace = filepath.Join(t.TempDir(), "absent")
+	report := InspectPlan(t.Context(), request)
+	if !report.Admitted {
+		t.Fatal(report)
+	}
+	bound, err := BindNativePlan(t.Context(), request, report.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NativePlanRunner(t.Context(), bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls, roles, policy, err := runner.NativePlanControls(t.Context(), bound.Capture, bound.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := bound.Capture.Inspect(t.Context(), bound.Entry)
+	if err != nil || len(plan.Tasks) != 1 {
+		t.Fatal(err)
+	}
+	definition, err := controls.Task(plan.Tasks[0].Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, ok := bound.Capture.ReadFile(bound.Entry)
+	if !ok {
+		t.Fatal("missing captured workflow")
+	}
+	workflow, err := workflows.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := workflow.Jobs["review"]
+	job.Steps[0].Definition = definition
+	workflow.Jobs["review"] = job
+	origin := strings.Repeat("a", 32)
+	run := workflows.Run{Version: 1, ID: origin, OriginID: origin, WorkflowRef: bound.Entry, NativePlanSHA: bound.ExpectedIdentity}
+	snap := workflows.Snapshot{Version: 2, NativePlan: &workflows.NativePlanBinding{Version: 1, SHA256: bound.ExpectedIdentity}, Definitions: map[string]*workflows.Workflow{bound.Entry: workflow}, Metadata: map[string]any{"origin_run_id": origin}, Roles: roles, Execution: policy, Parallel: 4}
+	setActualSnapshotHash(t, &snap, bound.Entry)
+	return runner, bound, run, snap
+}
+func setActualSnapshotHash(t *testing.T, snap *workflows.Snapshot, entry string) {
+	t.Helper()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(wire["definitions"])
+	snap.Hashes = map[string]string{entry: hex.EncodeToString(sum[:])}
+}
+
+func TestNativeExecutionActualVerifierChecksHydratedControlsAndEnvelope(t *testing.T) {
+	requireRecordedBoundEngine(t)
+	for _, variant := range []string{"captured-positive", "model-and-hash", "native-grant-and-hash", "definition-bytes-and-hash", "roles", "parallel", "event", "metadata", "secret-refs", "request-id", "package", "required-secrets", "action-contract"} {
+		t.Run(variant, func(t *testing.T) {
+			runner, bound, run, snap := nativeActualSnapshotFixture(t)
+			if _, err := os.Stat(runner.Workspace); !os.IsNotExist(err) {
+				t.Fatal("fixture unexpectedly has host sources", err)
+			}
+			job := snap.Definitions[bound.Entry].Jobs["review"]
+			switch variant {
+			case "model-and-hash":
+				job.Steps[0].Definition.Model = "unauthorized"
+			case "native-grant-and-hash":
+				job.Steps[0].Definition.NativePolicy.NativeTools = []string{"Write"}
+			case "definition-bytes-and-hash":
+				job.Steps[0].Definition.Bytes += "changed"
+			case "roles":
+				snap.Roles = json.RawMessage(`{"foreign":true}`)
+			case "parallel":
+				snap.Parallel = 3
+			case "event":
+				snap.Event = map[string]any{"kind": "outside"}
+			case "metadata":
+				snap.Metadata["outside"] = true
+			case "secret-refs":
+				snap.SecretRefs = map[string]string{"token": "outside"}
+			case "request-id":
+				snap.RequestID = "outside"
+			case "package":
+				snap.Package = &workflows.PackageBinding{}
+			case "required-secrets":
+				snap.RequiredSecrets = []string{"outside"}
+			case "action-contract":
+				snap.ActionContracts = map[string]workflows.ActionContract{"outside": {}}
+			}
+			snap.Definitions[bound.Entry].Jobs["review"] = job
+			setActualSnapshotHash(t, &snap, bound.Entry)
+			err := runner.VerifyNativePlan(t.Context(), bound.Capture, bound.Engine, run, snap)
+			if variant == "captured-positive" {
+				if err != nil {
+					t.Fatal("actual captured comparison failed", err)
+				}
+			} else if err == nil {
+				t.Fatal("coherent mutation accepted", variant)
+			}
+		})
+	}
 }

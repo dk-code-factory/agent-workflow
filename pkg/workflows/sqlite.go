@@ -96,12 +96,12 @@ type Journal interface {
 }
 
 type SQLiteStore struct {
-	nativePlanMu sync.RWMutex
+	nativePlanMu     sync.RWMutex
 	nativePlanEngine NativePlanVerifier
-	taskGroupCache *checkpointTaskGroupCache
-	invocationSQL  *invocationStatementCache
-	db             *sql.DB
-	Dir            string
+	taskGroupCache   *checkpointTaskGroupCache
+	invocationSQL    *invocationStatementCache
+	db               *sql.DB
+	Dir              string
 }
 
 func OpenSQLite(dir string) (*SQLiteStore, error) {
@@ -173,15 +173,18 @@ func snapshotFor(all map[string]*Workflow, req RunRequest, roles json.RawMessage
 	if s.NativePlan != nil {
 		var err error
 		s.Hashes, err = nativeSnapshotHashes(all)
-		if err != nil { return s, err }
-	} else { for k, w := range all {
-		b, err := json.Marshal(w)
 		if err != nil {
 			return s, err
 		}
-		h := sha256.Sum256(b)
-		s.Hashes[k] = hex.EncodeToString(h[:])
-	}
+	} else {
+		for k, w := range all {
+			b, err := json.Marshal(w)
+			if err != nil {
+				return s, err
+			}
+			h := sha256.Sum256(b)
+			s.Hashes[k] = hex.EncodeToString(h[:])
+		}
 	}
 	if s.Package != nil && s.Package.Dispatch != nil {
 		s.Hashes[DispatchSnapshotHashKey] = actionHash(s.Package)
@@ -306,7 +309,9 @@ func saveRunTx(ctx context.Context, tx *sql.Tx, r *Run) error {
 	stored := *r
 	// Bound records compare the retained owner with the SQL execution fence.
 	// Preserve the legacy result encoding, which predates that invariant.
-	if stored.NativePlanSHA != "" { stored.Owner = owner }
+	if stored.NativePlanSHA != "" {
+		stored.Owner = owner
+	}
 	b, err := json.Marshal(&stored)
 	if err != nil {
 		return err
