@@ -1535,7 +1535,6 @@ func TestManagedNativeEvidenceAssertionExitJoinsBoth(t *testing.T) {
 		})
 	}
 }
-
 func TestManagedNativeEvidenceHTTPStatusAndRepeatedFailure(t *testing.T) {
 	for _, mode := range []string{"empty", "final", "informational-empty", "informational-final", "informational-write", "informational-flush", "switching", "hijack"} {
 		t.Run(mode, func(t *testing.T) {
@@ -1607,7 +1606,6 @@ func TestManagedNativeEvidenceHTTPStatusAndRepeatedFailure(t *testing.T) {
 		}
 	})
 }
-
 func TestManagedNativeEvidenceHistoryReaders(t *testing.T) {
 	for _, mode := range []string{"valid", "malformed", "truncated", "token", "file", "aggregate"} {
 		t.Run(mode, func(t *testing.T) {
@@ -1672,7 +1670,6 @@ func TestManagedNativeEvidenceHistoryReaders(t *testing.T) {
 		})
 	}
 }
-
 func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
 	root := t.TempDir()
 	store, err := workflows.OpenSQLite(filepath.Join(root, "state"))
@@ -1688,7 +1685,8 @@ func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	raw := []byte(`{"id":"record","invocation_id":"inv","origin_run_id":"run","run_id":"run","worker_id":"worker","request_id":"request","status":"active","input_tokens":7,"session_id":"session","call_id":"call","logical_invocation_id":"inv","result":{"session_id":"session","status":"succeeded"},"container":{"id":"container","labels":{"secret":"SECRET_SQL"}},"conversation":{"calls":1,"sessions":{"builder":"session"},"prompt":"SECRET_SQL"},"prompt":"SECRET_SQL"}`)
+	raw := []byte(`{"id":"record","invocation_id":"inv","origin_run_id":"run","run_id":"run","worker_id":"worker","request_id":"request","status":"active","input_tokens":7,"session_id":"session","call_id":"call","logical_invocation_id":"inv","result":{"session_id":"session","status":"succeeded"},"container":{"id":"container","labels":{"secret":"SECRET_SQL"}},"prompt":"SECRET_SQL"}`)
+	attemptRaw := []byte(strings.TrimSuffix(string(raw), "}") + `,"conversation":{"calls":1,"sessions":{"builder":"session"},"prompt":"SECRET_SQL"}}`)
 	// Use the actual migrated schema, including foreign keys and indexed columns.
 	if _, err = db.Exec("PRAGMA foreign_keys=ON; INSERT INTO runs(id,status,record,snapshot,updated) VALUES('run','active','{}','{}','')"); err != nil {
 		t.Fatal(err)
@@ -1703,7 +1701,11 @@ func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
 		"INSERT INTO tool_calls VALUES('run',1,'inv','call','engine','lookup','fingerprint','done',?)",
 		"INSERT INTO usage_session_counters VALUES('run','scope',?)",
 	} {
-		if _, err = db.Exec(query, raw); err != nil {
+		payload := raw
+		if strings.HasPrefix(query, "INSERT INTO attempts ") {
+			payload = attemptRaw
+		}
+		if _, err = db.Exec(query, payload); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1723,11 +1725,13 @@ func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
 		t.Fatal("populated snapshot incomplete", collector.rows, err)
 	}
 	sum, reply, labels := sha256.Sum256(raw), sha256.Sum256([]byte(`{"session_id":"session","status":"succeeded"}`)), sha256.Sum256([]byte(`{"secret":"SECRET_SQL"}`))
+	attemptSum := sha256.Sum256(attemptRaw)
+	expectedHashes := [8][32]byte{sum, sum, sum, attemptSum, sum, sum, sum, sum}
 	ids := []string{"inv", "inv", "message", "attempt", "worker", "inv", "inv", "run"}
 	keys := []string{"", "observation", "", "", "", "", "call", "scope"}
 	for i, row := range collector.rows[:8] {
 		d := row.Document
-		if row.SourceID != ids[i] || row.Key != keys[i] || row.Phase != "populated" || row.SHA != fmt.Sprintf("%x", sum) || d == nil || collector.rows[8].Tables[i].Kind != row.Kind || collector.rows[8].Tables[i].Rows != 1 {
+		if row.SourceID != ids[i] || row.Key != keys[i] || row.Phase != "populated" || row.SHA != fmt.Sprintf("%x", expectedHashes[i]) || d == nil || collector.rows[8].Tables[i].Kind != row.Kind || collector.rows[8].Tables[i].Rows != 1 {
 			t.Fatal("SQL source identity, digest or table count lost", row)
 		}
 		valid := []bool{
@@ -1751,7 +1755,6 @@ func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
 		t.Fatal("readonly SQL preservation or whitelist failed", err, readErr, statErr)
 	}
 }
-
 // Diagnostic only: the fixture's independent fallback still joins actual owners.
 func nativeEvidenceCloseOrder(order <-chan bool, budget time.Duration) error {
 	select {
