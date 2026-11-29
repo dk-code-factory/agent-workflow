@@ -31,6 +31,7 @@ import (
 
 const nativeEvidenceRows = 4096
 const nativeEvidenceBytes = 8 << 20
+
 type nativeEvidenceUsage struct {
 	Input         *int64 `json:"input_tokens,omitempty"`
 	Output        *int64 `json:"output_tokens,omitempty"`
@@ -273,6 +274,7 @@ type managedNativeEvidence struct {
 	err      error
 	closed   bool
 }
+
 var managedNativeCollectors sync.Map
 
 func newManagedNativeEvidence(t *testing.T, root string) *managedNativeEvidence {
@@ -473,6 +475,7 @@ func (c *managedNativeEvidence) usage(run string, report workflows.UsageReport) 
 func (c *managedNativeEvidence) usageAt(phase, run string, report workflows.UsageReport) {
 	c.fail(c.add(nativeEvidenceRow{Kind: "usage-summary", Phase: phase, Run: run, Summary: &report.Summary}))
 }
+
 // The caller must have actually joined its provider/scheduler before observe.
 // The five-second metadata read does not extend a provider execution budget.
 func (c *managedNativeEvidence) observe(phase string, store *workflows.SQLiteStore, run string) {
@@ -528,6 +531,7 @@ func (c *managedNativeEvidence) conversation(state *workflows.ConversationState)
 	}
 	c.fail(c.add(nativeEvidenceRow{Kind: "conversation", Conversation: safe}))
 }
+
 // Transparent fixture-local observation. Body/headers are never retained in
 // records; bounded bytes are decoded into an explicit whitelist then discarded.
 type nativeEvidenceBuffer struct {
@@ -542,6 +546,7 @@ func (b *nativeEvidenceBuffer) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
+
 type nativeEvidenceWriter struct {
 	http.ResponseWriter
 	body         nativeEvidenceBuffer
@@ -549,6 +554,7 @@ type nativeEvidenceWriter struct {
 	disconnected bool
 	hijacked     bool
 }
+
 func (w *nativeEvidenceWriter) Write(p []byte) (int, error) {
 	if w.status == 0 && !w.hijacked {
 		w.status = 200
@@ -898,7 +904,7 @@ func (c *managedNativeEvidence) finish(closeGateway func()) {
 		return
 	}
 	defer managedNativeCollectors.Delete(c.root)
-	closeGateway() // Stop accepting; hijacked handlers retain our accounting.
+	closeGateway()   // Stop accepting; hijacked handlers retain our accounting.
 	c.joinHandlers() // Actual wrapper completion precedes final source reads.
 	c.fail(c.snapshot("joined-final"))
 	c.fail(c.nativeHistory("joined-final"))
@@ -1027,7 +1033,9 @@ func TestManagedNativeEvidenceUnknownAndWriteFailure(t *testing.T) {
 		t.Fatal("buffer overflow not diagnosed")
 	}
 }
+
 type evidenceFailWriter struct{}
+
 func (evidenceFailWriter) Write([]byte) (int, error) {
 	return 0, errors.New("owned fake write failure")
 }
@@ -1272,6 +1280,7 @@ func TestManagedNativeEvidenceBoundsAndTruncation(t *testing.T) {
 		}
 	}
 }
+
 // Assertion failures must retain both goroutines until their actual completion.
 // There is deliberately no join timeout; the outer test deadline is fail-stop.
 func managedNativeEvidenceJoinFixture(releaseHandler, releaseWorker, startWorker, closeGateway func(), requestDone, finished <-chan struct{}) {
@@ -1449,94 +1458,84 @@ func evidenceAdmission(t *testing.T) nativeEvidenceRow {
 }
 func TestManagedNativeEvidenceAssertionExitJoinsBoth(t *testing.T) {
 	for _, started := range []bool{false, true} {
-		name := "before-worker-start"
-		if started {
-			name = "after-worker-start"
-		}
-		t.Run(name, func(t *testing.T) {
-			handlerRelease, workerRelease := make(chan struct{}), make(chan struct{})
-			requestFinish, captureFinish := make(chan struct{}), make(chan struct{})
-			requestDone, finished := make(chan struct{}), make(chan struct{})
-			requestReleased, captureReleased := make(chan struct{}), make(chan struct{})
-			cleanupDone, storeClosed := make(chan struct{}), make(chan struct{})
-			recovered, closeOrder := make(chan any, 1), make(chan bool, 1)
-			var handlerOnce, workerOnce, requestOnce, captureOnce, startOnce sync.Once
-			releaseHandler := func() { handlerOnce.Do(func() { close(handlerRelease) }) }
-			releaseWorker := func() { workerOnce.Do(func() { close(workerRelease) }) }
-			finishRequest := func() { requestOnce.Do(func() { close(requestFinish) }) }
-			finishCapture := func() { captureOnce.Do(func() { close(captureFinish) }) }
-			startWorker := func() {
-				startOnce.Do(func() {
-					go func() { defer close(finished); <-workerRelease; close(captureReleased); <-captureFinish }()
+		t.Run(map[bool]string{false: "before-worker-start", true: "after-worker-start"}[started], func(t *testing.T) {
+			for _, order := range []string{"request-first", "capture-first"} {
+				t.Run(order, func(t *testing.T) {
+					handlerRelease, workerRelease := make(chan struct{}), make(chan struct{})
+					requestFinish, captureFinish := make(chan struct{}), make(chan struct{})
+					requestDone, finished := make(chan struct{}), make(chan struct{})
+					requestReleased, captureReleased := make(chan struct{}), make(chan struct{})
+					cleanupDone, storeClosed := make(chan struct{}), make(chan struct{})
+					recovered, closeOrder := make(chan any, 1), make(chan bool, 1)
+					var handlerOnce, workerOnce, requestOnce, captureOnce, startOnce sync.Once
+					releaseHandler := func() { handlerOnce.Do(func() { close(handlerRelease) }) }
+					releaseWorker := func() { workerOnce.Do(func() { close(workerRelease) }) }
+					finishRequest := func() { requestOnce.Do(func() { close(requestFinish) }) }
+					finishCapture := func() { captureOnce.Do(func() { close(captureFinish) }) }
+					startWorker := func() {
+						startOnce.Do(func() {
+							go func() { defer close(finished); <-workerRelease; close(captureReleased); <-captureFinish }()
+						})
+					}
+					// This fallback is independent of the cleanup under test. Every assertion
+					// exit releases all gates and actually joins the request, worker and caller.
+					defer func() {
+						for _, release := range []func(){releaseHandler, releaseWorker, finishRequest, finishCapture, startWorker} {
+							release()
+						}
+						<-requestDone
+						<-finished
+						<-cleanupDone
+					}()
+					go func() { defer close(requestDone); <-handlerRelease; close(requestReleased); <-requestFinish }()
+					if started {
+						startWorker()
+					}
+					failure := errors.New("owned injected assertion exit")
+					go func() {
+						defer close(cleanupDone)
+						defer func() { recovered <- recover() }()
+						defer close(storeClosed)
+						defer managedNativeEvidenceJoinFixture(releaseHandler, releaseWorker, startWorker, func() {
+							joined := true
+							for _, done := range []<-chan struct{}{requestDone, finished} {
+								select {
+								case <-done:
+								default:
+									joined = false
+								}
+							}
+							closeOrder <- joined
+						}, requestDone, finished)
+						// Panic unwinds the fixture defers as Goexit does; recover checks the original exit.
+						panic(failure)
+					}()
+					managedNativeEvidenceWait(t, requestReleased, "owned assertion-exit control overdue")
+					managedNativeEvidenceWait(t, captureReleased, "owned assertion-exit control overdue")
+					select {
+					case <-storeClosed:
+						t.Fatal("cleanup returned before either actual completion")
+					default:
+					}
+					first := map[string]int{"request-first": 0, "capture-first": 1}[order]
+					finish := []func(){finishRequest, finishCapture}
+					finish[first]()
+					managedNativeEvidenceWait(t, []chan struct{}{requestDone, finished}[first], "owned assertion-exit control overdue")
+					select {
+					case <-storeClosed:
+						t.Fatal("first completion substituted for the other owner's join", order)
+					case <-time.After(time.Millisecond):
+					}
+					finish[1-first]()
+					managedNativeEvidenceWait(t, cleanupDone, "owned assertion-exit control overdue")
+					if got := <-recovered; got != failure {
+						t.Fatal("original assertion exit was replaced", got)
+					}
+					if err := nativeEvidenceCloseOrder(closeOrder, 5*time.Second); err != nil {
+						t.Fatal(err)
+					}
+					managedNativeEvidenceWait(t, storeClosed, "store cleanup did not follow joined failure unwind")
 				})
-			}
-			// This fallback is independent of the cleanup under test. Every assertion
-			// exit releases all gates and actually joins the request, worker and caller.
-			defer func() {
-				releaseHandler()
-				releaseWorker()
-				finishRequest()
-				finishCapture()
-				startWorker()
-				<-requestDone
-				<-finished
-				<-cleanupDone
-			}()
-			go func() { defer close(requestDone); <-handlerRelease; close(requestReleased); <-requestFinish }()
-			if started {
-				startWorker()
-			}
-			failure := errors.New("owned injected assertion exit")
-			go func() {
-				defer close(cleanupDone)
-				defer func() { recovered <- recover() }()
-				func() {
-					defer close(storeClosed)
-					defer managedNativeEvidenceJoinFixture(releaseHandler, releaseWorker, startWorker, func() {
-						joined := true
-						select {
-						case <-requestDone:
-						default:
-							joined = false
-						}
-						select {
-						case <-finished:
-						default:
-							joined = false
-						}
-						closeOrder <- joined
-					}, requestDone, finished)
-					// Panic unwinds the same fixture defer chain as an assertion's Goexit;
-					// recovering outside it lets this fake control verify the original exit.
-					panic(failure)
-				}()
-			}()
-			managedNativeEvidenceWait(t, requestReleased, "owned assertion-exit control overdue")
-			managedNativeEvidenceWait(t, captureReleased, "owned assertion-exit control overdue")
-			select {
-			case <-storeClosed:
-				t.Fatal("cleanup returned before either actual completion")
-			default:
-			}
-			finishRequest()
-			managedNativeEvidenceWait(t, requestDone, "owned assertion-exit control overdue")
-			select {
-			case <-storeClosed:
-				t.Fatal("request completion substituted for capture join")
-			default:
-			}
-			finishCapture()
-			managedNativeEvidenceWait(t, cleanupDone, "owned assertion-exit control overdue")
-			if got := <-recovered; got != failure {
-				t.Fatal("original assertion exit was replaced", got)
-			}
-			if err := nativeEvidenceCloseOrder(closeOrder, 5*time.Second); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case <-storeClosed:
-			default:
-				t.Fatal("store cleanup did not follow joined failure unwind")
 			}
 		})
 	}
@@ -1757,6 +1756,7 @@ func TestManagedNativeEvidencePopulatedReadonlySnapshot(t *testing.T) {
 		t.Fatal("readonly SQL preservation or whitelist failed", err, readErr, statErr)
 	}
 }
+
 // Diagnostic only: the fixture's independent fallback still joins actual owners.
 func nativeEvidenceCloseOrder(order <-chan bool, budget time.Duration) error {
 	select {
