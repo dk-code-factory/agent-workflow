@@ -42,8 +42,9 @@ selected skills, captured reusable workflow calls and exact catalog selections.
 Package skill references, conversations, iteration/condition selection,
 reusable-callee step-definition reuse, job containers and dynamic model/workspace controls
 remain unadmitted. Static entry-workflow step-definition bindings retain their
-existing admission checks. Unresolved occurrences cannot yield a successful whole-plan identity. There is
-no CLI or execution admission gate yet; this slice does not complete #191.
+existing admission checks. Unresolved occurrences cannot yield a successful
+whole-plan identity. The CLI exposes inspection only; execution binding and
+revalidation remain unfinished. This slice does not complete #191.
 
 Selected skills use `inputs_classification: nonsecret`, a JSON `inputs` object
 and `skills` entries with `input` and `prefix`. Each entry input must be declared
@@ -156,3 +157,36 @@ the role scope without reading the filesystem. Runtime still resolves realpaths
 before applying that predicate: a structural result does not verify existence,
 symlink targets or filesystem access. Absolute instruction references map only
 inside the declared captured workspace, including the root workspace `/`.
+
+The inspection CLI is dispatched before ordinary workspace/configuration or
+controller startup:
+
+```sh
+agent-workflow plan-admission --request request.json
+agent-workflow plan-admission --request - < request.json
+```
+
+The file is an explicit captured `PlanAdmissionRequest`, not a workflow filename
+or a previously returned report. Only that request file is opened; referenced
+source paths are memory identities. Stdin consumes the document through EOF;
+cancellation closes the active request descriptor and joins its cleanup
+callback. The command emits one schema-v1 JSON report and exits nonzero when the request
+is rejected or unadmitted. Default/development, unknown and dirty engine builds
+remain unadmitted. `--help` prints static usage without inspecting a request.
+
+Wire field names are exact. Source entries have the library's existing shape
+`{"classification":"nonsecret","input":{"Path":"agents.yml","Mode":420,"Data":"..."}}`.
+`Path`, `Mode` and `Data` are capitalized because they are the existing
+`AssetInput` JSON fields; `Mode` is numeric permission bits and `Data` is standard
+base64-encoded source bytes. Inputs retain their case-sensitive names and exact
+JSON numbers. Sources and inputs still obey the library's classification and
+decoded-content bounds.
+
+Transport additionally limits the wire document to 64 MiB, nesting to 80 levels
+and tokens to 1,048,576. It rejects unknown or duplicate fields, field-name case
+aliases, trailing JSON/garbage, malformed types, invalid UTF-8 and invalid byte
+encodings.
+Errors use fixed codes/messages without echoing source text, request paths,
+flag values or decoder errors. A report, submitted capability field or supplied
+build identity cannot authorize execution. No bound run, controller admission
+or retained-execution route is enabled by this command.
