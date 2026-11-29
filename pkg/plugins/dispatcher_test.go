@@ -80,6 +80,51 @@ func TestDispatcherCaptureRetainsOnlyDeclaredHostClosure(t *testing.T) {
 	}
 }
 
+func TestDispatcherEntrypointFromWorkflowHelper(t *testing.T) {
+	for _, kind := range []string{"regular source", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			root, d := dispatcherFixture(t)
+			entrypoint := "workflows/nested/helpers/main.py"
+			d.Skills[0].HostDispatcher.Entrypoint = entrypoint
+			writeDispatcherDescriptor(t, root, d)
+			const source = "raise RuntimeError('host code executed')\n"
+			if kind == "directory" {
+				if err := os.Mkdir(filepath.Join(root, entrypoint), 0755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				put(t, root, entrypoint, source)
+			}
+			// The reusable child workflow declares files: [helpers], so its
+			// closure collects the entrypoint before the host binding reads it.
+			p, err := Capture(root)
+			if kind == "directory" {
+				if p != nil || err == nil || !strings.Contains(err.Error(), "skill demo host-dispatcher: "+entrypoint+": requires a regular file") {
+					t.Fatalf("accepted a cached directory or rejected for the wrong reason: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			retained, err := p.ReadFile(entrypoint)
+			if err != nil || string(retained) != source {
+				t.Fatalf("lost cached regular source: %q, %v", retained, err)
+			}
+			manifest, err := p.DispatcherManifest("demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range manifest.Entries {
+				if entry.Path == entrypoint && entry.Kind == "file" && entry.Size == int64(len(source)) {
+					return
+				}
+			}
+			t.Fatalf("missing cached regular entrypoint in host manifest: %+v", manifest)
+		})
+	}
+}
+
 func TestDispatcherAccessorsDoNotMutateCapturedBinding(t *testing.T) {
 	root, _ := dispatcherFixture(t)
 	p, err := Capture(root)

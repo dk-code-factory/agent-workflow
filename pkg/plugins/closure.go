@@ -53,6 +53,9 @@ func (c *collector) read(name string) ([]byte, error) {
 		return nil, err
 	}
 	if f, ok := c.files[name]; ok {
+		if !f.mode.IsRegular() {
+			return nil, fmt.Errorf("%s: requires a regular file of at most 32 MiB", name)
+		}
 		return f.data, nil
 	}
 	root, err := os.OpenRoot(c.root)
