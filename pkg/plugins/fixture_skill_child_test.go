@@ -129,7 +129,7 @@ func TestPluginFixtureChildOriginalDurableCompletion(t *testing.T) {
 	if err != nil || len(messages) != 1 || messages[0].Status != workflows.RunStatusSucceeded || messages[0].Result.Outputs["text"] != "Business text is not child evidence" {
 		t.Fatal(messages, err)
 	}
-	rows, err := engine.store.ToolCalls(t.Context(), run.ID, true)
+	rows, err := engine.store.ToolCalls(t.Context(), run.ID, false)
 	if err != nil || len(rows) != 1 || rows[0].Status != "completed" || rows[0].Server != "native-skill-child" || rows[0].Tool != "aw-child-review" || rows[0].RunID != run.ID || len(w.SkillChildPermits) != 1 || w.SkillTurnUncertain || w.Remaining != 31 || rows[0].CallID != "agent-call" || rows[0].InvocationID != messages[0].ID || w.SkillChildPermits[0].InvocationID != messages[0].ID || rows[0].ArgumentFingerprint != w.SkillChildPermits[0].Fingerprint {
 		t.Fatal(w, rows, err)
 	}
@@ -159,7 +159,7 @@ func TestPluginFixtureChildOriginalDurableCompletion(t *testing.T) {
 	if _, err := engine.executor.Resume(t.Context(), run.ID, nil, false); err != nil || engine.ports.count() != 1 || !reflect.DeepEqual(original, skillFixtureRecords(t, engine, run.ID)) || engine.ports.finish() != nil {
 		t.Fatal("completed reopen replaced original execution", err)
 	}
-	after, err := engine.store.ToolCalls(t.Context(), run.ID, true)
+	after, err := engine.store.ToolCalls(t.Context(), run.ID, false)
 	if err != nil || !reflect.DeepEqual(rows, after) {
 		t.Fatal("completed reopen changed original child row", rows, after, err)
 	}
