@@ -96,13 +96,13 @@ type Journal interface {
 }
 
 type SQLiteStore struct {
-	nativePlanMu     sync.RWMutex
-	nativePlanEngine NativePlanVerifier
+	nativePlanMu      sync.RWMutex
+	nativePlanEngine  NativePlanVerifier
 	nativePlanHeaders nativePlanHeaderCache
-	taskGroupCache   *checkpointTaskGroupCache
-	invocationSQL    *invocationStatementCache
-	db               *sql.DB
-	Dir              string
+	taskGroupCache    *checkpointTaskGroupCache
+	invocationSQL     *invocationStatementCache
+	db                *sql.DB
+	Dir               string
 }
 
 func OpenSQLite(dir string) (*SQLiteStore, error) {
