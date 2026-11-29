@@ -100,6 +100,13 @@ func resolveContainerSchema(w *Workflow, raw any) (json.RawMessage, *jsonschema.
 	return b, r, err
 }
 func validateContainerProtocol(w *Workflow, job string, s Step) error {
+	return validateContainerProtocolWith(w, job, s, func(w *Workflow, raw any) error {
+		_, _, err := resolveContainerSchema(w, raw)
+		return err
+	})
+}
+
+func validateContainerProtocolWith(w *Workflow, job string, s Step, schemaCheck func(*Workflow, any) error) error {
 	for key, value := range s.Env {
 		if !environmentName.MatchString(key) || strings.HasPrefix(key, "AGENT_WORKFLOW_") || strings.ContainsRune(value, 0) {
 			return fmt.Errorf("invalid/reserved environment assignment %q", key)
@@ -127,7 +134,7 @@ func validateContainerProtocol(w *Workflow, job string, s Step) error {
 		return fmt.Errorf("action-v1 requires explicit read_only or external_mutation effect")
 	}
 	for _, raw := range []any{s.InputSchema, s.OutputSchema} {
-		if _, _, err := resolveContainerSchema(w, raw); err != nil {
+		if err := schemaCheck(w, raw); err != nil {
 			return err
 		}
 	}

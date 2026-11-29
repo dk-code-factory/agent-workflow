@@ -414,12 +414,9 @@ func (m *WorkerManager) Spawn(ctx context.Context, spec WorkerSpec) (Worker, err
 			}
 		}
 	}
-	turns := spec.Turns
-	if turns == 0 {
-		turns = policy.MaxTurns
-	}
-	if turns < 1 || turns > policy.MaxTurns {
-		return Worker{}, fmt.Errorf("worker turn budget exceeds policy")
+	turns, err := ResolveWorkerTurns(spec.Turns, policy.MaxTurns)
+	if err != nil {
+		return Worker{}, err
 	}
 	tx, err := m.Store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1495,6 +1492,17 @@ func (m *WorkerManager) Resume(ctx context.Context, run, id string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ResolveWorkerTurns applies the worker's default and effective turn ceiling.
+func ResolveWorkerTurns(turns, ceiling int) (int, error) {
+	if turns == 0 {
+		turns = ceiling
+	}
+	if turns < 1 || turns > ceiling {
+		return 0, fmt.Errorf("worker turn budget exceeds policy")
+	}
+	return turns, nil
 }
 
 func capWorkerLimits(parent, child WorkerLimits) WorkerLimits {

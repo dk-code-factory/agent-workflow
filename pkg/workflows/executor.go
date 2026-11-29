@@ -847,12 +847,9 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 	if err != nil {
 		return nil, err
 	}
-	prompt := nativeString(args, "prompt")
-	if prompt == "" {
-		prompt = nativeString(args, "message")
-	}
-	if prompt == "" {
-		return nil, fmt.Errorf("agent prompt is empty or not a string")
+	prompt, err := agentTaskMessage(args)
+	if err != nil {
+		return nil, err
 	}
 	workspace := nativeString(args, "workspace")
 	if workspace != "" && !filepath.IsAbs(workspace) {
@@ -871,7 +868,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 		if string(originalSchema) != string(safeSchema) {
 			return nil, fmt.Errorf("structured schema contains credential material; use a credential reference outside the schema")
 		}
-		prompt += "\n\n" + contract.Instruction()
+		prompt = agentTaskOutputPrompt(prompt, contract)
 	}
 	invocation := ""
 	if ec.Attempt != nil {
