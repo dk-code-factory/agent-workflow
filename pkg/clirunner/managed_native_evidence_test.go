@@ -48,8 +48,8 @@ type nativeEvidenceProof struct {
 	Model    string `json:"model,omitempty"`
 }
 
-// Original admission contains identities and hash attestations only. In
-// particular the original Attempt is projected rather than embedded wholesale.
+// Original admission retains selected identity, hash, allowance and timing metadata.
+// The original Attempt is projected rather than embedded wholesale.
 type nativeEvidenceOriginalAdmission struct {
 	Worker   string    `json:"worker_id,omitempty"`
 	Message  string    `json:"message_id"`
@@ -482,6 +482,9 @@ func validateNativeEvidence(rows []nativeEvidenceRow) error {
 	admissions := map[string][]*nativeEvidenceDocument{}
 	observationKeys := map[string]bool{}
 	for _, row := range rows {
+		if d := row.Document; d != nil && (d.Witness != nil || d.Admission != nil || d.SDK != nil) && row.SourceID == "" {
+			return errors.New("engine evidence missing actual invocation identity")
+		}
 		if row.API != nil {
 			if row.API.Ordinal <= 0 || ordinals[row.API.Ordinal] {
 				return errors.New("duplicate or missing API request ordinal")
@@ -623,7 +626,7 @@ func TestManagedNativeEvidenceForeignReorderedAndRepeatedRows(t *testing.T) {
 	if err = validateNativeEvidence(rows); err != nil {
 		t.Fatal("reordered rows lost identity join", err)
 	}
-	for _, mode := range []string{"foreign-invocation", "foreign-turn", "missing-api", "missing-admission", "foreign-admission", "foreign-call", "duplicate-checkpoint", "repeated-api"} {
+	for _, mode := range []string{"foreign-invocation", "foreign-turn", "foreign-response", "missing-api", "missing-admission", "foreign-admission", "foreign-call", "duplicate-checkpoint", "repeated-api"} {
 		t.Run(mode, func(t *testing.T) {
 			copyDoc, e := projectNativeDocument(raw, "usage-observation")
 			if e != nil {
@@ -636,8 +639,10 @@ func TestManagedNativeEvidenceForeignReorderedAndRepeatedRows(t *testing.T) {
 				copyDoc.Batch.Invocation = "other"
 			case "foreign-turn":
 				copyDoc.Batch.Turn = "other"
+			case "foreign-response":
+				copyDoc.Witness.Response, copyDoc.Batch.Response = "foreign", "foreign"
 			case "missing-api":
-				bad = bad[:1]
+				bad = []nativeEvidenceRow{bad[0], bad[2]}
 			case "missing-admission":
 				bad = bad[:2]
 			case "foreign-admission":
@@ -652,8 +657,67 @@ func TestManagedNativeEvidenceForeignReorderedAndRepeatedRows(t *testing.T) {
 				copyAPI.Ordinal = 2
 				bad = append(bad, nativeEvidenceRow{API: &copyAPI})
 			}
-			if validateNativeEvidence(bad) == nil {
+			e = validateNativeEvidence(bad)
+			if e == nil {
 				t.Fatal("foreign/duplicate evidence accepted")
+			}
+			if (mode == "missing-api" || mode == "foreign-response") && e.Error() != "native witness missing actual thread/turn/API response join" {
+				t.Fatal("actual API membership control rejected for another reason", e)
+			}
+		})
+	}
+	for _, mode := range []string{"source", "batch", "admission-source", "admission-invocation", "coherent"} {
+		t.Run("missing-invocation-"+mode, func(t *testing.T) {
+			copyDoc, e := projectNativeDocument(raw, "usage-observation")
+			if e != nil {
+				t.Fatal(e)
+			}
+			bad := append([]nativeEvidenceRow(nil), rows...)
+			bad[0].Document, bad[2] = copyDoc, evidenceAdmission(t)
+			want := "engine evidence missing actual invocation identity"
+			switch mode {
+			case "source":
+				bad[0].SourceID = ""
+			case "batch":
+				copyDoc.Batch.Invocation = ""
+				want = "foreign or missing native batch identity"
+			case "admission-source":
+				bad[2].SourceID = ""
+			case "admission-invocation":
+				bad[2].Document.Admission.Invocation = ""
+				want = "foreign native admission witness"
+			case "coherent":
+				bad[0].SourceID, copyDoc.Batch.Invocation = "", ""
+				bad[2].SourceID, bad[2].Document.Admission.Invocation = "", ""
+			}
+			if e = validateNativeEvidence(bad); e == nil || e.Error() != want {
+				t.Fatal("missing invocation identity lacked its own rejection", e)
+			}
+		})
+	}
+	for _, mode := range []string{"valid", "source", "invocation", "coherent"} {
+		t.Run("sdk-invocation-"+mode, func(t *testing.T) {
+			sdk, e := projectNativeDocument([]byte(`{"managed_sdk_attempt":{"invocation_id":"original","generation":1,"state":"active"}}`), "usage-observation")
+			if e != nil {
+				t.Fatal(e)
+			}
+			row := nativeEvidenceRow{SourceID: "original", Document: sdk}
+			want := "engine evidence missing actual invocation identity"
+			switch mode {
+			case "source":
+				row.SourceID = ""
+			case "invocation":
+				sdk.SDK.Invocation = ""
+				want = "SDK engine terminal identity missing or foreign"
+			case "coherent":
+				row.SourceID, sdk.SDK.Invocation = "", ""
+			}
+			if e = validateNativeEvidence([]nativeEvidenceRow{row}); mode == "valid" {
+				if e != nil {
+					t.Fatal("valid SDK invocation identity rejected", e)
+				}
+			} else if e == nil || e.Error() != want {
+				t.Fatal("missing SDK invocation identity lacked its own rejection", e)
 			}
 		})
 	}
