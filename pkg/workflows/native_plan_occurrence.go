@@ -180,6 +180,10 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 			return fmt.Errorf("occurrence_limit")
 		}
 		w := all[ref]
+		// Resolved inputs belong to this invocation, never a caller's text cache.
+		// The materialization owner and its construction allowance span all calls.
+		skillText, err := materialization.skillText.newContext(inputs)
+		if err != nil { return err }
 		var walk func([]Step, string, bool, string, string, any) error
 		walk = func(steps []Step, prefix string, conditional bool, bindingReason, handler string, parentOutput any) error {
 			for i, step := range steps {
@@ -234,7 +238,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 						}
 						if err == nil {
 							task.SkillDefaultModel = task.Definition.Model == "" && step.With["model"] == nil
-							task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, inputs, workspace, result.skillProjections)
+							task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, inputs, workspace, result.skillProjections, skillText)
 						}
 						if err != nil {
 							task.Reason = err.Error()

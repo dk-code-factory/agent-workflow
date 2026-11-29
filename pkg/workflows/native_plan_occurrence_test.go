@@ -297,3 +297,38 @@ func TestNativePlanCalledAncestorReasonsSurviveLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestNativePlanCalledSkillsShareTextOwnerWithFreshInputScopes(t *testing.T) {
+ for _,variant:=range []string{"contexts","request-budget"}{t.Run(variant,func(t *testing.T){
+  const entry="workflows/main.yml"
+  step:="{uses: agent/run, with: {agent: {select: review, definitions: {review: reviewer.yaml}}, prompt: Review, skill: {input: selected, arguments: 'x${{ inputs.subject }}', resources: [note.txt], evidence: {invocation: required}}}}"
+  inputs:=map[string]any{"selected":map[string]any{"directory":"/declared/review"},"subject":strings.Repeat("R",512)}
+  files:=map[string][]byte{
+   entry:[]byte("on: {workflow_call: {inputs: {selected: {type: skill, required: true}, subject: {type: string, required: true}}}}\njobs: {a_entry: {steps: ["+step+"]}, b_first: {uses: workflows/child.yml, with: {selected: '${{ inputs.selected }}', subject: '"+strings.Repeat("L",512)+"'}}, c_second: {uses: workflows/child.yml, with: {selected: '${{ inputs.selected }}', subject: '"+strings.Repeat("B",512)+"'}}}"),
+   "workflows/child.yml":[]byte("on: {workflow_call: {inputs: {selected: {type: skill, required: true}, subject: {type: string, required: true}}}}\njobs: {work: {steps: ["+step+","+step+"]}}"),
+   "workflows/reviewer.yaml":[]byte("name: reviewer\ndescription: Review\ninstructions: Review\n"),
+  }
+  validation:=newNativePlanValidation(t.Context())
+  all,err:=nativePlanClosure(t.Context(),files,entry,validation);if err!=nil{t.Fatal("invalid called text fixture",err)}
+  resolved,err:=resolveInputs(all[entry].On.WorkflowCall,inputs,nil);if err!=nil{t.Fatal(err)}
+  source,err:=NewSkillSource("review","skills/review/SKILL.md",strings.Repeat("a",64),[]AssetInput{{Path:"skills/review/SKILL.md",Mode:0644,Data:[]byte("---\nname: review\ndescription: Review\n---\nReview\n")},{Path:"skills/review/note.txt",Mode:0644,Data:[]byte("note")}});if err!=nil{t.Fatal(err)}
+  materialization:=newNativePlanMaterialization(t.Context());materialization.validation=validation
+  // Two complete 512-byte contexts fit; the third must share their remaining
+  // request allowance. No large allocation or production-only test knob needed.
+  if variant=="request-budget"{materialization.skillText.remaining=2000}
+  plan,err:=nativePlanOccurrences(t.Context(),all,files,entry,resolved,map[string]*SkillSource{"selected":source},"/workspace",nil,materialization)
+  if err!=nil||plan==nil||len(plan.Tasks)!=5{t.Fatal("called selected occurrences disappeared",plan,err)}
+  for i,task:=range plan.Tasks {
+   if variant=="request-budget"&&i>=3 {
+    if task.Reason!="skill_text_materialization_limit"||task.Skill!=nil||task.SkillBinding!=""{t.Fatal("callee reset shared text budget or retained false binding",i,task)}
+    continue
+   }
+   subject:=strings.Repeat("R",512);if i>=1{subject=strings.Repeat("L",512)};if i>=3{subject=strings.Repeat("B",512)}
+   if task.Reason!=""||task.Skill==nil||task.Skill.Arguments!="x"+subject||task.CatalogSelection!="review"{t.Fatal("callee borrowed root or sibling input scope",i,task)}
+  }
+  if plan.Tasks[1].Skill==plan.Tasks[2].Skill||unsafe.StringData(plan.Tasks[1].Skill.Arguments)!=unsafe.StringData(plan.Tasks[2].Skill.Arguments){t.Fatal("callee repeated text not shared or mutable invocation shared")}
+  plan.Tasks[1].Skill.Resources[0]="changed"
+  if plan.Tasks[2].Skill.Resources[0]!="note.txt"{t.Fatal("called mutable controls aliased")}
+  if variant=="request-budget"&&materialization.skillText.remaining>=2000{t.Fatal("request text allowance was replaced or unused")}
+ })}
+}
