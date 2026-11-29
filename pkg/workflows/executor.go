@@ -32,20 +32,21 @@ const (
 )
 
 type Run struct {
-	Usage        *UsageSummary           `json:"normalized_usage,omitempty"`
-	Generation   int64                   `json:"execution_generation,omitempty"`
-	Owner        string                  `json:"-"`
-	FailureClass string                  `json:"failure_class,omitempty"`
-	OriginID     string                  `json:"origin_run_id,omitempty"`
-	Version      int                     `json:"version,omitempty"`
-	ID           string                  `json:"id"`
-	WorkflowRef  string                  `json:"workflow_ref"`
-	Status       string                  `json:"status"`
-	StartedAt    time.Time               `json:"started_at"`
-	FinishedAt   time.Time               `json:"finished_at,omitempty"`
-	Jobs         map[string]JobExecution `json:"jobs"`
-	Outputs      map[string]any          `json:"outputs,omitempty"`
-	Error        string                  `json:"error,omitempty"`
+	NativePlanSHA string                  `json:"native_plan_sha,omitempty"`
+	Usage         *UsageSummary           `json:"normalized_usage,omitempty"`
+	Generation    int64                   `json:"execution_generation,omitempty"`
+	Owner         string                  `json:"-"`
+	FailureClass  string                  `json:"failure_class,omitempty"`
+	OriginID      string                  `json:"origin_run_id,omitempty"`
+	Version       int                     `json:"version,omitempty"`
+	ID            string                  `json:"id"`
+	WorkflowRef   string                  `json:"workflow_ref"`
+	Status        string                  `json:"status"`
+	StartedAt     time.Time               `json:"started_at"`
+	FinishedAt    time.Time               `json:"finished_at,omitempty"`
+	Jobs          map[string]JobExecution `json:"jobs"`
+	Outputs       map[string]any          `json:"outputs,omitempty"`
+	Error         string                  `json:"error,omitempty"`
 }
 
 type RunStore interface {

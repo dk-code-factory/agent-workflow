@@ -1,0 +1,419 @@
+package workflows
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+)
+
+const nativePlanSnapshotVersion = 2
+
+// The record has its own small bound; source bytes retain MaxHelperBytes and
+// MaxAssetPaths unchanged. Neither budget includes an installed SDK runtime.
+const maxNativePlanRecordBytes = 2 << 20
+
+// NativePlanBinding is untrusted storage data, never an admission assertion.
+// Source and Record are separate owned bundles with independent manifests.
+type NativePlanBinding struct {
+	Version int          `json:"version"`
+	SHA256  string       `json:"sha256"`
+	Source  *AssetBundle `json:"source"`
+	Record  *AssetBundle `json:"record"`
+}
+
+// NativePlanVerifier is a trusted engine integration, obtained from the actual
+// configured runner by the later execution gate. Implementations must compare
+// actual engine/policy and the complete snapshot against these captured bytes.
+// An external report or a claimed successful verification cannot implement it.
+// There is deliberately no public successful-verification constructor.
+type NativePlanVerifier interface {
+	VerifyNativePlan(context.Context, *NativePlanCapture, json.RawMessage, Run, Snapshot) error
+}
+
+type nativePlanStorageRecord struct {
+	Version   int                 `json:"version"`
+	Identity  string              `json:"identity"`
+	Entry     string              `json:"entry"`
+	Selection NativePlanSelection `json:"selection"`
+	Engine    json.RawMessage     `json:"engine"`
+}
+
+func nativePlanInvalid() error { return fmt.Errorf("invalid_retained_native_plan") }
+
+func nativePlanMarkers(run *Run, snap Snapshot) error {
+	if run.NativePlanSHA == "" && snap.NativePlan == nil && snap.Version != nativePlanSnapshotVersion {
+		return nil
+	}
+	b := snap.NativePlan
+	if b == nil || snap.Version != nativePlanSnapshotVersion || b.Version != 1 || len(b.SHA256) != 64 || !hexID(b.SHA256) || run.NativePlanSHA != b.SHA256 || b.Source == nil || b.Record == nil {
+		return nativePlanInvalid()
+	}
+	origin := originID(run, snap)
+	if len(origin) != 32 || !hexID(origin) || b.Source.OriginID != origin || b.Record.OriginID != origin || b.Source.ID == b.Record.ID {
+		return nativePlanInvalid()
+	}
+	return nil
+}
+
+// Standard JSON tokenization supplies syntax; this walk only refuses duplicate
+// decoded names and excessive depth before typed decoding. It is not a second
+// JSON parser or an engine-record interpreter.
+func nativePlanStrictJSON(raw []byte, value any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var walk func(int) error
+	walk = func(depth int) error {
+		if depth > 64 {
+			return nativePlanInvalid()
+		}
+		t, err := d.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := t.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for d.More() {
+				key, err := d.Token()
+				name, ok := key.(string)
+				if err != nil || !ok || seen[name] {
+					return nativePlanInvalid()
+				}
+				seen[name] = true
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for d.More() {
+				if err := walk(depth + 1); err != nil {
+					return err
+				}
+			}
+		default:
+			return nativePlanInvalid()
+		}
+		_, err = d.Token()
+		return err
+	}
+	if err := walk(0); err != nil {
+		return nativePlanInvalid()
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nativePlanInvalid()
+	}
+	d = json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	d.DisallowUnknownFields()
+	if err := d.Decode(value); err != nil {
+		return nativePlanInvalid()
+	}
+	return nil
+}
+
+func nativePlanJSONField(raw []byte, name string) bool {
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(raw, &fields) == nil && fields[name] != nil
+}
+
+// stageNativePlan only retains bytes. Later activation must obtain and compare
+// the actual engine capture first; staging alone grants no execution authority.
+func (s *SQLiteStore) stageNativePlan(ctx context.Context, origin, sha, entry string, capture *NativePlanCapture, engine json.RawMessage) (*NativePlanBinding, error) {
+	if capture == nil || len(sha) != 64 || !hexID(sha) || len(engine) == 0 || len(engine) > 1<<20 {
+		return nil, nativePlanInvalid()
+	}
+	canonical, err := CanonicalLocalRef(entry)
+	if err != nil || canonical != entry {
+		return nil, nativePlanInvalid()
+	}
+	var engineValue any
+	if nativePlanStrictJSON(engine, &engineValue) != nil || nativePlanCredentialMaterial(engineValue) {
+		return nil, nativePlanInvalid()
+	}
+	if _, ok := engineValue.(map[string]any); !ok {
+		return nil, nativePlanInvalid()
+	}
+	engine, err = json.Marshal(engineValue)
+	if err != nil {
+		return nil, nativePlanInvalid()
+	}
+	record := capture.Record()
+	raw, err := json.Marshal(nativePlanStorageRecord{Version: 1, Identity: record.Identity, Entry: entry, Selection: record.Selection, Engine: engine})
+	if err != nil || len(raw) > maxNativePlanRecordBytes {
+		return nil, nativePlanInvalid()
+	}
+	inputs := make([]AssetInput, len(record.Sources))
+	for i, source := range record.Sources {
+		inputs[i] = source.Input
+	}
+	source, err := s.CaptureAssetBundle(ctx, origin, inputs)
+	if err != nil {
+		return nil, err
+	}
+	retained, err := s.CaptureAssetBundle(ctx, origin, []AssetInput{{Path: "native-plan.json", Mode: 0600, Data: raw}})
+	if err != nil {
+		return nil, err
+	}
+	return &NativePlanBinding{Version: 1, SHA256: sha, Source: source, Record: retained}, nil
+}
+
+func (s *SQLiteStore) linkNativePlan(ctx context.Context, tx *sql.Tx, run *Run, snap Snapshot) error {
+	if err := nativePlanMarkers(run, snap); err != nil {
+		return err
+	}
+	if snap.NativePlan == nil {
+		return nil
+	}
+	for _, bundle := range []*AssetBundle{snap.NativePlan.Source, snap.NativePlan.Record} {
+		if err := s.VerifyAssetBundle(bundle); err != nil {
+			return err
+		}
+		raw, _ := json.Marshal(bundle)
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO helper_assets(origin_id,id,manifest) VALUES(?,?,?)", bundle.OriginID, bundle.ID, raw); err != nil {
+			return err
+		}
+		var retained []byte
+		if err := tx.QueryRowContext(ctx, "SELECT manifest FROM helper_assets WHERE origin_id=? AND id=?", bundle.OriginID, bundle.ID).Scan(&retained); err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, retained) {
+			return nativePlanInvalid()
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO run_helper_assets(run_id,asset_origin,asset_id) VALUES(?,?,?)", run.ID, bundle.OriginID, bundle.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) readNativePlanBundle(bundle *AssetBundle) ([]AssetInput, error) {
+	name, err := s.AssetBundlePath(bundle)
+	if err != nil {
+		return nil, nativePlanInvalid()
+	}
+	before, err := os.Lstat(name)
+	if err != nil {
+		return nil, nativePlanInvalid()
+	}
+	root, err := os.OpenRoot(name)
+	if err != nil {
+		return nil, nativePlanInvalid()
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(before, opened) {
+		return nil, nativePlanInvalid()
+	}
+	inputs := make([]AssetInput, 0, len(bundle.Entries))
+	for _, entry := range bundle.Entries {
+		input := AssetInput{Path: entry.Path, Mode: fs.FileMode(entry.Mode)}
+		if entry.Kind == "directory" {
+			input.Mode |= fs.ModeDir
+		} else {
+			if err := noSymlinkComponents(root, entry.Path); err != nil {
+				return nil, nativePlanInvalid()
+			}
+			input.Data, err = readRegularAsset(root, entry.Path, entry.Size+1)
+			if err != nil || int64(len(input.Data)) != entry.Size || digestBytes(input.Data) != entry.SHA256 {
+				return nil, nativePlanInvalid()
+			}
+		}
+		inputs = append(inputs, input)
+	}
+	return inputs, nil
+}
+
+func (s *SQLiteStore) restoreNativePlan(ctx context.Context, binding *NativePlanBinding) (*NativePlanCapture, nativePlanStorageRecord, error) {
+	var record nativePlanStorageRecord
+	if binding == nil || binding.Source == nil || binding.Record == nil || len(binding.Record.Entries) != 1 {
+		return nil, record, nativePlanInvalid()
+	}
+	entry := binding.Record.Entries[0]
+	if entry.Path != "native-plan.json" || entry.Kind != "file" || entry.Mode != 0600 || entry.Size > maxNativePlanRecordBytes {
+		return nil, record, nativePlanInvalid()
+	}
+	retained, err := s.readNativePlanBundle(binding.Record)
+	if err != nil {
+		return nil, record, err
+	}
+	raw := retained[0].Data
+	if nativePlanStrictJSON(raw, &record) != nil || record.Version != 1 {
+		return nil, record, nativePlanInvalid()
+	}
+	var engine map[string]any
+	if len(record.Engine) > 1<<20 || nativePlanStrictJSON(record.Engine, &engine) != nil || engine == nil || nativePlanCredentialMaterial(engine) {
+		return nil, record, nativePlanInvalid()
+	}
+	canonical, err := json.Marshal(record)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return nil, record, nativePlanInvalid()
+	}
+	inputs, err := s.readNativePlanBundle(binding.Source)
+	if err != nil {
+		return nil, record, err
+	}
+	sources := make([]NativePlanSource, len(inputs))
+	for i, input := range inputs {
+		sources[i] = NativePlanSource{Classification: "nonsecret", Input: input}
+	}
+	capture, err := RestoreNativePlan(ctx, NativePlanRecord{Version: 1, Identity: record.Identity, Sources: sources, Selection: record.Selection})
+	if err != nil {
+		return nil, record, nativePlanInvalid()
+	}
+	return capture, record, nil
+}
+
+// loadNativePlanCheckpoint is SELECT/decode only. The ordinary Load path still
+// refuses bound records, so these primitives cannot activate Resume or Run.
+func (s *SQLiteStore) loadNativePlanCheckpoint(ctx context.Context, id string) (*Run, Snapshot, string, error) {
+	var b, p []byte
+	var generation int64
+	var owner, origin string
+	if err := s.db.QueryRowContext(ctx, "SELECT record,snapshot,generation,owner,origin_id FROM runs WHERE id=?", id).Scan(&b, &p, &generation, &owner, &origin); err != nil {
+		return nil, Snapshot{}, "", err
+	}
+	run, snap, err := decodeNativePlanCheckpoint(b, p, generation, owner, true)
+	if err != nil || run.ID != id {
+		return nil, snap, "", nativePlanInvalid()
+	}
+	return run, snap, origin, nil
+}
+
+// verifyNativePlan performs only owned reads and the configured engine's pure
+// verification. It never queues, restores, claims, invokes a factory or writes.
+func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier NativePlanVerifier) error {
+	run, snap, origin, err := s.loadNativePlanCheckpoint(ctx, id)
+	if err != nil {
+		return err
+	}
+	root, rootSnap, rootOrigin, err := s.loadNativePlanCheckpoint(ctx, origin)
+	if err != nil || rootOrigin != origin {
+		return nativePlanInvalid()
+	}
+	if snap.NativePlan == nil && rootSnap.NativePlan == nil {
+		return nil
+	} // Historical unbound records.
+	if verifier == nil || rootSnap.NativePlan == nil || root.NativePlanSHA != run.NativePlanSHA || rootSnap.ReusableInvocation != nil {
+		return nativePlanInvalid()
+	}
+	capture, record, err := s.restoreNativePlan(ctx, rootSnap.NativePlan)
+	if err != nil {
+		return err
+	}
+	closure, err := nativePlanClosure(ctx, capture.files, record.Entry)
+	if err != nil || root.WorkflowRef != record.Entry {
+		return nativePlanInvalid()
+	}
+	plan, err := capture.Inspect(ctx, record.Entry)
+	if err != nil {
+		return nativePlanInvalid()
+	}
+	for _, task := range plan.Tasks {
+		if task.Reason != "" {
+			return nativePlanInvalid()
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id FROM runs WHERE id=? OR origin_id=? ORDER BY rowid", origin, origin)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var member string
+		if err := rows.Scan(&member); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, member)
+		if len(ids) > MaxHelperFiles {
+			rows.Close()
+			return nativePlanInvalid()
+		}
+	}
+	err = rows.Err()
+	closeErr := rows.Close()
+	if err != nil || closeErr != nil {
+		return nativePlanInvalid()
+	}
+	type checkpoint struct {
+		run  *Run
+		snap Snapshot
+	}
+	members := map[string]checkpoint{}
+	for _, member := range ids {
+		r, snap, memberOrigin, err := s.loadNativePlanCheckpoint(ctx, member)
+		if err != nil || memberOrigin != origin || r.NativePlanSHA != root.NativePlanSHA || actionHash(snap.NativePlan) != actionHash(rootSnap.NativePlan) || nativeString(snap.Metadata, "origin_run_id") != origin {
+			return nativePlanInvalid()
+		}
+		for _, bundle := range []*AssetBundle{rootSnap.NativePlan.Source, rootSnap.NativePlan.Record} {
+			var raw []byte
+			if err := s.db.QueryRowContext(ctx, `SELECT a.manifest FROM helper_assets a JOIN run_helper_assets r ON r.asset_origin=a.origin_id AND r.asset_id=a.id WHERE r.run_id=? AND a.origin_id=? AND a.id=?`, member, origin, bundle.ID).Scan(&raw); err != nil {
+				return nativePlanInvalid()
+			}
+			expected, _ := json.Marshal(bundle)
+			if !bytes.Equal(raw, expected) {
+				return nativePlanInvalid()
+			}
+		}
+		members[member] = checkpoint{r, snap}
+	}
+	if _, ok := members[id]; !ok {
+		return nativePlanInvalid()
+	}
+	for _, member := range ids {
+		c := members[member]
+		if ctx.Err() != nil {
+			return nativePlanInvalid()
+		}
+		var expected map[string]any
+		if member == origin {
+			expected, err = resolveInputs(closure[record.Entry].On.WorkflowCall, record.Selection.Inputs, nil)
+		} else {
+			call := c.snap.ReusableInvocation
+			if call == nil || call.Iteration != 0 {
+				return nativePlanInvalid()
+			}
+			parent, ok := members[call.ParentRunID]
+			if !ok || closure[parent.run.WorkflowRef] == nil {
+				return nativePlanInvalid()
+			}
+			job, ok := closure[parent.run.WorkflowRef].Jobs[call.JobID]
+			ref, refErr := CanonicalLocalRef(job.Uses)
+			if !ok || refErr != nil || ref != c.run.WorkflowRef || job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Secrets != nil || closure[ref] == nil {
+				return nativePlanInvalid()
+			}
+			var supplied any
+			supplied, err = renderNativePlanValue(job.With, parent.snap.Inputs)
+			args, ok := supplied.(map[string]any)
+			if err != nil || !ok {
+				return nativePlanInvalid()
+			}
+			expected, err = resolveInputs(closure[ref].On.WorkflowCall, args, nil)
+			seen := map[string]bool{member: true}
+			for ancestor := call.ParentRunID; ancestor != origin; {
+				p, ok := members[ancestor]
+				if !ok || seen[ancestor] || len(seen) > maxReusableWorkflowDepth || p.snap.ReusableInvocation == nil {
+					return nativePlanInvalid()
+				}
+				seen[ancestor] = true
+				ancestor = p.snap.ReusableInvocation.ParentRunID
+			}
+		}
+		if err != nil || !JSONValuesEqual(expected, c.snap.Inputs) {
+			return nativePlanInvalid()
+		}
+		if err := verifier.VerifyNativePlan(ctx, capture, bytes.Clone(record.Engine), *c.run, c.snap); err != nil {
+			return nativePlanInvalid()
+		}
+	}
+	return nil
+}

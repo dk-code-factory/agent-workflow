@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -30,6 +31,7 @@ type reusableInvocation struct {
 // Snapshot is the admitted definition closure and nonsecret execution context.
 // Credentials are resolved again on resume; values never belong here.
 type Snapshot struct {
+	NativePlan         *NativePlanBinding        `json:"native_plan,omitempty"`
 	ReusableInvocation *reusableInvocation       `json:"reusable_invocation,omitempty"`
 	SkillInputs        map[string]string         `json:"skill_inputs,omitempty"`
 	Package            *PackageBinding           `json:"package,omitempty"`
@@ -217,6 +219,9 @@ func (s *SQLiteStore) Admit(ctx context.Context, r *Run, snap Snapshot) error {
 	if err = s.linkHelperAssets(ctx, tx, r, snap); err != nil {
 		return err
 	}
+	if err = s.linkNativePlan(ctx, tx, r, snap); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO executions(run_id,generation,retry_uncertain,admitted,status,record) VALUES(?,?,0,?,?,?)", r.ID, r.Generation, time.Now().UTC().UnixNano(), r.Status, b); err != nil {
 		return err
 	}
@@ -308,6 +313,10 @@ func (s *SQLiteStore) Load(ctx context.Context, id string) (*Run, Snapshot, erro
 }
 
 func decodeCheckpoint(b, p []byte, generation int64, owner string) (*Run, Snapshot, error) {
+	return decodeNativePlanCheckpoint(b, p, generation, owner, false)
+}
+
+func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, inspectBound bool) (*Run, Snapshot, error) {
 	var snap Snapshot
 	r := Run{Generation: generation, Owner: owner}
 	if err := decodeJSONWithNumbers(b, &r); err != nil {
@@ -316,11 +325,27 @@ func decodeCheckpoint(b, p []byte, generation int64, owner string) (*Run, Snapsh
 	if err := decodeJSONWithNumbers(p, &snap); err != nil {
 		return nil, snap, err
 	}
+	if nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
+		if nativePlanStrictJSON(b, &r) != nil || nativePlanStrictJSON(p, &snap) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
+			return nil, snap, nativePlanInvalid()
+		}
+		canonicalRun, runErr := json.Marshal(r)
+		canonicalSnapshot, snapErr := json.Marshal(snap)
+		if runErr != nil || snapErr != nil || !bytes.Equal(b, canonicalRun) || !bytes.Equal(p, canonicalSnapshot) {
+			return nil, snap, nativePlanInvalid()
+		}
+	}
 	r.OriginID = nativeString(snap.Metadata, "origin_run_id")
 	if r.Version > 1 {
 		return nil, snap, fmt.Errorf("unsupported result version %d", r.Version)
 	}
-	if snap.Version != 1 {
+	if err := nativePlanMarkers(&r, snap); err != nil {
+		return nil, snap, err
+	}
+	if snap.NativePlan != nil && !inspectBound {
+		return nil, snap, fmt.Errorf("native_plan_execution_disabled")
+	}
+	if snap.Version != 1 && snap.Version != nativePlanSnapshotVersion {
 		return nil, snap, fmt.Errorf("unsupported snapshot version %d", snap.Version)
 	}
 	return &r, snap, nil
