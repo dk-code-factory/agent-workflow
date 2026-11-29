@@ -56,6 +56,7 @@ type RunStore interface {
 
 type Executor struct {
 	nativePlan *NativePlanExecution
+	nativePlanText *nativeBoundSkillText
 	ResolveSkillPackage        func(context.Context, SkillPackageReference) (*SkillSource, error)
 	Boundary                   ExecutionBoundary
 	ContainerGuardianDirectory string
@@ -93,6 +94,7 @@ type Executor struct {
 type RunRequest struct {
 	NativePlan *NativePlanExecution
 	nativePlanBinding *NativePlanBinding
+	nativeSkillText *nativePlanSkillTextContext
 	reusable          *reusableInvocation
 	SkillSources      map[string]*SkillSource
 	skillInputs       map[string]string
@@ -299,6 +301,11 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	inputs, err := resolveInputs(w.On.WorkflowCall, req.Inputs, req.Secrets)
 	if err != nil {
 		return nil, err
+	}
+	if req.NativePlan!=nil && req.nativeSkillText==nil {
+		if e.nativePlanText==nil {e.nativePlanText=newNativeBoundSkillText(ctx)}
+		req.nativeSkillText,err=e.nativePlanText.newContext(inputs)
+		if err!=nil{return nil,err}
 	}
 	run := existing
 	if run == nil {
@@ -616,7 +623,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.FailureClass = classifyFailure(err)
 		return out
 	}
-	ec := expressionContext{Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
+	ec := expressionContext{skillText:req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}

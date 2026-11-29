@@ -458,7 +458,12 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 	// Only bound execution owns immutable captured sources. Its occurrences retain
 	// detached headers against one request table; ordinary admission stays full.
 	var boundBindings *nativeBoundSkillBindings
-	if e.nativePlan != nil { boundBindings=&nativeBoundSkillBindings{table:&NativePlanSkillBindings{},keys:map[string]string{}} }
+	if e.nativePlan != nil {
+		boundBindings=&nativeBoundSkillBindings{table:&NativePlanSkillBindings{},keys:map[string]string{}}
+		if e.nativePlanText==nil {e.nativePlanText=newNativeBoundSkillText(ctx)}
+		req.nativeSkillText,err=e.nativePlanText.newContext(entryInputs)
+		if err!=nil{return err}
+	}
 	return admitSkillSteps(all, canonical, sources, entryInputs, func() bool {
 		_, ok := e.Agents.(SkillTaskRunner)
 		return ok
@@ -467,7 +472,7 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 		if boundBindings!=nil {return boundBindings.capture(ctx,source,selection,persist,capture)}
 		return capture()
 	}, func(step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, inputs map[string]any) (Step, error) {
-		return e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: inputs}, req.Secrets)
+		return e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: inputs, skillText:req.nativeSkillText}, req.Secrets)
 	})
 }
 
@@ -625,9 +630,7 @@ func skillBinding(source *SkillSource, bundle *AssetBundle) *SkillBinding {
 }
 
 func (e *Executor) admitSkillInvocation(ctx context.Context, step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, expressionCtx expressionContext, secrets map[string]string) (Step, error) {
-	plan, err := buildSkillInvocation(step, w, binding, selection, expressionCtx, func() (string, error) {
-		return skillInvocationWorkspace(e.WorkspaceDir, step, expressionCtx)
-	})
+	plan, err := e.buildAdmittedSkillInvocation(step,w,binding,selection,expressionCtx)
 	if err != nil {
 		return step, err
 	}

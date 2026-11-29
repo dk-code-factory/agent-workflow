@@ -55,6 +55,7 @@ type nativeSnapshotStep struct {
  Step
  Skill *nativeSnapshotSkill `json:"skill,omitempty"`
  SkillAdmissions map[string]string `json:"skill_admissions,omitempty"`
+ WithStrings map[string]string `json:"with_text,omitempty"`
  Definition string `json:"agent_definition,omitempty"`
  Definitions map[string]string `json:"agent_definitions,omitempty"`
  OnResult []nativeSnapshotStep `json:"onResult,omitempty"`
@@ -121,8 +122,21 @@ func (b *nativeSnapshotBuilder) steps(src []Step,depth int) ([]nativeSnapshotSte
 
   if s.Skill!=nil {
    id,err:=b.binding(s.Skill.Binding);if err!=nil{return nil,err}
-   invocation:=*s.Skill;invocation.Binding=SkillBinding{}
-   n.Skill=&nativeSnapshotSkill{SkillInvocation:invocation,BindingReference:id}
+   invocation:=cloneNativeSnapshotSkill(s.Skill);invocation.Binding=SkillBinding{}
+   if err:=nativeSnapshotSkillStrings(invocation,b.text);err!=nil{return nil,err}
+   n.Skill=&nativeSnapshotSkill{SkillInvocation:*invocation,BindingReference:id}
+   // Admission pins these values from the selected invocation. They share
+   // exactly the same text refs instead of expanding the values again in With.
+   if s.With!=nil {
+    n.Step.With=map[string]any{};for key,value:=range s.With{n.Step.With[key]=value}
+    for _,key:=range []string{"workspace","model"} {
+     if value,ok:=s.With[key].(string);ok {
+      ref,err:=b.text(value);if err!=nil{return nil,err}
+      if n.WithStrings==nil{n.WithStrings=map[string]string{}}
+      n.WithStrings[key]=ref;delete(n.Step.With,key)
+     }
+    }
+   }
   }
   if s.SkillAdmissions!=nil {
    n.SkillAdmissions=map[string]string{}
@@ -204,7 +218,18 @@ func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow,error) {
   if n.Skill!=nil {
    if n.Skill.SkillInvocation.Binding.Assets!=nil||n.Skill.SkillInvocation.Binding.Name!=""||n.Skill.SkillInvocation.Binding.Entry!=""||n.Skill.SkillInvocation.Binding.SourceDigest!=""||n.Skill.SkillInvocation.Binding.Version!=0{return nil,nativePlanInvalid()}
    binding,err:=d.Skills.reference(n.Skill.BindingReference);if err!=nil{return nil,nativePlanInvalid()}
-   invocation:=cloneNativeSnapshotSkill(&n.Skill.SkillInvocation);invocation.Binding=*binding;s.Skill=invocation
+   invocation:=cloneNativeSnapshotSkill(&n.Skill.SkillInvocation)
+   if err:=nativeSnapshotSkillStrings(invocation,func(id string)(string,error){value,ok:=d.Text[id];if !ok{return "",nativePlanInvalid()};return value,nil});err!=nil{return nil,err}
+   invocation.Binding=*binding;s.Skill=invocation
+  }
+  if n.WithStrings!=nil {
+   if s.Skill==nil{return nil,nativePlanInvalid()}
+   copy:=map[string]any{};for key,value:=range s.With{copy[key]=value};s.With=copy
+   for key,id:=range n.WithStrings {
+    if key!="workspace"&&key!="model"{return nil,nativePlanInvalid()}
+    if _,exists:=s.With[key];exists{return nil,nativePlanInvalid()}
+    value,ok:=d.Text[id];if !ok{return nil,nativePlanInvalid()};s.With[key]=value
+   }
   }
   if n.SkillAdmissions!=nil {
    s.SkillAdmissions=map[string]*SkillBinding{}

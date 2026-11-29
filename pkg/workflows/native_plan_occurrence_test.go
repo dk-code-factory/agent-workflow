@@ -337,7 +337,7 @@ func TestNativePlanCalledSkillsShareTextOwnerWithFreshInputScopes(t *testing.T) 
 			if variant == "request-budget" {
 				materialization.skillText.remaining = 2000
 			}
-			plan, err := nativePlanOccurrences(t.Context(), all, files, entry, resolved, map[string]*SkillSource{"selected": source}, "/workspace", nil, materialization)
+			plan, err := nativePlanOccurrences(t.Context(), all, files, entry, resolved, inputs, map[string]*SkillSource{"selected": source}, "/workspace", nil, materialization)
 			if err != nil || plan == nil || len(plan.Tasks) != 5 {
 				t.Fatal("called selected occurrences disappeared", plan, err)
 			}

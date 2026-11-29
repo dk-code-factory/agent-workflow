@@ -95,6 +95,8 @@ func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, orig
 	}
 	projections := newNativePlanSkillProjections()
 	bindings := &NativePlanSkillBindings{}
+	text,err:=newNativePlanSkillText(ctx).newContext(inputs)
+	if err!=nil{return nil,nil,err}
 	err = admitSkillSteps(all, entry, sources, inputs, func() bool { return true }, func(source *SkillSource, selection *SkillSelection, _ bool) (*SkillBinding, error) {
 		binding, err := projections.binding(ctx, source, selection)
 		if err != nil { return nil, err }
@@ -107,9 +109,11 @@ func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, orig
 		if !filepath.IsAbs(workspace) || filepath.Clean(workspace) != workspace {
 			return step, nativePlanInvalid()
 		}
-		ec := expressionContext{Inputs: inputs}
+		ec := expressionContext{Inputs: inputs, skillText:text}
 		plan, err := buildSkillInvocation(step, w, binding, selection, ec, func() (string, error) {
-			return skillInvocationWorkspace(workspace, step, ec)
+			declared:=""
+			if authored,exists:=step.With["workspace"];exists&&authored!=nil {var ok bool;declared,ok=authored.(string);if !ok||containsExpression(declared){return "",nativePlanInvalid()}}
+			return text.workspace(workspace,declared)
 		})
 		if err != nil {
 			return step, err

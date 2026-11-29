@@ -252,7 +252,13 @@ bindings in steps and catalog/callee admissions use the same compact asset table
 and exact manifest references rather than repeating complete entry arrays.
 Hydrated occurrence headers and controls are detached; asset consumers, control
 hashes and ordinary worker JSON receive the full verified manifest. The bound
-executor retains compact views during admission as well as storage. Actual-engine
+executor retains compact views during admission as well as storage. Selected
+invocation text, child/resource text and pinned workspace/model values in With
+also reference the existing immutable text table. Bound admission has one
+construction owner with separate immutable-input contexts for root and called
+invocations; concurrent construction is serialized without holding that lock
+across runtime preflight or storage. Ordinary unbound admission stays unchanged.
+Actual-engine
 verification compares their full source-derived values. Missing, conflicting,
 unused or noncanonical references are rejected before execution. The actual
 compact graph is checked before JSON encoding against a 256 MiB conservative
