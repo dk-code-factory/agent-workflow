@@ -405,6 +405,25 @@ The private attempt marker is installed before task data can reach the SDK.
 Only the private original-message terminal checkpoint and existing completion
 transaction can settle it. An unknown SDK callback is held rather than replayed.
 
+The source-only SDK effect-recovery fixtures extend these controls through the
+same durable engine and, when selected, the owned network-none container relay.
+`TestSDKManagedProductionEngineExternalEffectRecoveryHold` plans two external
+callbacks in one native response. The first callback writes an exclusive owned
+marker and commits its result. The second writes another marker, then either
+loses its reply or waits for cancellation while that reply is still pending.
+Both cases require an uncertain second receipt, the original 16/5 known charge,
+one remaining worker allowance, and a held original attempt. SQLite reopen and
+a new execution owner must preserve the exact session, mailbox, start time,
+completed result, uncertain receipt and usage. A separate scheduler witness
+proves progress while the held worker performs no new API request or effect.
+
+`TestSDKManagedProductionEngineStreamRecoveryHold` supplies the existing missing
+final-delta and trailing unapproved `Bash` stimuli through that same engine path.
+Neither may dispatch a callback, write a marker or admit queued work after
+SQLite reopen. These four cases are selected by both managed conformance targets;
+they are unrun source at this checkpoint. They do not establish successful
+nonterminal SDK recovery, OS crash durability or live-provider conformance.
+
 The public YAML `agent/run` test exercises both adapters through the ordinary
 `Runner.RunTurn` entry, including continuation by the original agent reference.
 It retains one worker and native session, two original messages and complete
@@ -471,6 +490,7 @@ credentials or run publication/release scenarios. Native CI runs the SDK arms;
 the custom Codex source build remains an explicit separately prepared artifact.
 The tests live in [managed_conversation_test.go](../pkg/clirunner/managed_conversation_test.go),
 [sdk_managed_engine_test.go](../pkg/clirunner/sdk_managed_engine_test.go),
+[sdk_managed_effect_recovery_test.go](../pkg/clirunner/sdk_managed_effect_recovery_test.go),
 [sdk_managed_terminal_test.go](../pkg/clirunner/sdk_managed_terminal_test.go),
 [sdk_broker_boundary_test.go](../pkg/clirunner/sdk_broker_boundary_test.go) and
 [managed_task_attempt_test.go](../pkg/workflows/managed_task_attempt_test.go).
