@@ -191,6 +191,11 @@ func managedFixtureOwnedContainers(check context.Context, binding runtimeexec.Bi
 		if record.LogicalID != binding.LogicalID || record.Container == nil {
 			continue
 		}
+		// Earlier generations were individually reconciled before restart. They
+		// cannot provide current evidence; uncleared or foreign rows still fail.
+		if binding.RunID != "" && binding.LogicalID != "" && record.RunID == binding.RunID && record.Generation > 0 && record.Generation < binding.Generation && record.Kind == "container" && record.State == "cleaned" {
+			continue
+		}
 		owner := record.Container
 		if binding.RunID == "" || binding.LogicalID == "" || record.RunID != binding.RunID || record.Generation != binding.Generation || record.Kind != "container" || record.ID == "" || len(record.Token) != 32 || strings.Trim(record.Token, "0123456789abcdef") != "" || len(owner.ID) != 64 || strings.Trim(owner.ID, "0123456789abcdef") != "" || owner.Name != "agent-workflow-"+record.ID || owner.Identity == "" {
 			return nil, fmt.Errorf("fixture container record has no exact current owner")
@@ -276,7 +281,7 @@ func killOwnedManagedContainerFixture(t *testing.T, identity *ManagedCodexBuildI
 			t.Fatal(err)
 		}
 		for ctx.Err() == nil {
-			running, err := containerapi.Running(ctx, owner)
+			running, err := managedFixtureContainerRunning(ctx, owner)
 			if err != nil {
 				t.Fatal("container loss remains unknown", err)
 			}
@@ -293,4 +298,18 @@ func killOwnedManagedContainerFixture(t *testing.T, identity *ManagedCodexBuildI
 	}
 	t.Fatal("original owned container not found")
 	return 0
+}
+
+// Removal can race Running's final state query after its ownership inspection.
+// Only a fresh exact-owner absence proof resolves that failed query as stopped.
+func managedFixtureContainerRunning(check context.Context, owner containerapi.Owner) (bool, error) {
+	running, err := containerapi.Running(check, owner)
+	if err == nil {
+		return running, nil
+	}
+	_, exists, inspectErr := containerapi.Inspect(check, owner)
+	if inspectErr == nil && !exists {
+		return false, nil
+	}
+	return false, errors.Join(err, inspectErr)
 }
