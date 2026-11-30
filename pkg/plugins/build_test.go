@@ -671,7 +671,7 @@ func TestBuildRelocatedReadonlyLauncherUsesPackageBootstrap(t *testing.T) {
 	if err := os.Chmod(filepath.Join(tools, "gh"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	cache := filepath.Join(t.TempDir(), "cache")
+	cache := filepath.Join(canonicalPluginTempDir(t), "cache")
 	cmd := exec.Command(python, filepath.Join(root, "scripts/agent-workflow"), "check")
 	cmd.Dir = hostile
 	cmd.Env = append(os.Environ(), "PATH="+tools, "PYTHONPATH="+hostile, "XDG_CACHE_HOME="+cache)

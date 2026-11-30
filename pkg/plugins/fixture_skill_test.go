@@ -27,7 +27,7 @@ const fixtureSkillConsumption = `        skill-events:
 
 func fixtureSkillProject(t *testing.T, provider, arguments, operations, expect string) string {
 	t.Helper()
-	directory := t.TempDir()
+	directory := canonicalPluginTempDir(t)
 	put(t, directory, "SKILL.md", "---\nname: probe\ndescription: Synthetic selected skill.\n---\nRetain these exact original bytes.\n")
 	workflow := `on: {workflow_call: {inputs: {selected: {type: skill, required: true}}}}
 jobs:

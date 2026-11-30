@@ -102,7 +102,7 @@ func TestDispatcherGeneratedBothHostRoutesAndIsolatedBootstrap(t *testing.T) {
 			engineArgs := []string{"plugin", "dispatch", "--plugin-root", root, "--workspace", hostile, "--request-id", "original", "--request-file", "REQUEST.json", "demo"}
 			args := append([]string{"-I", "-S", "-B", filepath.Join(root, "scripts/agent-workflow"), "exec", "--candidate-archive", archive, "--sha256", digest, "--"}, engineArgs...)
 			cmd := exec.CommandContext(ctx, python, args...)
-			cmd.Dir, cmd.Env = hostile, append(os.Environ(), "PATH="+tools, "PYTHONPATH="+hostile, "PYTHONHOME="+hostile, "XDG_CACHE_HOME="+t.TempDir(), "AGENT_WORKFLOW_DISPATCH_PYTHON=/foreign/interpreter")
+			cmd.Dir, cmd.Env = hostile, append(os.Environ(), "PATH="+tools, "PYTHONPATH="+hostile, "PYTHONHOME="+hostile, "XDG_CACHE_HOME="+canonicalPluginTempDir(t), "AGENT_WORKFLOW_DISPATCH_PYTHON=/foreign/interpreter")
 			var out, diagnostic bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &diagnostic
 			err = cmd.Run()
