@@ -61,7 +61,7 @@ def run_pattern(names):
 
 
 def run_selected(names, package=PACKAGE):
-    timeout = '90m' if package == './pkg/workflows' else '60m'
+    timeout = '120m' if package == './pkg/workflows' else '60m'
     return subprocess.run(['go', 'test', '-race', '-timeout', timeout, package,
                            '-run', run_pattern(names), '-count=1'], cwd=ROOT).returncode
 

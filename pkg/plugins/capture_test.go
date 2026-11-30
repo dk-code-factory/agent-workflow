@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -300,14 +302,35 @@ func TestCaptureDigestEncodingV1(t *testing.T) {
 }
 
 func TestCaptureRejectsNonUTF8Paths(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture requires a filesystem accepting non-UTF-8 path bytes")
-	}
-	root, _, _ := capturedFixture(t)
-	put(t, root, "assets/\xff", "ambiguous JSON path")
-	if p, err := Capture(root); err == nil || p != nil {
-		t.Fatalf("exported a non-UTF-8 manifest path: %+v, %v", p, err)
-	}
+	t.Run("manifest", func(t *testing.T) {
+		root, _, _ := capturedFixture(t)
+		descriptor, captured, err := loadCaptured(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// macOS rejects these filename bytes before Capture can read them. Feed
+		// the same captured path into the manifest boundary on every platform.
+		captured.files["assets/\xff"] = file{data: []byte("ambiguous JSON path"), mode: 0644}
+		if p, err := newCapturedPackage(descriptor, captured); err == nil || p != nil || !strings.Contains(err.Error(), "UTF-8") {
+			t.Fatalf("exported a non-UTF-8 manifest path: %+v, %v", p, err)
+		}
+	})
+	t.Run("filesystem", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fixture requires a filesystem accepting non-UTF-8 path bytes")
+		}
+		root, _, _ := capturedFixture(t)
+		err := os.WriteFile(filepath.Join(root, "assets/\xff"), []byte("ambiguous JSON path"), 0644)
+		if errors.Is(err, syscall.EILSEQ) {
+			t.Skip("filesystem rejects non-UTF-8 path bytes; manifest rejection is covered separately")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, err := Capture(root); err == nil || p != nil {
+			t.Fatalf("exported a non-UTF-8 manifest path: %+v, %v", p, err)
+		}
+	})
 }
 
 func TestCapturePersistentStateDeclarationsStaySymbolic(t *testing.T) {

@@ -795,6 +795,10 @@ jobs:
 	}
 	inputs := map[string]any{"request": ".git/request.json"}
 	switch scenario {
+	case "defaults":
+		// The authored stages reuse one retained CI window across cycles.
+		// Match its fixture window to the outer sixty-minute test budget.
+		inputs["ci"] = map[string]any{"timeout_seconds": 3600}
 	case "empty":
 		inputs["settings"] = map[string]any{"scope": "fixture-settings"}
 		inputs["tasks"] = []any{}
@@ -901,8 +905,8 @@ jobs:
 	serveWorkers(t, manager)
 	budget := 20 * time.Minute
 	if scenario == "defaults" {
-		// The complete default plan needs more time than the custom selections.
-		budget = 40 * time.Minute
+		// The full sequential authored workflow includes coverage after its stages.
+		budget = 60 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()

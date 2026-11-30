@@ -98,12 +98,12 @@ class PRFixRaceTests(unittest.TestCase):
                 executions = [command for command in commands if '-run' in command]
                 self.assertEqual(len(executions), 2 if selection == ['--all'] else 1)
                 self.assertTrue(all('-race' in command and '-count=1' in command
-                                    and '90m' in command for command in executions))
+                                    and '120m' in command for command in executions))
 
 
 class MakeTestTargetTests(unittest.TestCase):
     portable_command = '-B -m unittest discover -s examples/pr-fix/tests -p test_*.py -v'
-    workflow_command = 'test -race -timeout 90m ./pkg/workflows'
+    workflow_command = 'test -race -timeout 120m ./pkg/workflows'
     shard_command = 'scripts/prfix_race.py --all --shards 4'
 
     def run_target(self, packages, discovery_exit=0, test_exit=0,
@@ -117,7 +117,7 @@ printf 'go %s\\n' "$*" >> "$RUN_CALLS"
 case "$1" in
     list) printf '%s' "$DISCOVERED_PACKAGES"; exit "$DISCOVERY_EXIT" ;;
     test)
-        if [ "$*" = "test -race -timeout 90m ./pkg/workflows" ]; then exit "$WORKFLOW_TEST_EXIT"; fi
+        if [ "$*" = "test -race -timeout 120m ./pkg/workflows" ]; then exit "$WORKFLOW_TEST_EXIT"; fi
         exit "$TEST_EXIT" ;;
 esac
 exit 1

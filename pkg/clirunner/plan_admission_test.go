@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -291,7 +292,14 @@ func TestInspectPlanUnsafeIdentityErrorsContainNoValuesOrDigests(t *testing.T) {
 
 func TestPlanConfigCaptureRetainsFileLoaderInheritance(t *testing.T) {
 	request := nativePlanFixture()
-	replacePlanSource(&request, request.Config, func(s string) string { return "execution: {mode: local, cleanup: strict}\n" + s })
+	cleanup := "strict"
+	if runtime.GOOS == "darwin" {
+		// Local strict cleanup is deliberately unsupported on macOS.
+		cleanup = "process-group"
+	}
+	replacePlanSource(&request, request.Config, func(s string) string {
+		return fmt.Sprintf("execution: {mode: local, cleanup: %s}\n", cleanup) + s
+	})
 	root := t.TempDir()
 	for _, source := range request.Sources {
 		if source.Input.Path != request.Config && source.Input.Path != "role.md" {
@@ -311,7 +319,7 @@ func TestPlanConfigCaptureRetainsFileLoaderInheritance(t *testing.T) {
 	}
 	for _, candidate := range report.Roles {
 		role := loaded.Agents[candidate.Role]
-		if !reflect.DeepEqual(candidate.Execution, role.Execution) || candidate.Model != role.Model || candidate.ToolsSpecified != (role.Tools != nil) {
+		if role.Execution.Mode != "local" || role.Execution.Cleanup != cleanup || !reflect.DeepEqual(candidate.Execution, role.Execution) || candidate.Model != role.Model || candidate.ToolsSpecified != (role.Tools != nil) {
 			t.Fatal("memory/file admission controls disagree", candidate, role)
 		}
 	}

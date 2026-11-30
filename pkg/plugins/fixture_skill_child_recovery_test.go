@@ -659,7 +659,7 @@ jobs:
     with: {supplied: '${{ item.source }}', task: '${{ item }}'}
     for-each: {items: '${{ inputs.tasks }}', key: item.id}
 `)
-	second := t.TempDir()
+	second := canonicalPluginTempDir(t)
 	put(t, second, "SKILL.md", "---\nname: probe\ndescription: Separate source.\n---\nSecond original entry.\n")
 	put(t, second, "reference.txt", "Separate retained child reference.\n")
 	original := map[string]string{}

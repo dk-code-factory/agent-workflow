@@ -72,7 +72,7 @@ func reopenSkillFixture(t *testing.T, engine *fixtureEngine) {
 func TestPluginFixtureSkillPackageInputs(t *testing.T) {
 	for _, variant := range []string{"valid", "digest", "relative", "unknown", "symlink", "resource"} {
 		t.Run(variant, func(t *testing.T) {
-			packageRoot := filepath.Join(t.TempDir(), "package")
+			packageRoot := filepath.Join(canonicalPluginTempDir(t), "package")
 			if err := Init(packageRoot, "probe", "1.2.3", ""); err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +154,7 @@ jobs:
 func reusableSkillProject(t *testing.T, kind string) (string, []string, map[string]string) {
 	t.Helper()
 	root := fixtureSkillProject(t, "claude-sdk", "exact", "", "{state: succeeded, invocation-count: 6}")
-	first, second := t.TempDir(), t.TempDir()
+	first, second := canonicalPluginTempDir(t), canonicalPluginTempDir(t)
 	for i, directory := range []string{first, second} {
 		put(t, directory, "SKILL.md", fmt.Sprintf("---\nname: probe\ndescription: Source %d.\n---\nOriginal source %d.\n", i, i))
 	}
@@ -169,7 +169,7 @@ func reusableSkillProject(t *testing.T, kind string) (string, []string, map[stri
 		original[argument] = string(data)
 	}
 	if kind == "package" {
-		packageRoot := filepath.Join(t.TempDir(), "package")
+		packageRoot := filepath.Join(canonicalPluginTempDir(t), "package")
 		if err := Init(packageRoot, "probe", "1.2.3", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestPluginFixtureSkillReusableInvalidSelectionBeforeSelectedClaim(t *testin
 			if variant == "catalog" {
 				text = strings.Replace(text, `"role":"review"`, `"role":"unknown"`, 1)
 			} else {
-				other := t.TempDir()
+				other := canonicalPluginTempDir(t)
 				put(t, other, "SKILL.md", "---\nname: probe\ndescription: Unadmitted.\n---\nDo not select these bytes.\n")
 				line := strings.SplitN(strings.SplitN(text, "    inputs: ", 2)[1], "\n", 2)[0]
 				var inputs map[string]any

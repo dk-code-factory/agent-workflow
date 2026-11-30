@@ -6,8 +6,9 @@ build:
 test: test-core
 	python3 scripts/prfix_race.py --all --shards 4
 # CI runs the PR-fix race shards in separate jobs to avoid resource contention.
+# Allow room for authored defaults and the remaining workflow tests.
 test-core: test-support
-	go test -race -timeout 90m ./pkg/workflows
+	go test -race -timeout 120m ./pkg/workflows
 # PR CI distributes the workflow package separately; release/local checks retain it.
 test-support: portable-prfix-test
 	@packages=$$(go list ./...) || exit $$?; \

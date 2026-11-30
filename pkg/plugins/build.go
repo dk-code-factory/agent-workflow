@@ -485,7 +485,7 @@ func finalizeBuildDirectory(root *os.Root, name string, expected fs.FileInfo, mo
 }
 
 func reserveBuildDirectory(name string, created *[]createdPath) error {
-	if err := os.Mkdir(name, 0700); err != nil {
+	if err := createBuildDirectory(name); err != nil {
 		return err
 	}
 	info, err := os.Lstat(name)

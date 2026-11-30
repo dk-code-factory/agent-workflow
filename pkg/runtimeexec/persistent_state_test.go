@@ -87,10 +87,19 @@ func TestPersistentStateBuildRequestReadWriteAndRejectsUnsafeBinds(t *testing.T)
 	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{home, root, opts.Workspace, directory("workspace/plugin"), opts.EngineState, directory("engine/plugin"), opts.State, lifetime, opts.Actions, link, filepath.Join(ancestorLink, "plugin"), file, filepath.Join(root, "missing"), directory("plugin-\xff"), directory("plugin-\xfe")} {
+	for _, bad := range []string{home, root, opts.Workspace, directory("workspace/plugin"), opts.EngineState, directory("engine/plugin"), opts.State, lifetime, opts.Actions, link, filepath.Join(ancestorLink, "plugin"), file, filepath.Join(root, "missing")} {
 		opts.PersistentState[0].Source = bad
 		if _, err := BuildRequest(opts, owner, lifetime); err == nil {
 			t.Errorf("accepted unsafe source %q", bad)
+		}
+	}
+	// Reject invalid UTF-8 before filesystem access: some filesystems cannot
+	// create these byte sequences as names in the first place.
+	for _, name := range []string{"plugin-\xff", "plugin-\xfe"} {
+		bad := filepath.Join(root, name)
+		opts.PersistentState[0].Source = bad
+		if _, err := BuildRequest(opts, owner, lifetime); err == nil || !strings.Contains(err.Error(), "source must be valid UTF-8") {
+			t.Errorf("invalid UTF-8 source %q did not reach source-byte validation: %v", bad, err)
 		}
 	}
 	opts.PersistentState[0].Source = source

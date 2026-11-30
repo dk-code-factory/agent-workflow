@@ -101,7 +101,9 @@ func TestUncertainResolutionDoesNotOverwriteReviewerReopening(t *testing.T) {
 	for _, retained := range []string{"dispatched", "unknown"} {
 		t.Run(retained, func(t *testing.T) {
 			root, base, req := fixture(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// This shared deadline covers initial preparation, uncertain resolution,
+			// stopped-engine setup and replacement preparation under race instrumentation.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 			req.Authorizations = map[string]Authorization{"iterate": {"publish", "Fix and publish this PR.", "chat:publish"}}
 			base.ev.Threads = []map[string]any{{"id": "thread", "isResolved": false}}
@@ -182,7 +184,11 @@ func TestUncertainResolutionDoesNotOverwriteReviewerReopening(t *testing.T) {
 			}
 			req.Run = plan.LogicalRun
 			req.Instructions += " Reassess the current thread."
-			if _, err := Prepare(ctx, root, provider, req); err == nil || !strings.Contains(err.Error(), "still uncertain") {
+			_, err = Prepare(ctx, root, provider, req)
+			if ctx.Err() != nil {
+				t.Fatal("replacement preparation exhausted the test budget", ctx.Err(), err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "still uncertain") {
 				t.Fatal("replacement cleared the uncertain publication barrier", err)
 			}
 			if err := l.db.QueryRowContext(ctx, "SELECT state FROM effects WHERE run=? AND id=?", plan.LogicalRun, intent.ID).Scan(&state); err != nil || state != retained {

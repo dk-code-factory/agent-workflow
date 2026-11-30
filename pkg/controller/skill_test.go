@@ -10,7 +10,11 @@ import (
 func TestSkillAdmissionRequestIDPinsCapturedBytes(t *testing.T) {
 	agent := &fakeAgent{started: make(chan struct{}, 2), release: make(chan struct{})}
 	s, client, _, _ := fixture(t, agent)
-	root := t.TempDir()
+	// Skill capture rejects symlinked ancestors, including macOS's /var alias.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	entry := filepath.Join(root, "SKILL.md")
 	if err := os.WriteFile(entry, []byte("---\nname: selected\ndescription: Fixture.\n---\noriginal"), 0600); err != nil {
 		t.Fatal(err)
