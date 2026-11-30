@@ -58,3 +58,17 @@ ui-pr-check: ui-flow-checker-test
 .PHONY: portable-prfix-test
 portable-prfix-test:
 	python3 -B -m unittest discover -s examples/pr-fix/tests -p 'test_*.py' -v
+
+# Local fake gateways only. Require the owned source-built artifact so the
+# custom Codex arms cannot silently skip and masquerade as cross-provider proof.
+.PHONY: managed-conformance
+managed-conformance:
+	@test -n "$$AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST" && test -f "$$AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST" || { echo 'Set AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST to the prepared source-build manifest' >&2; exit 1; }
+	AGENT_WORKFLOW_SDK_TEST=1 go test -race ./pkg/workflows ./pkg/clirunner -run '^TestManagedCodex|^TestManagedConversation|^TestManagedSDK|^TestSDKManaged|^TestSDKBrokerNativeStreamBoundaries$$|^TestManagedPublicAgentTaskNativeContinuation$$|^TestSDKMixedNative|^TestManagedAdmission' -count=1 -v
+
+.PHONY: managed-container-conformance
+managed-container-conformance:
+	@test -n "$$AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST" && test -f "$$AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST" || { echo 'Set AGENT_WORKFLOW_TEST_MANAGED_CODEX_MANIFEST to the current immutable native artifact' >&2; exit 1; }
+	@test -n "$$AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE" || { echo 'Set AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE to the owned pinned deterministic fixture image' >&2; exit 1; }
+	@test -n "$$AGENT_WORKFLOW_TEST_MANAGED_ALIASED_IMAGE" && test -n "$$AGENT_WORKFLOW_TEST_MANAGED_WRONG_LABEL_IMAGE" || { echo 'Set the owned aliased-native and wrong-build-label negative image IDs from the fixture receipt' >&2; exit 1; }
+	AGENT_WORKFLOW_SDK_TEST=1 go test -race -timeout 120m ./pkg/clirunner -run '^TestManagedConversation|^TestManagedPublicAgentTaskNativeContinuation$$|^TestManagedCodexProductionEngine|^TestManagedCodexFreshRepair|^TestManagedSDKFreshRepair|^TestManagedCodex(OriginalMessage|CancelledBatch|ForeignRawCall|Terminal|Unknown|KnownDenial)|^TestManagedCodexContainer|^TestSDKManagedProductionEngine|^TestSDKManagedTerminal|^TestSDKManagedKnownTerminal' -count=1 -v

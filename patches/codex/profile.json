@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "enabled": false,
-  "status": "pending-final-review-local-and-container-conformance",
+  "enabled": true,
+  "status": "candidate",
   "protocol": "agent-workflow-codex-managed/1",
   "upstream_tag": "rust-v0.167.1",
   "upstream_sha": "0a94398fa60c4fac0e7659e4213a0a36e613dd46",
