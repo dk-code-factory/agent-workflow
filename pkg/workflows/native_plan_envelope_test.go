@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,6 +226,15 @@ func recaptureEnvelopeFixture(t *testing.T, req *RunRequest, engine *envelopeExe
 }
 
 func TestNativeEnvelopeUnchangedConsumerHelperSecretReferencesAndAmbientCallbacks(t *testing.T) {
+	for _, prepare := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prepare=%t", prepare), func(t *testing.T) {
+			testNativeEnvelopeConsumerHelper(t, prepare)
+		})
+	}
+}
+
+func testNativeEnvelopeConsumerHelper(t *testing.T, prepare bool) {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "clirunner", "testdata", "captured-consumer", "helper.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +257,16 @@ func TestNativeEnvelopeUnchangedConsumerHelperSecretReferencesAndAmbientCallback
 		factories++
 		return nil, errors.New("unrelated factory invoked")
 	}
-	run, err := e.Run(t.Context(), req)
+	var run *Run
+	if prepare {
+		run, err = e.Prepare(t.Context(), req)
+		if err != nil || run == nil || len(boundary.phases) != 0 {
+			t.Fatal("preparation invoked helper effects", run, err, boundary.phases)
+		}
+		run, err = e.Resume(t.Context(), run.ID, req.Secrets, false)
+	} else {
+		run, err = e.Run(t.Context(), req)
+	}
 	if err != nil || run == nil || run.Status != RunStatusSucceeded {
 		t.Fatal(run, err)
 	}
