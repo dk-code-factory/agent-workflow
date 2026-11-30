@@ -684,7 +684,7 @@ func TestBuildRelocatedReadonlyLauncherUsesPackageBootstrap(t *testing.T) {
 	}
 	// A local fake candidate verifies setup/exec without contacting any provider,
 	// host API or GitHub. A second exec must reuse the verified candidate cache.
-	archive, digest := fakeBuildEngine(t, python)
+	archive, digest := fakeBuildEngine(t, python, "0.2.2")
 	args := []string{filepath.Join(root, "scripts/agent-workflow"), "exec", "--candidate-archive", archive, "--sha256", digest, "--", "plugin", "run", "--plugin-root", root, "--workspace", hostile, "--request-id", "stable-request", "--input", `label="001"`, "demo"}
 	for i := 0; i < 2; i++ {
 		candidate := exec.Command(python, args...)
@@ -724,18 +724,18 @@ func TestBuildRelocatedReadonlyLauncherUsesPackageBootstrap(t *testing.T) {
 	}
 }
 
-func fakeBuildEngine(t *testing.T, python string) (string, string) {
+func fakeBuildEngine(t *testing.T, python, version string) (string, string) {
 	t.Helper()
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		t.Skip("unsupported fake candidate platform")
 	}
-	build := map[string]string{"version": "0.2.2", "os": runtime.GOOS, "arch": runtime.GOARCH, "commit": strings.Repeat("a", 40), "source_fingerprint": strings.Repeat("b", 64), "dirty": "true"}
+	build := map[string]string{"version": version, "os": runtime.GOOS, "arch": runtime.GOARCH, "commit": strings.Repeat("a", 40), "source_fingerprint": strings.Repeat("b", 64), "dirty": "true"}
 	metadata, _ := json.Marshal(build)
 	code := []byte("#!" + python + " -ISB\nimport json,os,sys\nif sys.argv[1:] == ['version']: print(" + fmt.Sprintf("%q", string(metadata)) + ")\nelse:\n print(json.dumps({'argv':sys.argv[1:],'python':os.environ.get('AGENT_WORKFLOW_DISPATCH_PYTHON')} if sys.argv[1:3] == ['plugin','dispatch'] else sys.argv[1:])); print('fake engine stderr',file=sys.stderr); sys.exit(7)\n")
 	var data bytes.Buffer
 	compressed := gzip.NewWriter(&data)
 	archive := tar.NewWriter(compressed)
-	prefix := fmt.Sprintf("agent-workflow-0.2.2-%s-%s/", runtime.GOOS, runtime.GOARCH)
+	prefix := fmt.Sprintf("agent-workflow-%s-%s-%s/", version, runtime.GOOS, runtime.GOARCH)
 	files := map[string]file{"build.json": {data: metadata, mode: 0644}}
 	for _, helper := range []string{"agent-workflow", "agent-workflow-runtime", "agent-workflow-guardian", "workflow-conformance"} {
 		files[helper] = file{data: code, mode: 0755}

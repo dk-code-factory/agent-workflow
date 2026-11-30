@@ -18,12 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
 func builtDispatcher(t *testing.T, source string, targets []string) string {
 	t.Helper()
-	root, _ := dispatcherFixture(t)
+	root, descriptor := dispatcherFixture(t)
+	descriptor.EngineVersion = buildinfo.Version
+	writeDispatcherDescriptor(t, root, descriptor)
 	put(t, root, "host/main.py", source)
 	put(t, root, "host/lib/writer.py", "from pathlib import Path\ndef write_config(root):\n    p=Path(root)/'writer.count'\n    p.write_text(str(int(p.read_text())+1) if p.exists() else '1')\n    (Path(root)/'config.json').write_text('{\"saved\":true}')\n")
 	if report := Check(root); !report.Passed {
@@ -95,7 +98,7 @@ func TestDispatcherGeneratedBothHostRoutesAndIsolatedBootstrap(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			archive, digest := fakeBuildEngine(t, python)
+			archive, digest := fakeBuildEngine(t, python, buildinfo.Version)
 			engineArgs := []string{"plugin", "dispatch", "--plugin-root", root, "--workspace", hostile, "--request-id", "original", "--request-file", "REQUEST.json", "demo"}
 			args := append([]string{"-I", "-S", "-B", filepath.Join(root, "scripts/agent-workflow"), "exec", "--candidate-archive", archive, "--sha256", digest, "--"}, engineArgs...)
 			cmd := exec.CommandContext(ctx, python, args...)
@@ -211,7 +214,7 @@ func TestDispatcherConsumerJournalOrderingAndReopen(t *testing.T) {
 					}
 					stageHash := sha256.Sum256(stage)
 					ordered = json.Unmarshal(stage, &staged) == nil && staged.ID == "original" && staged.Private == "exact-private-request" && json.Unmarshal(journal, &intentRecord) == nil && intentRecord.Scope == intent.Scope && intentRecord.DerivedDigest == p.Digest() && intentRecord.StagedDigest == hex.EncodeToString(stageHash[:]) && string(writer) == "1" && intent.DerivedRoot == derived && intent.DerivedDigest == p.Digest() && intent.Inputs["staged"] == filepath.Join(workspace, "request.json")
-					retained = &workflows.DispatchProjection{Version: 1, RunID: strings.Repeat("a", 32), Status: workflows.RunStatusQueued, Package: workflows.DispatchPackageIdentity{Name: "demo", Version: "1.0.0", EngineVersion: "0.2.2", Skill: "demo", Workflow: "workflows/main.yml", Digest: p.Digest(), HostDigest: intent.Scope.HostDigest}, Provenance: intent.Scope.Provenance()}
+					retained = &workflows.DispatchProjection{Version: 1, RunID: strings.Repeat("a", 32), Status: workflows.RunStatusQueued, Package: workflows.DispatchPackageIdentity{Name: "demo", Version: "1.0.0", EngineVersion: buildinfo.Version, Skill: "demo", Workflow: "workflows/main.yml", Digest: p.Digest(), HostDigest: intent.Scope.HostDigest}, Provenance: intent.Scope.Provenance()}
 					if boundary == "lost-ack" || boundary == "concurrent" {
 						return nil, fmt.Errorf("lost acknowledgement")
 					}

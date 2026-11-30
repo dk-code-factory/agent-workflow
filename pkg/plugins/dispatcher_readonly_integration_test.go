@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
 	"golang.org/x/sys/unix"
 )
@@ -282,7 +283,7 @@ func dispatcherReadOnlyNamespace(t *testing.T, fixture dispatcherReadOnlyFixture
 			t.Fatal(err)
 		}
 	}
-	archive, digest := fakeBuildEngine(t, fixture.Python)
+	archive, digest := fakeBuildEngine(t, fixture.Python, buildinfo.Version)
 	engineArgs := []string{"plugin", "dispatch", "--plugin-root", fixture.Root, "--workspace", fixture.Workspace, "--request-id", "original", "--request-file", "REQUEST.json", "demo"}
 	args := append([]string{"-I", "-S", "-B", filepath.Join(fixture.Root, "scripts/agent-workflow"), "exec", "--candidate-archive", archive, "--sha256", digest, "--"}, engineArgs...)
 	ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
