@@ -3,8 +3,53 @@ package plugins
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestDarwinBuildDirectoryFailureDiagnostics(t *testing.T) {
+	for _, scenario := range []string{"existing", "missing-parent", "permission"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := canonicalPluginTempDir(t)
+			name, want := filepath.Join(root, "output"), "File exists"
+			switch scenario {
+			case "existing":
+				if err := os.Mkdir(name, 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-parent":
+				name, want = filepath.Join(root, "missing", "output"), "No such file or directory"
+			case "permission":
+				if os.Geteuid() == 0 {
+					t.Skip("owner permission denial requires an unprivileged user")
+				}
+				parent := filepath.Join(root, "readonly")
+				if err := os.Mkdir(parent, 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(parent, 0700); err != nil {
+						t.Error(err)
+					}
+				})
+				name, want = filepath.Join(parent, "output"), "Permission denied"
+			}
+			var created []createdPath
+			err := reserveBuildDirectory(name, &created)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), name) {
+				t.Fatalf("lost filesystem cause %q for %s: %v", want, name, err)
+			}
+			if len(created) != 0 {
+				t.Fatal("claimed an unsuccessful reservation", created)
+			}
+			if scenario != "existing" {
+				if _, err := os.Lstat(name); !os.IsNotExist(err) {
+					t.Fatal("failed creation left an output", err)
+				}
+			}
+		})
+	}
+}
 
 func TestDarwinBuildDirectoryCreationIsPrivateAndIsolated(t *testing.T) {
 	root := canonicalPluginTempDir(t)

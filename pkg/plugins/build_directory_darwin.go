@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
@@ -29,7 +30,14 @@ func createBuildDirectory(name string) error {
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.WaitDelay = time.Second
 	process.Configure(cmd)
-	if err := cmd.Run(); err != nil {
+	// Plain mkdir emits no stdout. Output retains bounded stderr in ExitError
+	// (a 32 KiB prefix and suffix), preserving the filesystem's actual cause.
+	if _, err := cmd.Output(); err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			if diagnostic := strings.TrimSpace(string(exit.Stderr)); diagnostic != "" {
+				err = fmt.Errorf("%w: %s", err, diagnostic)
+			}
+		}
 		// A lost child result cannot establish ownership. Leave any unreceipted
 		// destination untouched rather than guessing that this attempt made it.
 		return fmt.Errorf("create build directory %s: %w; any unreceipted output is retained for inspection", name, err)
