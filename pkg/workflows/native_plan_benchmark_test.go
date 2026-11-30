@@ -7,7 +7,7 @@ import (
 )
 
 // Model a growing ordinary reusable-call family. Header classification must
-// still inspect current sibling bytes even after its classifications are warm.
+// remain current after its classifications are warm.
 func BenchmarkNativePlanFamilyHeaders(b *testing.B) {
 	for _, siblings := range []int{1, 128} {
 		b.Run(fmt.Sprintf("siblings=%d", siblings), func(b *testing.B) {

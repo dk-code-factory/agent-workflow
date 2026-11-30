@@ -404,38 +404,6 @@ func nativePlanSnapshotHasMarkers(snapshot []byte) (bool, error) {
 	return len(snap.Plan) != 0 || versionMarker, nil
 }
 
-// nativePlanFamilyHasMarkers classifies headers with the standard decoder.
-// Unknown ordinary payloads are scanned, not decoded into Workflow/Run graphs.
-// This is only a legacy fast path: any reserved marker or retained reference
-// still enters the complete source-derived family verifier below.
-func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin string) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id,record,snapshot FROM runs WHERE id=? OR origin_id=?", origin, origin)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		var id string
-		// Classification hashes and decodes before the next row. RawBytes avoids
-		// cloning both payloads again in database/sql; no row bytes are retained.
-		var record, snapshot sql.RawBytes
-		if err := rows.Scan(&id, &record, &snapshot); err != nil {
-			return false, err
-		}
-		marker, err := s.nativePlanHeaders.classify(ctx, id, record, snapshot)
-		if err != nil {
-			return false, err
-		}
-		if marker {
-			return true, nil
-		}
-	}
-	return false, rows.Err()
-}
-
 // verifyNativePlan performs only owned reads and the configured engine's pure
 // verification. It never queues, restores, claims, invokes a factory or writes.
 func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier NativePlanVerifier) error {
