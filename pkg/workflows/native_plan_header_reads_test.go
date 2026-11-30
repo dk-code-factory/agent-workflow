@@ -30,7 +30,7 @@ func warmHeaderReads(t *testing.T, store *SQLiteStore, origin string) {
 }
 
 func TestNativePlanHeaderReadsObserveWrites(t *testing.T) {
-	for _, change := range []string{"local-record", "external-record", "snapshot", "new-sibling", "moved-sibling", "replace", "malformed-record", "malformed-snapshot", "temporary-view", "main-view", "temporary-view-version-reset", "main-view-version-reset"} {
+	for _, change := range []string{"local-record", "external-record", "snapshot", "new-sibling", "moved-sibling", "replace", "malformed-record", "malformed-snapshot", "temporary-view", "temporary-view-uppercase", "temporary-view-mixed-case", "main-view", "temporary-view-version-reset", "main-view-version-reset"} {
 		t.Run(change, func(t *testing.T) {
 			store, origin := headerReadFixture(t)
 			db := store.db
@@ -73,6 +73,10 @@ func TestNativePlanHeaderReadsObserveWrites(t *testing.T) {
 				_, err = db.Exec("UPDATE runs SET snapshot=? WHERE id=?", []byte(`{`), origin)
 			case "temporary-view":
 				_, err = db.Exec(`CREATE TEMP VIEW runs AS SELECT id,origin_id,'{"native_plan_sha":null}' AS record,snapshot FROM main.runs`)
+			case "temporary-view-uppercase":
+				_, err = db.Exec(`CREATE TEMP VIEW RUNS AS SELECT id,origin_id,'{"native_plan_sha":null}' AS record,snapshot FROM main.runs`)
+			case "temporary-view-mixed-case":
+				_, err = db.Exec(`CREATE TEMP VIEW RuNs AS SELECT id,origin_id,'{' AS record,snapshot FROM main.runs`)
 			case "main-view":
 				_, err = db.Exec(`ALTER TABLE runs RENAME TO stored_runs; CREATE VIEW runs AS SELECT id,origin_id,'{"native_plan_sha":null}' AS record,snapshot FROM stored_runs`)
 			}
@@ -85,12 +89,35 @@ func TestNativePlanHeaderReadsObserveWrites(t *testing.T) {
 				}
 			}
 			marker, err := store.nativePlanFamilyHasMarkers(t.Context(), origin)
-			if strings.HasPrefix(change, "malformed-") {
+			if strings.HasPrefix(change, "malformed-") || change == "temporary-view-mixed-case" {
 				if err == nil {
 					t.Fatal("unchanged metadata hid malformed checkpoint JSON")
 				}
 			} else if err != nil || !marker {
 				t.Fatal("unchanged generation/owner hid a newly reserved marker", marker, err)
+			}
+		})
+	}
+}
+
+func TestNativePlanHeaderReadsCannotShadowRevision(t *testing.T) {
+	for _, schema := range []string{"main", "temp"} {
+		t.Run(schema, func(t *testing.T) {
+			store, origin := headerReadFixture(t)
+			if _, err := store.db.Exec("CREATE TABLE " + schema + ".pragma_data_version(data_version); INSERT INTO " + schema + ".pragma_data_version VALUES(99)"); err != nil {
+				t.Fatal(err)
+			}
+			warmHeaderReads(t, store, origin)
+			other, err := OpenSQLite(store.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			if _, err := other.db.Exec("UPDATE runs SET record=? WHERE id=?", []byte(`{"native_plan_owner":null}`), origin); err != nil {
+				t.Fatal(err)
+			}
+			if marker, err := store.nativePlanFamilyHasMarkers(t.Context(), origin); err != nil || !marker {
+				t.Fatal("shadow table hid a committed external change", marker, err)
 			}
 		})
 	}

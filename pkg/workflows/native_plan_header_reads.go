@@ -50,15 +50,19 @@ func (s *SQLiteStore) nativePlanFamilyHeadersAt(ctx context.Context, tx *sql.Tx,
 	// Reading sqlite_schema establishes the main database snapshot before its
 	// connection-local revision is observed. Do not trust writable schema_version
 	// counters or cache a view whose dependencies can belong to another database.
-	err := tx.QueryRowContext(ctx, `SELECT total_changes(), revision.data_version, owned.rootpage, owned.sql,
-		EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='runs')
-		FROM main.sqlite_schema AS owned, pragma_data_version AS revision
-		WHERE owned.name='runs' AND owned.type='table'`).Scan(&revision.changes, &revision.data, &revision.rootPage, &definition, &shadowed)
+	err := tx.QueryRowContext(ctx, `SELECT total_changes(), owned.rootpage, owned.sql,
+		EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='runs' COLLATE NOCASE)
+		FROM main.sqlite_schema AS owned
+		WHERE owned.name='runs' AND owned.type='table'`).Scan(&revision.changes, &revision.rootPage, &definition, &shadowed)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && shadowed {
 		marker, _, err := s.scanNativePlanFamilyHeaders(ctx, tx, origin, nil)
 		return marker, err
 	}
 	if err != nil {
+		return false, err
+	}
+	// Table-valued pragma names can be shadowed by ordinary tables/views.
+	if err := tx.QueryRowContext(ctx, "PRAGMA main.data_version").Scan(&revision.data); err != nil {
 		return false, err
 	}
 	revision.schema = sha256.Sum256([]byte(definition))
