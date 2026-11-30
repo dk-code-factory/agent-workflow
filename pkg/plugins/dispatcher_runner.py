@@ -151,6 +151,22 @@ class Engine:
         return self._call("inspect_run", payload)
 
 
+    def inspect_plan(self, *, session):
+        return self._call("inspect_plan", session)
+
+    def lookup_session(self, *, session):
+        return self._call("lookup_session", session)
+
+    def start_session(self, *, session):
+        return self._call("start_session", session)
+
+    def session_result(self, *, session, run_id):
+        return self._call("session_result", {"session": session, "run_id": run_id})
+
+    def read_gates(self, *, session, run_id):
+        return self._call("read_gates", {"session": session, "run_id": run_id})
+
+
 def main():
     envelope, files, modules, namespaces = load()
     if "__main__" in modules or "__main__" in namespaces:

@@ -2,6 +2,9 @@ package workflows
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -24,7 +27,7 @@ func validateDispatchSnapshot(snap Snapshot) error {
 		return fmt.Errorf("retained dispatcher identity seal differs")
 	}
 	p := snap.Package.Dispatch
-	if snap.RequestID != "" && snap.RequestID != p.RequestID {
+	if snap.RequestID != "" && snap.RequestID != p.AdmissionRequestID() {
 		return fmt.Errorf("retained dispatcher request differs")
 	}
 	return p.Validate(snap.Package.Skill)
@@ -34,6 +37,12 @@ func validateDispatchSnapshot(snap Snapshot) error {
 // neither evidence that developer code ran nor execution/provider authority.
 // Installation paths and caller payloads are deliberately absent.
 type DispatchProvenance struct {
+	CorrelationKey  string `json:"correlation_key,omitempty"`
+	AdmissionID     string `json:"admission_id,omitempty"`
+	Purpose         string `json:"purpose,omitempty"`
+	ResultWorkflow  string `json:"result_workflow,omitempty"`
+	ResultJob       string `json:"result_job,omitempty"`
+	ResultStep      string `json:"result_step,omitempty"`
 	Version         int    `json:"version"`
 	RequestID       string `json:"request_id"`
 	RequestDigest   string `json:"request_digest"`
@@ -43,7 +52,38 @@ type DispatchProvenance struct {
 	Skill           string `json:"skill"`
 }
 
+// DispatchSessionRequestID names a subsidiary session within its enclosing request.
+// Source/capture/workspace changes deliberately retain the key so admission can
+// reject a conflicting reuse instead of creating another session.
+func DispatchSessionRequestID(request, correlation string) string {
+	raw, _ := json.Marshal([]string{request, correlation})
+	sum := sha256.Sum256(raw)
+	return "dispatch-session-" + hex.EncodeToString(sum[:])
+}
+
+func (p DispatchProvenance) AdmissionRequestID() string {
+	if p.CorrelationKey != "" {
+		return p.AdmissionID
+	}
+	return p.RequestID
+}
+
 func (p DispatchProvenance) Validate(skill string) error {
+	if p.CorrelationKey != "" {
+		if len(p.CorrelationKey) > 128 || !utf8.ValidString(p.CorrelationKey) || strings.TrimSpace(p.CorrelationKey) == "" || strings.ContainsAny(p.CorrelationKey, "\x00\r\n") || p.AdmissionID != DispatchSessionRequestID(p.RequestID, p.CorrelationKey) {
+			return fmt.Errorf("invalid dispatcher session correlation")
+		}
+		if p.Purpose != "validation" && p.Purpose != "configuration" && p.Purpose != "clarification" {
+			return fmt.Errorf("unsupported dispatcher session purpose")
+		}
+		canonical, err := CanonicalLocalRef(p.ResultWorkflow)
+		if err != nil || canonical != p.ResultWorkflow || p.ResultJob == "" || p.ResultStep == "" {
+			return fmt.Errorf("invalid dispatcher result selection")
+		}
+	} else if p.AdmissionID != "" || p.Purpose != "" || p.ResultWorkflow != "" || p.ResultJob != "" || p.ResultStep != "" {
+		return fmt.Errorf("dispatcher session binding requires correlation")
+	}
+
 	if p.Version != 1 || p.RequestID == "" || len(p.RequestID) > 128 || !utf8.ValidString(p.RequestID) || strings.ContainsAny(p.RequestID, "\x00\r\n") || p.Skill != skill || skill == "" {
 		return fmt.Errorf("invalid dispatcher request/skill identity")
 	}
@@ -95,7 +135,7 @@ func (s *SQLiteStore) dispatchProjection(ctx context.Context, run *Run, snap Sna
 	if err := p.Validate(b.Skill); err != nil {
 		return nil, err
 	}
-	if snap.RequestID != "" && snap.RequestID != p.RequestID {
+	if snap.RequestID != "" && snap.RequestID != p.AdmissionRequestID() {
 		return nil, fmt.Errorf("retained dispatcher request identity differs")
 	}
 	if err := s.verifyPackageAssets(ctx, run.ID, snap); err != nil {

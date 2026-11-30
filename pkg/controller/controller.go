@@ -298,6 +298,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if s.diagnosticAPI(w, r) {
 		return
 	}
+	if s.dispatcherSessionAPI(w, r) {
+		return
+	}
 	knownSecrets := map[string]string{}
 	if source, ok := s.Executor.Agents.(interface{ SecretValues() map[string]string }); ok {
 		for key, value := range source.SecretValues() {

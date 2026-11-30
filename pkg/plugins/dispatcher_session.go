@@ -1,0 +1,337 @@
+package plugins
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"sort"
+	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/pkg/clirunner"
+	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
+	"gopkg.in/yaml.v3"
+)
+
+// DispatchSessionIntent extends a package intent with a subsidiary correlation
+// and one purpose-specific native result coordinate. ExpectedIdentity is the
+// actual inspect_plan result; it is compared by the controller before admission.
+type DispatchSessionIntent struct {
+	Intent           DispatchIntent `json:"intent"`
+	CorrelationKey   string         `json:"correlation_key"`
+	Purpose          string         `json:"purpose"`
+	ResultWorkflow   string         `json:"result_workflow"`
+	ResultJob        string         `json:"result_job"`
+	ResultStep       string         `json:"result_step"`
+	ExpectedIdentity string         `json:"expected_identity,omitempty"`
+}
+
+func (i DispatchSessionIntent) Provenance() workflows.DispatchProvenance {
+	p := i.Intent.Scope.Provenance()
+	p.CorrelationKey = i.CorrelationKey
+	p.AdmissionID = workflows.DispatchSessionRequestID(p.RequestID, i.CorrelationKey)
+	p.Purpose = i.Purpose
+	p.ResultWorkflow = i.ResultWorkflow
+	p.ResultJob = i.ResultJob
+	p.ResultStep = i.ResultStep
+	return p
+}
+
+func (i DispatchSessionIntent) Validate(requireIdentity bool) error {
+	if err := i.Intent.Validate(); err != nil {
+		return err
+	}
+	if i.Intent.TaskGroup != "" {
+		return fmt.Errorf("dispatcher bound sessions do not support task-group overrides")
+	}
+	if err := i.Provenance().Validate(i.Intent.Scope.Skill); err != nil {
+		return err
+	}
+	if i.CorrelationKey == "" || requireIdentity && !dispatchDigest(i.ExpectedIdentity) || i.ExpectedIdentity != "" && !dispatchDigest(i.ExpectedIdentity) {
+		return fmt.Errorf("dispatcher session requires correlation and exact plan identity")
+	}
+	return nil
+}
+
+// DispatchPlanEvidence excludes roles' configuration, credential references,
+// filesystem paths, prompts and input values. Each occurrence is evidence about
+// the selected captured plan, never a generic provider capability boolean.
+type DispatchPlanEvidence struct {
+	Boundaries         []workflows.NativePlanBoundary `json:"boundaries,omitempty"`
+	SelectionBinding   string                         `json:"selection_binding"`
+	ExecutionAuthority string                         `json:"execution_authority"`
+	LocalRuntime       string                         `json:"local_runtime"`
+	LiveConformance    string                         `json:"live_conformance"`
+	Version            int                            `json:"version"`
+	Identity           string                         `json:"identity,omitempty"`
+	Bound              bool                           `json:"bound"`
+	Pending            bool                           `json:"pending"`
+	Admitted           bool                           `json:"admitted"`
+	SelectedRole       string                         `json:"selected_role"`
+	SelectedRuntime    string                         `json:"selected_runtime"`
+	PolicyRevision     string                         `json:"policy_revision"`
+	Diagnostics        []string                       `json:"diagnostics,omitempty"`
+	Occurrences        []DispatchOccurrenceEvidence   `json:"occurrences,omitempty"`
+}
+type DispatchOccurrenceEvidence struct {
+	Coordinate    string                      `json:"coordinate"`
+	Status        string                      `json:"status"`
+	RoleIdentity  string                      `json:"role_identity"`
+	RuntimePolicy *workflows.NativeTaskPolicy `json:"runtime_policy,omitempty"`
+	OutputDigest  string                      `json:"output_digest,omitempty"`
+}
+
+func DispatchPlanProjection(report clirunner.PlanAdmissionReport) DispatchPlanEvidence {
+	p := DispatchPlanEvidence{Boundaries: report.Boundaries, SelectionBinding: report.SelectionBinding, ExecutionAuthority: report.ExecutionAuthority, LocalRuntime: report.LocalRuntime, LiveConformance: report.LiveConformance, Version: 1, Identity: report.Identity, Bound: report.Bound, Pending: report.Pending, Admitted: report.Admitted, SelectedRole: report.SelectedRole, SelectedRuntime: report.SelectedRuntime, PolicyRevision: report.PolicyRevision, Diagnostics: report.Diagnostics}
+	for _, o := range report.Occurrences {
+		p.Occurrences = append(p.Occurrences, DispatchOccurrenceEvidence{Coordinate: o.Coordinate, Status: o.Status, RoleIdentity: o.RoleIdentity, RuntimePolicy: o.NativePolicy, OutputDigest: o.OutputDigest})
+	}
+	return p
+}
+
+// CaptureDispatchPlan independently recaptures the exact installed entry and its
+// package closure plus the workspace's agents.yml and declared instruction
+// files. Neither sources nor capability reports are accepted from developer
+// Python. The configured engine still compares its actual role configuration.
+func CaptureDispatchPlan(ctx context.Context, i DispatchSessionIntent) (clirunner.PlanAdmissionRequest, *workflows.PackageSource, error) {
+	var request clirunner.PlanAdmissionRequest
+	if err := i.Validate(false); err != nil {
+		return request, nil, err
+	}
+	source, err := CaptureDispatchAdmission(i.Intent)
+	if err != nil {
+		return request, nil, err
+	}
+	p := i.Provenance()
+	source.Binding.Dispatch = &p
+	request = clirunner.PlanAdmissionRequest{SchemaVersion: 1, Config: "agents.yml", WorkspaceClassification: "nonsecret", Workspace: i.Intent.Scope.Workspace, Workflow: source.Binding.Workflow, InputsClassification: "nonsecret", Inputs: i.Intent.Inputs}
+	paths := make([]string, 0, len(source.Entries))
+	seen := map[string]bool{}
+	for _, entry := range source.Entries {
+		paths = append(paths, entry.Path)
+		seen[entry.Path] = true
+		request.Sources = append(request.Sources, clirunner.PlanSource{Classification: "nonsecret", Input: entry})
+	}
+	c := newCollector(i.Intent.Scope.Workspace)
+	config, err := c.read(request.Config)
+	if err != nil {
+		return request, nil, err
+	}
+	var cfg clirunner.Config
+	if err = yaml.Unmarshal(config, &cfg); err != nil {
+		return request, nil, fmt.Errorf("invalid workspace dispatcher configuration")
+	}
+	for _, role := range cfg.Agents {
+		refs := append([]string{}, role.Instructions...)
+		if role.Bridge != "" {
+			refs = append(refs, role.Bridge)
+		}
+		for _, ref := range refs {
+			name, err := localPath(ref)
+			if err != nil || name != ref {
+				return request, nil, fmt.Errorf("dispatcher configuration assets require canonical workspace-relative paths")
+			}
+			if _, err = c.read(path.Join(path.Dir(request.Config), name)); err != nil {
+				return request, nil, err
+			}
+		}
+		if role.Provider == "claude-sdk" && role.Bridge != "" {
+			metadata := path.Join(path.Dir(role.Bridge), "node_modules/@anthropic-ai/claude-agent-sdk/package.json")
+			if _, err = c.read(metadata); err != nil && !os.IsNotExist(err) {
+				return request, nil, err
+			}
+		}
+	}
+
+	names := make([]string, 0, len(c.files))
+	for name := range c.files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if seen[name] {
+			return request, nil, fmt.Errorf("workspace configuration overlaps package source %s", name)
+		}
+		f := c.files[name]
+		request.Sources = append(request.Sources, clirunner.PlanSource{Classification: "nonsecret", Input: workflows.AssetInput{Path: name, Mode: f.mode, Data: f.data}})
+	}
+	sort.Strings(paths)
+	request.Envelope = &workflows.NativePlanEnvelope{Version: 1, Package: &workflows.NativePlanPackage{Binding: source.Binding, Paths: paths}, RequestID: p.AdmissionRequestID(), SecretRefs: i.Intent.SecretRefs}
+	if ctx.Err() != nil {
+		return request, nil, ctx.Err()
+	}
+	// Result reads never accept arbitrary coordinates outside this captured graph.
+	// Inspection/admission validates the workflow closure; matching native tasks
+	// are checked again when the durable result is read.
+	raw, _ := json.Marshal(request)
+	if len(raw) > 16<<20 {
+		return request, nil, fmt.Errorf("dispatcher plan exceeds capture limit")
+	}
+	return request, source, nil
+}
+
+type DispatchSessionRead struct {
+	Session DispatchSessionIntent `json:"session"`
+	RunID   string                `json:"run_id"`
+}
+
+func (b *dispatcherBridge) retainedSession(p *workflows.DispatchProjection, i DispatchSessionIntent) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if p.Provenance != i.Provenance() || p.Package.Digest != i.Intent.DerivedDigest || p.Package.HostDigest != b.scope.HostDigest {
+		return fmt.Errorf("retained dispatcher session identity differs")
+	}
+	return nil
+}
+
+func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCall) (json.RawMessage, error) {
+	var i DispatchSessionIntent
+	var read DispatchSessionRead
+	if call.Operation == "session_result" || call.Operation == "read_gates" {
+		if err := decodeDispatchPayload(call.Payload, &read); err != nil {
+			return nil, err
+		}
+		i = read.Session
+		if len(read.RunID) != 32 || strings.Trim(read.RunID, "0123456789abcdef") != "" {
+			return nil, fmt.Errorf("invalid dispatcher session run")
+		}
+	} else if err := decodeDispatchPayload(call.Payload, &i); err != nil {
+		return nil, err
+	}
+	if i.Intent.Scope != b.scope {
+		return nil, fmt.Errorf("dispatcher session scope differs")
+	}
+	if err := i.Validate(call.Operation != "inspect_plan"); err != nil {
+		return nil, err
+	}
+	var result any
+	switch call.Operation {
+	case "inspect_plan":
+		if b.ops.InspectPlan == nil {
+			return nil, fmt.Errorf("dispatcher plan inspection unavailable")
+		}
+		if _, err := CaptureDispatchAdmission(i.Intent); err != nil {
+			return nil, err
+		}
+		evidence, err := b.ops.InspectPlan(ctx, i)
+		if err != nil {
+			return nil, err
+		}
+		if evidence == nil || evidence.Version != 1 || evidence.Bound && !dispatchDigest(evidence.Identity) {
+			return nil, fmt.Errorf("invalid controller plan evidence")
+		}
+		result = evidence
+	case "lookup_session":
+		if b.ops.LookupSession == nil {
+			return nil, fmt.Errorf("dispatcher session lookup unavailable")
+		}
+		p, err := b.ops.LookupSession(ctx, i)
+		if errors.Is(err, sql.ErrNoRows) {
+			p, err = nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if p != nil {
+			if err = b.retainedSession(p, i); err != nil {
+				return nil, err
+			}
+		}
+		result = struct {
+			Found    bool                          `json:"found"`
+			Retained *workflows.DispatchProjection `json:"retained,omitempty"`
+		}{p != nil, p}
+	case "start_session":
+		if b.ops.StartSession == nil {
+			return nil, fmt.Errorf("dispatcher bound session start unavailable")
+		}
+		key := i.Provenance().AdmissionRequestID()
+		b.mu.Lock()
+		attempted := b.sessions[key]
+		b.mu.Unlock()
+		if attempted {
+			// Another invocation of the key is reconciliation-only. A found
+			// authoritative outcome can return the original run; absence never
+			// grants another call to StartSession.
+			if b.ops.LookupSession != nil {
+				p, err := b.ops.LookupSession(ctx, i)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, errors.Join(errDispatchUncertain, err)
+				}
+				if err == nil && p != nil {
+					if err = b.retainedSession(p, i); err != nil {
+						return nil, errors.Join(errDispatchUncertain, err)
+					}
+					return json.Marshal(p)
+				}
+			}
+			return nil, errDispatchUncertain
+		}
+		if _, err := CaptureDispatchAdmission(i.Intent); err != nil {
+			return nil, err
+		}
+		b.mu.Lock()
+		if b.sessions[key] {
+			b.mu.Unlock()
+			return nil, errDispatchUncertain
+		}
+		b.sessions[key] = true
+		b.mu.Unlock()
+		p, err := b.ops.StartSession(ctx, i)
+		if err != nil {
+			return nil, errors.Join(errDispatchUncertain, err)
+		}
+		if err = b.retainedSession(p, i); err != nil {
+			return nil, errors.Join(errDispatchUncertain, err)
+		}
+		result = p
+	case "session_result":
+		if b.ops.SessionResult == nil {
+			return nil, fmt.Errorf("dispatcher session result unavailable")
+		}
+		r, err := b.ops.SessionResult(ctx, read)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil || r.Version != 1 || r.PlanIdentity != i.ExpectedIdentity {
+			return nil, fmt.Errorf("dispatcher result plan differs")
+		}
+		if err = b.retainedSession(r.Session, i); err != nil {
+			return nil, err
+		}
+		if r.Session.RunID != read.RunID {
+			return nil, fmt.Errorf("dispatcher result run differs")
+		}
+		result = r
+	case "read_gates":
+		if b.ops.ReadGates == nil {
+			return nil, fmt.Errorf("dispatcher gate reads unavailable")
+		}
+		r, err := b.ops.ReadGates(ctx, read)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil || r.Version != 1 || r.PlanIdentity != i.ExpectedIdentity {
+			return nil, fmt.Errorf("dispatcher gate plan differs")
+		}
+		if err = b.retainedSession(r.Session, i); err != nil {
+			return nil, err
+		}
+		if r.Session.RunID != read.RunID {
+			return nil, fmt.Errorf("dispatcher gate run differs")
+		}
+		for _, g := range r.Gates {
+			if g.OriginID != read.RunID {
+				return nil, fmt.Errorf("dispatcher gate origin differs")
+			}
+		}
+		result = r
+	default:
+		return nil, fmt.Errorf("unsupported dispatcher session operation")
+	}
+	return json.Marshal(result)
+}
