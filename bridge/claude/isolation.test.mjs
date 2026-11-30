@@ -77,7 +77,7 @@ test('reject unknown plugins, missing evidence, skills and delegation while reta
 });
 
 test('selected skill requires qualified acknowledgement and exact later plugin set', () => {
-  const init = {claude_code_version:'2.1.322',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};
+  const init = {claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};
   assert.doesNotThrow(() => assertSkillAcknowledgement(init,'aw-probe:probe'));
   for (const changes of [{plugins_applied:false},{plugins_applied:undefined},{commands:[]},{claude_code_version:'2.1.319'},{hooks_applied:false},{hook_on_failure_supported:false}]) assert.throws(() => assertSkillAcknowledgement({...init,...changes},'aw-probe:probe'));
   const skill={name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin'};
@@ -91,11 +91,11 @@ test('selected skill requires qualified acknowledgement and exact later plugin s
 });
 
 test('native task read-only policy requires exact grants and verified blocking hooks', () => {
-  const policy = {mode:'read-only',provider:'claude-sdk',profile:'claude-sdk@0.3.322/native-task-read-only-v1',native_tools:['Read']};
+  const policy = {mode:'read-only',provider:'claude-sdk',profile:'claude-sdk@0.3.332/native-task-read-only-v1',native_tools:['Read']};
   assert.doesNotThrow(() => assertNativeTaskPolicy(policy,['Read']));
   for (const changes of [{mode:'unrestricted'},{provider:'codex-app-server'},{profile:'future'},{native_tools:['Bash']},{native_tools:['Read','Read']}]) assert.throws(() => assertNativeTaskPolicy({...policy,...changes},['Read']));
   assert.throws(() => assertNativeTaskPolicy(policy,['Read','Bash']));
-  const acknowledgement={claude_code_version:'2.1.322',hooks_applied:true,hook_on_failure_supported:true};
+  const acknowledgement={claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true};
   assert.doesNotThrow(() => assertNativeTaskAcknowledgement(acknowledgement));
   for (const changes of [{claude_code_version:'future'},{hooks_applied:false},{hook_on_failure_supported:undefined}]) assert.throws(() => assertNativeTaskAcknowledgement({...acknowledgement,...changes}));
   const init={plugins:[],skills:[],tools:['Read']};

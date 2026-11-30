@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isolatedSettings, isolatedEnvironment, assertIsolatedInitialization, assertSkillAcknowledgement, assertSelectedInitialization, assertNativeTaskPolicy, assertNativeTaskAcknowledgement, assertNativeTaskInitialization } from './isolation.mjs';
 
-const sdkVersion = '0.3.322';
+const sdkVersion = '0.3.332';
 const sdkMetadata = JSON.parse(await readFile(new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk')), 'utf8'));
 if (sdkMetadata.version !== sdkVersion) throw new Error('Pinned Claude SDK version mismatch before turn effects');
 
@@ -116,7 +116,7 @@ try {
   const skill = request.skill;
   const taskPolicy = request.task_policy;
   const child = skill?.child;
-  if (skill && (request.repair_only || !['claude-sdk@0.3.322/local-skill-v1', 'claude-sdk@0.3.322/sonnet46-one-read-child-v1'].includes(skill.profile) || Boolean(child) !== (skill.profile === 'claude-sdk@0.3.322/sonnet46-one-read-child-v1') || skill.qualified !== 'aw-' + skill.name + ':' + skill.name || typeof skill.root !== 'string' || typeof skill.arguments !== 'string')) throw new Error('Invalid admitted skill contract');
+  if (skill && (request.repair_only || !['claude-sdk@0.3.332/local-skill-v1', 'claude-sdk@0.3.332/sonnet46-one-read-child-v1'].includes(skill.profile) || Boolean(child) !== (skill.profile === 'claude-sdk@0.3.332/sonnet46-one-read-child-v1') || skill.qualified !== 'aw-' + skill.name + ':' + skill.name || typeof skill.root !== 'string' || typeof skill.arguments !== 'string')) throw new Error('Invalid admitted skill contract');
   if (child && (request.model !== 'claude-sonnet-4-6' || child.model !== request.model || child.effort !== 'high' || child.type !== 'aw-child-' + child.name || child.max_turns !== 2 || child.max_calls !== 1 || child.background !== false || typeof child.prompt !== 'string' || !child.prompt || typeof child.description !== 'string' || !child.description || !Array.isArray(child.resources) || !child.resources.length)) throw new Error('Invalid admitted child controls');
   const usageMessages = new Map();
   const childUsageFloor = {};
@@ -302,7 +302,7 @@ try {
     if (skill) {
       assertSkillAcknowledgement(initialization, skill.qualified);
       emit({ type: 'progress', data: { type: 'skill_acknowledged', qualified: skill.qualified } });
-    } else if (initialization.claude_code_version !== '2.1.322') throw new Error('Managed broker native CLI version differs before prompt release');
+    } else if (initialization.claude_code_version !== '2.1.332') throw new Error('Managed broker native CLI version differs before prompt release');
     if (brokerStream) {
       const requested = request.model || '';
       const selector = requested || 'default';

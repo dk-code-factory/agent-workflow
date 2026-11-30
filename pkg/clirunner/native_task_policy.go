@@ -8,7 +8,7 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
-const claudeNativeReadOnlyProfile = "claude-sdk@0.3.322/native-task-read-only-v1"
+const claudeNativeReadOnlyProfile = "claude-sdk@0.3.332/native-task-read-only-v1"
 
 // validateNativePolicyDeclaration checks the controls that execution rejects
 // before inspecting local SDK prerequisites.
@@ -19,7 +19,7 @@ func validateNativePolicyDeclaration(role Agent, definition *workflows.AgentDefi
 		}
 		return nil
 	}
-	if definition.ToolPolicy != "read-only" || role.Provider != "claude-sdk" || role.Execution.Mode == "container" || ClaudeSDKVersion != "0.3.322" {
+	if definition.ToolPolicy != "read-only" || role.Provider != "claude-sdk" || role.Execution.Mode == "container" || ClaudeSDKVersion != "0.3.332" {
 		return fmt.Errorf("native task read-only policy requires the pinned local Claude SDK runtime")
 	}
 	return nil

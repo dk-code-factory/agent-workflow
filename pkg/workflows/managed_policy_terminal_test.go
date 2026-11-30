@@ -44,7 +44,7 @@ func (s *managedPolicyTerminalSession) RunTurn(ctx context.Context, req SessionR
 		if err = req.ObserveUsage(UsageUpdate{Key: "sdk-response:final", Provider: s.provider, Model: "fixture", SessionID: result.SessionID, Usage: usage, Incomplete: true}); err != nil {
 			return result, err
 		}
-		result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.322"
+		result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.332"
 		result.Outputs["usage"], result.Outputs["cost_usd"] = usage, float64(0)
 		if s.mode != "unknown" {
 			err = CheckpointManagedSDKTerminal(ctx, result)

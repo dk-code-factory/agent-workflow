@@ -9,17 +9,17 @@ import (
 )
 
 func TestCodexPinnedVersionAndHandshake(t *testing.T) {
-	for _, value := range []string{"", "0.167.0", "codex_cli_rs/0.167.0 (linux; fixture)", "0.164.0", "0.160.0", "0.167.11", "0.167.1.1", "0.167.1-dev", "0.167.1+local", "codex_cli_rs/0.162.0"} {
+	for _, value := range []string{"", ManagedCodexProtocolVersion, "0.167.0", "codex_cli_rs/0.167.0 (linux; fixture)", "0.164.0", "0.160.0", "0.172.01", "0.172.0.1", "0.172.0-dev", "0.172.0+local", "codex_cli_rs/0.162.0"} {
 		if err := verifyCodexHandshake(value); err == nil {
 			t.Fatalf("accepted unsupported handshake %q", value)
 		}
 	}
-	for _, value := range []string{"0.167.1", "codex_cli_rs/0.167.1 (linux; fixture)"} {
+	for _, value := range []string{"0.172.0", "codex_cli_rs/0.172.0 (linux; fixture)"} {
 		if err := verifyCodexHandshake(value); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, version := range []string{"0.167.1", "0.167.0", "0.164.0", "0.160.0", "0.167.11"} {
+	for _, version := range []string{"0.172.0", "0.167.0", "0.164.0", "0.160.0", "0.172.01"} {
 		command := filepath.Join(t.TempDir(), "codex")
 		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 97\nprintf 'codex-cli " + version + "\\n'\n"
 		if err := os.WriteFile(command, []byte(script), 0700); err != nil {
@@ -28,6 +28,22 @@ func TestCodexPinnedVersionAndHandshake(t *testing.T) {
 		err := verifyCodexCLI(context.Background(), command)
 		if (err == nil) != (version == CodexProtocolVersion) {
 			t.Fatalf("version %s: %v", version, err)
+		}
+	}
+}
+
+func TestManagedCodexHandshakeRemainsBoundToSourceVersion(t *testing.T) {
+	source, err := managedSourceDescriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.UpstreamTag != "rust-v"+ManagedCodexProtocolVersion {
+		t.Fatal("managed handshake version differs from the source descriptor")
+	}
+	for _, version := range []string{ManagedCodexProtocolVersion, CodexProtocolVersion, ManagedCodexProtocolVersion + "-dev", ManagedCodexProtocolVersion + ".1"} {
+		err := verifyCodexVersionHandshake("codex_cli_rs/"+version+" (fixture)", ManagedCodexProtocolVersion)
+		if (err == nil) != (version == ManagedCodexProtocolVersion) {
+			t.Fatalf("managed handshake %s: %v", version, err)
 		}
 	}
 }

@@ -191,7 +191,7 @@ func RecordManagedSDKTerminalCost(ctx context.Context, run, inv string, result S
 	if err != nil {
 		return err
 	}
-	if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.322" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
+	if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.332" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
 		return fmt.Errorf("SDK known cost lacks a complete original native terminal")
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

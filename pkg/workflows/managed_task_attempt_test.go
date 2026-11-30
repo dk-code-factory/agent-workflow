@@ -286,7 +286,7 @@ func TestManagedConversationRedactedAuthority(t *testing.T) {
 						if err = req.ObserveUsage(UsageUpdate{Key: "sdk-response:final", Provider: provider, Model: "fixture", SessionID: result.SessionID, Usage: usage, Incomplete: true}); err != nil {
 							return result, err
 						}
-						result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.322"
+						result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.332"
 						result.Outputs["usage"], result.Outputs["cost_usd"] = usage, float64(0)
 						return result, CheckpointManagedSDKTerminal(ctx, result)
 					}
@@ -428,7 +428,7 @@ func TestManagedConversationIndependentReusableChildren(t *testing.T) {
 						if err = req.ObserveUsage(UsageUpdate{Key: "sdk-response:final", Provider: provider, Model: "fixture", SessionID: result.SessionID, Usage: usage, Incomplete: true}); err != nil {
 							return result, err
 						}
-						result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.322"
+						result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.332"
 						result.Outputs["usage"], result.Outputs["cost_usd"] = usage, float64(0)
 						return result, CheckpointManagedSDKTerminal(ctx, result)
 					}
@@ -562,7 +562,7 @@ func TestManagedConversationRepeatRetainsHeldOriginal(t *testing.T) {
 					}
 					result.Status = RunStatusSucceeded
 					if provider == "claude-sdk" {
-						result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.322"
+						result.ProviderStatus, result.ProviderVersion = "success", "claude-agent-sdk@0.3.332"
 						result.Outputs = map[string]any{"usage": map[string]any{"input_tokens": 16, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "cost_usd": float64(0)}
 						return result, CheckpointManagedSDKTerminal(ctx, result)
 					}

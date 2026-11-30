@@ -312,7 +312,7 @@ func managedNativeRepairFixture(t *testing.T, provider string, forcedTool bool) 
 		t.Fatal(err)
 	}
 	evidence.observe("repair-final", store, run.ID)
-	binary := "locked-SDK-0.3.322"
+	binary := "locked-SDK-0.3.332"
 	if identity != nil {
 		binary = identity.BinarySHA256
 	}

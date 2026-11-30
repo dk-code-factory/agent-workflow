@@ -31,7 +31,7 @@ func sdkFailureDiagnosticRunner(t *testing.T, sdk string) *Runner {
 		}
 	}
 	for name, data := range map[string]string{
-		"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.322"}`,
+		"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.332"}`,
 		"node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs":      sdk,
 		"node_modules/zod/package.json":                            `{"type":"module","exports":"./index.mjs"}`,
 		"node_modules/zod/index.mjs":                               `export const z={};`,
@@ -54,7 +54,7 @@ func TestSDKManagedInitializationFailureDiagnostic(t *testing.T) {
 	const sdk = `export const tool=()=>{}; export const createSdkMcpServer=()=>{};
 export function query({prompt,options}) {
  return {
-  initializationResult:async()=>({claude_code_version:'2.1.322',models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6'}]}),
+  initializationResult:async()=>({claude_code_version:'2.1.332',models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6'}]}),
   interrupt:async()=>{},close(){},
   async *[Symbol.asyncIterator]() {
    const row=await prompt[Symbol.asyncIterator]().next();
@@ -209,7 +209,7 @@ export const tool=()=>{}; export const createSdkMcpServer=()=>{};
 export function query({prompt,options}) {
  appendFileSync(new URL('./query-count',import.meta.url),'query\n');
  return {
-  initializationResult:async()=>({claude_code_version:'2.1.322',models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6'}]}),
+  initializationResult:async()=>({claude_code_version:'2.1.332',models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6'}]}),
   interrupt:async()=>{},close(){},
   async *[Symbol.asyncIterator]() {
    const row=await prompt[Symbol.asyncIterator]().next();

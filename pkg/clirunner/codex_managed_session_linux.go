@@ -261,7 +261,7 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 	if !strings.Contains(initialized.UserAgent, "agent-workflow-managed-v1/"+identity.BuildID) {
 		return result, fmt.Errorf("executed managed build handshake differs from retained identity")
 	}
-	if err = verifyCodexHandshake(initialized.UserAgent); err != nil {
+	if err = verifyCodexVersionHandshake(initialized.UserAgent, ManagedCodexProtocolVersion); err != nil {
 		return result, err
 	}
 	if err = rpc.write(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {

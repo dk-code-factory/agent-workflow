@@ -17,6 +17,8 @@ type skillChildFixture struct {
 
 func childLedgerFixture(t *testing.T, name string) (*SkillInvocation, *SkillEvidence, skillChildFixture) {
 	t.Helper()
+	// Preserve the original capture's provenance. This is historical wire-format
+	// regression coverage; current SDK behavior is tested by local fake gateways.
 	data, err := os.ReadFile("testdata/skill-child-sdk-0.3.322.json")
 	if err != nil {
 		t.Fatal(err)

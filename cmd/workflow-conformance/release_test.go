@@ -51,7 +51,7 @@ func TestDirectSmokeRoutesCLIProvidersWithoutNativeTasks(t *testing.T) {
 			version := "2.1.323"
 			if provider == "codex-cli" {
 				payload = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"CONFORMANCE_OK\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}"
-				version = "codex-cli 0.167.1"
+				version = "codex-cli 0.172.0"
 			}
 			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s\\n' '" + version + "';exit;fi\ncat >/dev/null\nprintf '%s\\n' '" + payload + "'\n"
 			if err := os.WriteFile(command, []byte(script), 0700); err != nil {
@@ -188,7 +188,7 @@ func TestFixtureControllerNestedWorkersAtCapacityOne(t *testing.T) {
 	if err := os.MkdirAll(metadata, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(metadata, "package.json"), []byte(`{"version":"0.3.322"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(metadata, "package.json"), []byte(`{"version":"0.3.332"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	script := `
@@ -203,10 +203,10 @@ const startBatch=calls=>{
  emit({type:'broker_batch',session_id:'fixture',data:proof});
  usage.input_tokens+=2;usage.output_tokens+=1;
 };
-const finish=()=>{startBatch([]);emit({type:'result',session_id:'fixture',status:'succeeded',provider_status:'success',provider_version:'claude-agent-sdk@0.3.322',outputs:{text:'CONFORMANCE_OK',usage,cost_usd:0}});process.exit(0)};
+const finish=()=>{startBatch([]);emit({type:'result',session_id:'fixture',status:'succeeded',provider_status:'success',provider_version:'claude-agent-sdk@0.3.332',outputs:{text:'CONFORMANCE_OK',usage,cost_usd:0}});process.exit(0)};
 const wire=tool=>tool==='worker_spawn'?'mcp__broker__broker_0429d2feda5014b24eb241eb':'mcp__broker__broker_c214d5f05bfcf93835aa64e7';
 const call=(id,tool,args)=>{startBatch([{id,name:wire(tool),arguments:args}]);emit({type:'tool_request',call_id:id,server:'engine',tool,arguments:args});emit({type:'blocked',call_ids:[id],data:proof})};
-emit({type:'hello',provider_version:'claude-agent-sdk@0.3.322'});
+emit({type:'hello',provider_version:'claude-agent-sdk@0.3.332'});
 for await(const line of readline.createInterface({input:process.stdin})){
  const f=JSON.parse(line);
  if(f.type==='turn_start'){

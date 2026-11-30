@@ -14,8 +14,11 @@ import (
 	"time"
 )
 
-const ClaudeSDKVersion = "0.3.322"
-const CodexProtocolVersion = "0.167.1"
+const ClaudeSDKVersion = "0.3.332"
+const CodexProtocolVersion = "0.172.0"
+
+// The source-patched managed artifact has its own immutable upstream identity.
+const ManagedCodexProtocolVersion = "0.167.1"
 const BridgeProtocolVersion = 2
 
 func verifySDKBridge(a Agent) error {
@@ -82,9 +85,13 @@ func prepareVersionProbe(cmd *exec.Cmd) (func(), error) {
 	return func() { _ = os.RemoveAll(dir) }, nil
 }
 func verifyCodexHandshake(userAgent string) error {
-	pattern := `(^|[/[:space:]])` + regexp.QuoteMeta(CodexProtocolVersion) + `($|[[:space:]();])`
+	return verifyCodexVersionHandshake(userAgent, CodexProtocolVersion)
+}
+
+func verifyCodexVersionHandshake(userAgent, version string) error {
+	pattern := `(^|[/[:space:]])` + regexp.QuoteMeta(version) + `($|[[:space:]();])`
 	if !regexp.MustCompile(pattern).MatchString(userAgent) {
-		return fmt.Errorf("Codex app-server handshake does not identify pinned upstream %s", CodexProtocolVersion)
+		return fmt.Errorf("Codex app-server handshake does not identify pinned upstream %s", version)
 	}
 	return nil
 }

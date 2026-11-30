@@ -1,4 +1,4 @@
-// This validator is specific to the locked native 2.1.322 streaming executor.
+// This validator is specific to the locked native 2.1.332 streaming executor.
 // The serial MCP callback stays held; a message_stop alone grants no authority.
 export class BrokerStream {
   constructor(names) { this.names = names; this.seen = new Set(); this.current = undefined; }

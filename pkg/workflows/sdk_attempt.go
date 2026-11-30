@@ -14,7 +14,7 @@ import (
 )
 
 const managedSDKAttemptKey = "managed-sdk-attempt"
-const managedSDKProfile = "claude-sdk@0.3.322/broker-stream-v1"
+const managedSDKProfile = "claude-sdk@0.3.332/broker-stream-v1"
 
 type managedSDKAttempt struct {
 	RunID          string                 `json:"run_id"`
@@ -195,7 +195,7 @@ func (m *WorkerManager) sdkTerminalRecorder(w Worker, msg WorkerMessage, secrets
 		if err := checkManagedProviderAuthority(ctx, w.RunID, msg.ID, "claude-sdk"); err != nil {
 			return err
 		}
-		if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.322" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
+		if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.332" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
 			return fmt.Errorf("SDK terminal/accounting is incomplete")
 		}
 		result.Outputs, _ = redactValue(result.Outputs, secrets).(map[string]any)

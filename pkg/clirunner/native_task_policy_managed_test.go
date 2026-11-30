@@ -44,7 +44,7 @@ export function query({prompt,options}) {
  let acknowledged=false,earlyPrompt=false;
  const first=prompt[Symbol.asyncIterator]().next().then(row=>{earlyPrompt=!acknowledged;return row;});
  return {
-  initializationResult:async()=>{await new Promise(resolve=>setTimeout(resolve,25));acknowledged=true;return {claude_code_version:'2.1.322',hooks_applied:true,hook_on_failure_supported:true};},
+  initializationResult:async()=>{await new Promise(resolve=>setTimeout(resolve,25));acknowledged=true;return {claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true};},
   interrupt:async()=>{},close(){},
   async *[Symbol.asyncIterator]() {
    const row=await first;
@@ -63,7 +63,7 @@ export function query({prompt,options}) {
  };
 }`
 			for name, contents := range map[string]string{
-				"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.322"}`,
+				"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.332"}`,
 				"node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs":      sdk,
 				"node_modules/zod/package.json":                            `{"type":"module","exports":"./index.mjs"}`,
 				"node_modules/zod/index.mjs":                               `export const z={};`,

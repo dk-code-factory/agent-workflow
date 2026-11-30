@@ -11,9 +11,9 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
-const claudeSkillProfile = "claude-sdk@0.3.322/local-skill-v1"
-const claudeSkillChildProfile = "claude-sdk@0.3.322/sonnet46-one-read-child-v1"
-const codexSkillProfile = "codex-app-server@0.167.1/local-skill-no-delegation-v1"
+const claudeSkillProfile = "claude-sdk@0.3.332/local-skill-v1"
+const claudeSkillChildProfile = "claude-sdk@0.3.332/sonnet46-one-read-child-v1"
+const codexSkillProfile = "codex-app-server@0.172.0/local-skill-no-delegation-v1"
 
 // AdmitSkillTask advertises only capabilities established for the pinned
 // adapter. Initial admission, occurrence binding and retained-profile

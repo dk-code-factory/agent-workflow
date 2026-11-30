@@ -178,6 +178,24 @@ func TestDispatcherConsumerJournalOrderingAndReopen(t *testing.T) {
 			if err = os.CopyFS(derived, os.DirFS(root)); err != nil {
 				t.Fatal(err)
 			}
+			// CopyFS applies the caller's umask instead of retaining source modes.
+			// The generated host record binds those modes as well as file bytes.
+			if err = filepath.WalkDir(root, func(name string, entry os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				relative, err := filepath.Rel(root, name)
+				if err != nil {
+					return err
+				}
+				return os.Chmod(filepath.Join(derived, relative), info.Mode().Perm())
+			}); err != nil {
+				t.Fatal(err)
+			}
 			put(t, derived, "assets/raw.bin", "specialized")
 			p, err := Capture(derived)
 			if err != nil {
@@ -224,7 +242,11 @@ func TestDispatcherConsumerJournalOrderingAndReopen(t *testing.T) {
 			invoke := func() error {
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				_, err := Dispatch(ctx, python, root, workspace, "original", "demo", request, io.Discard, ops)
+				var diagnostic bytes.Buffer
+				_, err := Dispatch(ctx, python, root, workspace, "original", "demo", request, &diagnostic, ops)
+				if err != nil {
+					return fmt.Errorf("%w: %s", err, &diagnostic)
+				}
 				return err
 			}
 			if boundary == "concurrent" {
