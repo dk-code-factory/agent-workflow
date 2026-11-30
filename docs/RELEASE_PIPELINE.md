@@ -42,6 +42,10 @@ status and the exact selected names. Use only complete successful Linux amd64
 reports from one source commit to refresh the timing inventory; skipped tests
 do not provide passing runtime measurements. Local `make test-core` still runs
 the complete workflow package; `make test` also runs every PR-fix shard.
+Go compiler caches prefer the current workload, then fall back to another
+workload with the same OS, architecture, runner image and Go version. Go checks
+source and compiler inputs before reusing outputs; race shards still execute
+with `-count=1`.
 Deterministic validation does not certify a provider.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.

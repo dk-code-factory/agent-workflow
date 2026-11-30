@@ -16,7 +16,7 @@ SPEC.loader.exec_module(CONTAINER)
 class ManagedContainerInputs(unittest.TestCase):
     def test_relative_and_absolute_output_share_caller_identity(self):
         with tempfile.TemporaryDirectory(prefix='managed inputs ') as directory:
-            root=Path(directory)
+            root=Path(directory).resolve()
             repo=root/'fake repository'; caller=root/'external caller'
             caller.mkdir()
             bridge=repo/'bridge/claude'
