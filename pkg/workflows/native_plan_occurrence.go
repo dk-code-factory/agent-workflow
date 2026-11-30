@@ -20,66 +20,40 @@ func nativePlanKeys[T any](values map[string]T) []string {
 // Closure references are workspace-relative, exactly as Executor.Load resolves
 // job.Uses. They are never joined relative to the calling workflow directory.
 func nativePlanClosure(ctx context.Context, files map[string][]byte, entry string, validation *nativePlanValidation) (map[string]*Workflow, error) {
-	all, active := map[string]*Workflow{}, map[string]bool{}
-	var load func(string, int) error
-	load = func(ref string, depth int) error {
+	all, err := loadWorkflowClosure(entry, func(ref string) (ResolvedRef, error) {
 		if ctx.Err() != nil {
-			return fmt.Errorf("canceled")
-		}
-		if depth > maxReusableWorkflowDepth {
-			return fmt.Errorf("workflow_depth_limit")
+			return ResolvedRef{}, fmt.Errorf("canceled")
 		}
 		canonical, err := CanonicalLocalRef(ref)
 		if err != nil {
-			return fmt.Errorf("invalid_workflow_reference")
+			return ResolvedRef{}, fmt.Errorf("invalid_workflow_reference")
 		}
-		if active[canonical] {
-			return fmt.Errorf("workflow_cycle")
-		}
-		if all[canonical] != nil {
-			return nil
-		}
-		data, ok := files[canonical]
+		return ResolvedRef{Canonical: canonical}, nil
+	}, func(resolved ResolvedRef) (*Workflow, error) {
+		data, ok := files[resolved.Canonical]
 		if !ok {
-			return fmt.Errorf("missing_workflow")
+			return nil, fmt.Errorf("missing_workflow")
 		}
 		w, err := Parse(data)
 		if err != nil {
-			return fmt.Errorf("invalid_workflow")
+			return nil, fmt.Errorf("invalid_workflow")
 		}
 		if err := validateWorkflow(w, validation.schemas, validation.step, validation.protocol, validation.references, nativePlanKeys(w.Jobs)); err != nil {
 			if ctx.Err() != nil {
-				return fmt.Errorf("canceled")
+				return nil, fmt.Errorf("canceled")
 			}
 			if errors.Is(err, errNativePlanMaterializationLimit) {
-				return errNativePlanMaterializationLimit
+				return nil, errNativePlanMaterializationLimit
 			}
-			return fmt.Errorf("invalid_workflow")
+			return nil, fmt.Errorf("invalid_workflow")
 		}
-		if len(all) >= maxWorkflowDefinitions {
-			return fmt.Errorf("workflow_closure_limit")
-		}
-		active[canonical], all[canonical] = true, w
-		for _, id := range nativePlanKeys(w.Jobs) {
-			job := w.Jobs[id]
-			if job.Uses == "" {
-				continue
-			}
-			if err := load(job.Uses, depth+1); err != nil {
-				return err
-			}
-			child, _ := CanonicalLocalRef(job.Uses)
-			if all[child].On.WorkflowCall == nil {
-				return fmt.Errorf("missing_workflow_call")
-			}
-		}
-		active[canonical] = false
-		return nil
+		return w, nil
+	}, nativePlanKeys[Job], nil)
+	var failure *workflowClosureFailure
+	if errors.As(err, &failure) {
+		return nil, fmt.Errorf("%s", failure.code)
 	}
-	if err := load(entry, 0); err != nil {
-		return nil, err
-	}
-	return all, nil
+	return all, err
 }
 
 // Inspection permits only fully supplied input expressions. The production
@@ -200,11 +174,11 @@ func nativePlanForwardedSkill(ctx context.Context, step Step, inputs, entryInput
 	return map[string]*SkillSource{selection.Input: source}, nil
 }
 
-func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files map[string][]byte, entry string, entryInputs map[string]any, entrySkills map[string]*SkillSource, workspace string, bundle *AssetBundle, materialization *nativePlanMaterialization) (*NativePlan, error) {
+func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files map[string][]byte, entry string, entryInputs, suppliedInputs map[string]any, entrySkills map[string]*SkillSource, workspace string, bundle *AssetBundle, materialization *nativePlanMaterialization) (*NativePlan, error) {
 	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	budget := MaxHelperFiles
-	var calls func(string, string, map[string]any) error
-	calls = func(ref, ancestry string, inputs map[string]any) error {
+	var calls func(string, string, int, string, map[string]any, map[string]any) error
+	calls = func(ref, ancestry string, parent int, jobID string, inputs, supplied map[string]any) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("canceled")
 		}
@@ -217,6 +191,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		if nativePlanCredentialMaterial(inputs) {
 			return fmt.Errorf("input_identity_unverified")
 		}
+		index := len(result.calls)
+		result.calls = append(result.calls, nativePlanInvocation{parent: parent, job: jobID, ref: ref, inputs: supplied})
 		w := all[ref]
 		// Resolved inputs belong to this invocation, never a caller's text cache.
 		// The materialization owner and its construction allowance span all calls.
@@ -313,9 +289,16 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				continue
 			}
 			if job.Uses != "" {
-				value, err := renderNativePlanValue(job.With, inputs, materialization.inputValues)
+				// The actual renderMap producer treats omitted arguments as an empty
+				// map. Keep that valid call shape within the same bounded renderer.
+				with := job.With
+				if with == nil {
+					with = map[string]any{}
+				}
+				value, err := renderNativePlanValue(with, inputs, materialization.inputValues)
 				args, ok := value.(map[string]any)
 				ref, _ := CanonicalLocalRef(job.Uses)
+				supplied := args
 				if err == nil && ok && job.Secrets == nil {
 					args, err = materialization.inputValues.resolveInputs(all[ref].On.WorkflowCall, args)
 				} else if err == nil {
@@ -332,7 +315,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason})
 					continue
 				}
-				if err := calls(ref, coordinate+"/calls/"+ref, args); err != nil {
+				if err := calls(ref, coordinate+"/calls/"+ref, index, id, args, supplied); err != nil {
 					return err
 				}
 			} else if err := walk(job.Steps, coordinate+"/steps", false, "", "", nil); err != nil {
@@ -341,7 +324,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		}
 		return nil
 	}
-	if err := calls(entry, entry, entryInputs); err != nil {
+	if err := calls(entry, entry, -1, "", entryInputs, suppliedInputs); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {

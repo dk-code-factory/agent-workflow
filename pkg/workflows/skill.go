@@ -455,6 +455,47 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 	if err != nil {
 		return err
 	}
+	// Only bound execution owns immutable captured sources. Its occurrences retain
+	// detached headers against one request table; ordinary admission stays full.
+	var boundBindings *nativeBoundSkillBindings
+	if e.nativePlan != nil {
+		if nativePlanCredentialMaterial(entryInputs) {
+			return fmt.Errorf("input_identity_unverified")
+		}
+		boundBindings = &nativeBoundSkillBindings{table: &NativePlanSkillBindings{}, keys: map[string]string{}}
+		if e.nativePlanText == nil {
+			e.nativePlanText = newNativeBoundSkillText(ctx)
+		}
+		req.nativeSkillText, err = e.nativePlanText.newContext(entryInputs)
+		if err != nil {
+			return err
+		}
+	}
+	return admitSkillSteps(all, canonical, sources, entryInputs, func() bool {
+		_, ok := e.Agents.(SkillTaskRunner)
+		return ok
+	}, func(source *SkillSource, selection *SkillSelection, persist bool) (*SkillBinding, error) {
+		capture := func() (*SkillBinding, error) {
+			return e.captureSkillBinding(ctx, source, selection, req.Secrets, persist)
+		}
+		if boundBindings != nil {
+			return boundBindings.capture(ctx, source, selection, persist, capture)
+		}
+		return capture()
+	}, func(step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, inputs map[string]any) (Step, error) {
+		return e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: inputs, skillText: req.nativeSkillText}, req.Secrets)
+	})
+}
+
+// admitSkillSteps shares placement and entry-input forwarding without changing
+// ordinary map order, durable capture, credential checks or runtime preflight.
+// Projection supplies memory-only adapters; those do not replace ordinary ones.
+func admitSkillSteps(all map[string]*Workflow, canonical string, sources map[string]*SkillSource, entryInputs map[string]any,
+	supported func() bool,
+	capture func(*SkillSource, *SkillSelection, bool) (*SkillBinding, error),
+	invoke func(Step, *Workflow, *SkillBinding, *SkillSelection, map[string]any) (Step, error),
+) error {
+	var err error
 	for reference, w := range all {
 		for id, job := range w.Jobs {
 			job.Steps, err = mapSteps(job.Steps, "", func(step Step) (Step, error) {
@@ -468,7 +509,7 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 				if w.On.WorkflowCall == nil || w.On.WorkflowCall.Inputs[selection.Input].Type != "skill" {
 					return step, fmt.Errorf("skill selection requires declared type: skill input %q", selection.Input)
 				}
-				if _, ok := e.Agents.(SkillTaskRunner); !ok {
+				if !supported() {
 					return step, fmt.Errorf("runtime does not support admitted skills")
 				}
 				if reference == canonical && step.Definition != nil && len(step.Definitions) == 0 {
@@ -476,22 +517,22 @@ func (e *Executor) admitSkills(ctx context.Context, all map[string]*Workflow, re
 					if source == nil {
 						return step, fmt.Errorf("selected skill input %s is missing", selection.Input)
 					}
-					binding, err := e.captureSkillBinding(ctx, source, selection, req.Secrets, false)
+					binding, err := capture(source, selection, false)
 					if err != nil {
 						return step, err
 					}
-					step, err = e.admitSkillInvocation(ctx, step, w, binding, selection, expressionContext{Inputs: entryInputs}, req.Secrets)
+					step, err = invoke(step, w, binding, selection, entryInputs)
 					if err != nil {
 						return step, err
 					}
-					_, err = e.captureSkillBinding(ctx, source, selection, req.Secrets, true)
+					_, err = capture(source, selection, true)
 					return step, err
 				}
 				// Only sources captured from declared entry inputs may reach a late
 				// occurrence. A called workflow cannot introduce a new source path.
 				step.SkillAdmissions = map[string]*SkillBinding{}
 				for name, source := range sources {
-					binding, err := e.captureSkillBinding(ctx, source, selection, req.Secrets, true)
+					binding, err := capture(source, selection, true)
 					// Another entry input can be intended for a different skill
 					// selection. It need not expose this step's resource paths.
 					if errors.Is(err, errSkillResourceUnavailable) {
@@ -600,9 +641,7 @@ func skillBinding(source *SkillSource, bundle *AssetBundle) *SkillBinding {
 }
 
 func (e *Executor) admitSkillInvocation(ctx context.Context, step Step, w *Workflow, binding *SkillBinding, selection *SkillSelection, expressionCtx expressionContext, secrets map[string]string) (Step, error) {
-	plan, err := buildSkillInvocation(step, w, binding, selection, expressionCtx, func() (string, error) {
-		return skillInvocationWorkspace(e.WorkspaceDir, step, expressionCtx)
-	})
+	plan, err := e.buildAdmittedSkillInvocation(step, w, binding, selection, expressionCtx)
 	if err != nil {
 		return step, err
 	}

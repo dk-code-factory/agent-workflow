@@ -60,6 +60,9 @@ func (s *SQLiteStore) Backup(ctx context.Context, destination string, owner *own
 	if abs == filepath.Join(s.Dir, "state.db") {
 		return fmt.Errorf("backup cannot overwrite the authoritative database")
 	}
+	if err = s.verifyAllNativePlans(ctx); err != nil {
+		return err
+	}
 	return createBackup(ctx, s.db, abs)
 }
 
@@ -278,7 +281,7 @@ func quarantineRestore(ctx context.Context, path string) error {
 	}
 	for _, item := range records {
 		var run Run
-		if err = decodeJSONWithNumbers(item.raw, &run); err != nil {
+		if err = decodeRunRecord(item.raw, &run); err != nil {
 			return err
 		}
 		if version >= 2 {
@@ -286,10 +289,11 @@ func quarantineRestore(ctx context.Context, path string) error {
 				return err
 			}
 		}
+		run.Owner = ""
 		run.Status = RunStatusNeedsAttention
 		run.FailureClass = "restore_uncertainty"
 		run.Error = "restored database snapshot; inspect effects and workspace/session state before explicit retry acknowledgement"
-		raw, err := json.Marshal(run)
+		raw, err := marshalRunRecord(&run)
 		if err != nil {
 			return err
 		}

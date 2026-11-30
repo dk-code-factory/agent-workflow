@@ -15,6 +15,10 @@ func (e *Executor) Prepare(ctx context.Context, req RunRequest) (*Run, error) {
 	e = &copy
 	runID := randomID()
 	e.bundleOrigin = runID
+	req.runID = runID
+	if err := e.prepareNativePlan(ctx, &req, runID); err != nil {
+		return nil, err
+	}
 	if err := e.pinExecution(ctx); err != nil {
 		return nil, err
 	}
@@ -31,7 +35,7 @@ func (e *Executor) Prepare(ctx context.Context, req RunRequest) (*Run, error) {
 		return nil, fmt.Errorf("package workflow binding changed")
 	}
 	req.packageBinding = e.packageBinding
-	all, err := e.Load(req.Ref)
+	all, err := e.loadNativePlan(ctx, req.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -62,10 +66,19 @@ func (e *Executor) Prepare(ctx context.Context, req RunRequest) (*Run, error) {
 	if err := admitTaskGroup(&req); err != nil {
 		return nil, err
 	}
+	if err := e.stageExecutionNativePlan(ctx, &req); err != nil {
+		return nil, err
+	}
 	snap, err := snapshotFor(all, req, e.Roles, e.MaxParallel)
 	if err != nil {
 		return nil, err
 	}
 	run := &Run{OriginID: runID, Version: 1, ID: runID, WorkflowRef: ref, Status: RunStatusQueued, StartedAt: time.Now().UTC(), Jobs: map[string]JobExecution{}}
+	if req.nativePlanBinding != nil {
+		run.NativePlanSHA = req.nativePlanBinding.SHA256
+	}
+	if err := e.verifyExecutionNativePlan(ctx, run, snap, req); err != nil {
+		return nil, err
+	}
 	return run, (redactedStore{Journal: journal, secrets: e.redactions(req.Secrets)}).Admit(ctx, run, snap)
 }

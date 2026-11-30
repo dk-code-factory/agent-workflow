@@ -1,5 +1,14 @@
 # Native plan structural evidence
 
+Captured source ownership is separate from execution permission. The library's
+`NativePlanCapture` owns detached classified bytes and normalized inputs; its
+record/restore primitives recompute source identity and return detached views.
+They do not attest an engine or enable a run. Private engine-bound retention
+also recomputes admission against actual build metadata and policy. Explicit
+bound execution compares a client identity with the actual capture, then repeats
+complete retained-source verification before execution and recovery effects.
+The inspection command remains read-only and grants no execution authority.
+
 `clirunner.InspectPlan` accepts a version-1 `PlanAdmissionRequest` containing a
 configuration reference, workflow reference, declared workspace identity and
 captured `PlanSource` artifacts. It uses supplied memory only. It does not read
@@ -42,8 +51,10 @@ selected skills, captured reusable workflow calls and exact catalog selections.
 Package skill references, conversations, iteration/condition selection,
 reusable-callee step-definition reuse, job containers and dynamic model/workspace controls
 remain unadmitted. Static entry-workflow step-definition bindings retain their
-existing admission checks. Unresolved occurrences cannot yield a successful whole-plan identity. There is
-no CLI or execution admission gate yet; this slice does not complete #191.
+existing admission checks. Unresolved occurrences cannot yield a successful
+whole-plan identity. Explicit bound execution supports this static subset in
+the ordinary standard worker envelope described below. Structural admission
+still does not establish runtime availability or permission to run.
 
 Selected skills use `inputs_classification: nonsecret`, a JSON `inputs` object
 and `skills` entries with `input` and `prefix`. Each entry input must be declared
@@ -140,8 +151,8 @@ reference and resolved nonsecret role controls (including captured instruction
 text) remain bound. Credential references are never resolved to credential values
 for identity. These identities are comparison evidence, not signatures or
 permission tokens.
-Execution must independently bind/revalidate its actual retained capture before
-any effects; the later execution integration must never trust submitted reports.
+Execution independently binds and revalidates its actual retained capture before
+effects; submitted reports are never trusted as execution authority.
 
 Occurrence turn evidence uses the standard engine's `DefaultWorkerLimits` capped
 by the selected role, through the same pure ceiling rule as worker admission.
@@ -156,3 +167,105 @@ the role scope without reading the filesystem. Runtime still resolves realpaths
 before applying that predicate: a structural result does not verify existence,
 symlink targets or filesystem access. Absolute instruction references map only
 inside the declared captured workspace, including the root workspace `/`.
+
+The inspection CLI is dispatched before ordinary workspace/configuration or
+controller startup:
+
+```sh
+agent-workflow plan-admission --request request.json
+agent-workflow plan-admission --request - < request.json
+```
+
+The file is an explicit captured `PlanAdmissionRequest`, not a workflow filename
+or a previously returned report. Only that request file is opened; referenced
+source paths are memory identities. Stdin consumes the document through EOF;
+cancellation closes the active request descriptor and joins its cleanup
+callback. The command emits one schema-v1 JSON report and exits nonzero when the request
+is rejected or unadmitted. Default/development, unknown and dirty engine builds
+remain unadmitted. `--help` prints static usage without inspecting a request.
+
+Wire field names are exact. Source entries have the library's existing shape
+`{"classification":"nonsecret","input":{"Path":"agents.yml","Mode":420,"Data":"..."}}`.
+`Path`, `Mode` and `Data` are capitalized because they are the existing
+`AssetInput` JSON fields; `Mode` is numeric permission bits and `Data` is standard
+base64-encoded source bytes. Inputs retain their case-sensitive names and exact
+JSON numbers. Sources and inputs still obey the library's classification and
+decoded-content bounds.
+
+Transport additionally limits the wire document to 64 MiB, nesting to 80 levels
+and tokens to 1,048,576. It rejects unknown or duplicate fields, field-name case
+aliases, trailing JSON/garbage, malformed types, invalid UTF-8 and invalid byte
+encodings.
+Errors use fixed codes/messages without echoing source text, request paths,
+flag values or decoder errors. A report, submitted capability field or supplied
+build identity cannot authorize execution. No bound run, controller admission
+or retained-execution route is enabled by this command.
+
+
+Explicit bound execution uses separate commands:
+
+```sh
+agent-workflow run-plan --request request.json --identity SHA256 --state DIR
+agent-workflow resume-plan --identity SHA256 --state DIR RUN_ID
+```
+
+The identity is the expected comparison value from inspection of the exact same
+request by the same recorded clean engine. `run-plan` re-captures with actual
+engine metadata and rejects stale identity, configuration selection, role,
+default, selected-skill, catalog or source bytes before state admission. It does
+not accept report JSON. `resume-plan` restores owned comparison inputs and
+checks that identity before runtime setup. Neither route loads replacement
+workflow or role files from the current workspace. The declared workspace still
+needs the ordinary runtime's filesystem access, executable, SDK and credential
+prerequisites. No optional SDK installer, registry or runtime capsule is required
+or activated by this protocol.
+
+`Run` and `Prepare` accept an explicit `NativePlanExecution` capture; they obtain
+the actual configured engine's pure comparisons before pinning, source loading,
+discovery or preflight. Runtime prerequisites then run normally. The supported
+bound envelope has four parallel slots and the standard worker-manager limits;
+custom manager limits, external packages, event payloads, request metadata,
+secret routing/aliases and application action hosts are rejected before effects.
+Complete declared role/configuration fields are preserved and compared, including
+unused roles; no field is cleared to force equality. Configured authentication
+references remain symbolic until ordinary runtime admission.
+
+Before durable admission, the engine installs the exact root plan marker and
+retains source and comparison records in the existing owned `AssetBundle` v1
+contract. Child invocations inherit that root binding, actual call coordinate,
+input and selected-skill identities. Successful cached children and continuing
+children pass the same family verification before reuse. Recovery validates the
+entire retained family before queue mutation, secret resolution, factories,
+claims or provider work, and repeats verification at execution boundaries.
+Missing root or child markers, orphaned ownership/call coordinates, changed
+controls and corrupted source/reference bundles fail closed. A family is treated
+as historical only when its descendants and owned reference evidence also have
+no bound markers. Ordinary legacy snapshots and saved definitions retain their
+existing behavior.
+
+Only the bound snapshot version uses a compact definition projection. Complete
+admitted definitions, including source, resolved model and native policy, have
+canonical content references; immutable text is interned separately so control
+variants do not duplicate large shared instruction/source strings. Hydration
+creates independent definition structs and mutable policies. Selected skill
+bindings in steps and catalog/callee admissions use the same compact asset table
+and exact manifest references rather than repeating complete entry arrays.
+Hydrated occurrence headers and controls are detached; asset consumers, control
+hashes and ordinary worker JSON receive the full verified manifest. The bound
+executor retains compact views during admission as well as storage. Selected
+invocation text, child/resource text and pinned workspace/model values in With
+also reference the existing immutable text table. Bound admission has one
+construction owner with separate immutable-input contexts for root and called
+invocations; concurrent construction is serialized without holding that lock
+across runtime preflight or storage. Ordinary unbound admission stays unchanged.
+Actual-engine
+verification compares their full source-derived values. Missing, conflicting,
+unused or noncanonical references are rejected before execution. The actual
+compact graph is checked before JSON encoding against a 256 MiB conservative
+encoded-size allowance and 1,048,576 definition/skill-binding references. These storage
+materialization errors are separate from structural support; no limit is placed
+on the hypothetical expanded copies of repeated definition text. Source,
+workflow, output and cancellation bounds remain in force. Legacy version-1
+snapshot encoding and hashes are unchanged. Existing worker records retain their
+own format and the existing limit of 64 total workers per run; this protocol does
+not change aggregate historical-worker loading.

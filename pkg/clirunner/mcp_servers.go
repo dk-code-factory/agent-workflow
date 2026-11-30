@@ -349,14 +349,18 @@ func (r *Runner) PinRoles(ctx context.Context) (roles json.RawMessage, err error
 	if err != nil {
 		return nil, err
 	}
-	// Only fresh admission materializes the default selector. Retained Roles
-	// are decoded by RunnerForRoles without rewriting historical bytes.
+	return json.Marshal(stampNativePlanRoles(cfg))
+}
+
+// Shared pure serialization derivation. Ordinary admission calls this only
+// after its existing validation and runtime pinning; recovery does not use it.
+func stampNativePlanRoles(cfg Config) Config {
 	cfg.AgentRuntime = cfg.NativeRole()
 	cfg.NativeTaskAdmission = 1
 	if cfg.Agents[cfg.NativeRole()].ManagedBuild != nil {
 		cfg.NativeTaskAdmission = 2
 	}
-	return json.Marshal(cfg)
+	return cfg
 }
 
 // DiscoverRoles completes fresh admission using the already pinned runner.
@@ -366,12 +370,15 @@ func (r *Runner) DiscoverRoles(ctx context.Context) (roles json.RawMessage, err 
 	if err != nil {
 		return nil, err
 	}
-	cfg := r.Config
+	return json.Marshal(withNativePlanCatalog(r.Config, catalog))
+}
+
+func withNativePlanCatalog(cfg Config, catalog []workflows.ToolDefinition) Config {
 	cfg.ToolCatalog = catalog
 	encoded, _ := json.Marshal(catalog)
 	hash := sha256.Sum256(encoded)
 	cfg.CatalogFingerprint = hex.EncodeToString(hash[:])
-	return json.Marshal(cfg)
+	return cfg
 }
 
 func (r *Runner) VerifyToolCatalog(ctx context.Context) error {

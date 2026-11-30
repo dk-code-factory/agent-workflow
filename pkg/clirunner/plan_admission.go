@@ -5,10 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"net/url"
 	"path"
-	"sort"
 	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
@@ -111,12 +108,14 @@ type PlanAdmissionReport struct {
 	SkillBindings      *workflows.NativePlanSkillBindings `json:"skill_bindings,omitempty"`
 }
 
+const planPolicyRevision = "native-plan-structural-v1"
+
 func planDigest(value any) string {
 	data, err := json.Marshal(value) // Only internal typed values reach this helper.
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(append([]byte("native-plan-structural-v1\x00"), data...))
+	sum := sha256.Sum256(append([]byte(planPolicyRevision+"\x00"), data...))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -129,7 +128,7 @@ func InspectPlan(ctx context.Context, request PlanAdmissionRequest) PlanAdmissio
 }
 
 func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[string]string) PlanAdmissionReport {
-	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: "native-plan-structural-v1", EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
+	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: planPolicyRevision, EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
 	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
 		report.EngineIdentity = "verified_from_build_metadata"
 	}
@@ -163,61 +162,17 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		}
 		total += int64(len(source.Input.Data))
 	}
-	inputs := make([]workflows.NativePlanSource, len(request.Sources))
-	files := map[string][]byte{}
-	for i, source := range request.Sources {
-		inputs[i] = source
-		inputs[i].Input.Data = append([]byte(nil), source.Input.Data...)
-		if !source.Input.Mode.IsDir() {
-			files[source.Input.Path] = inputs[i].Input.Data
-		}
-	}
-	cfg, err := decodeConfig(files[request.Config])
+	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace})
 	if err != nil {
-		return fail("invalid_config")
+		return fail(err.Error())
 	}
-	ids := make([]string, 0, len(cfg.Agents))
-	for id := range cfg.Agents {
-		ids = append(ids, id)
+	cfg, ids, code := loadCapturedConfig(ctx, request, capture)
+	if code != "" {
+		return fail(code)
 	}
-	sort.Strings(ids)
-	instructionBudget := workflows.MaxHelperBytes
-	for _, id := range ids {
-		agent := cfg.Agents[id]
-		agent, err = inheritRoleExecution(cfg, id, agent)
-		if err != nil {
-			return fail("invalid_execution_inheritance")
-		}
-		endpoint, err := url.Parse(agent.Authentication.Endpoint)
-		if err != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || agent.Authentication.Endpoint != "" && (endpoint.Host == "" || endpoint.Scheme != "http" && endpoint.Scheme != "https") {
-			return fail("unsafe_credential_endpoint")
-		}
-		missing := false
-		agent, err = loadRoleInstructions(ctx, agent, func(ref string) ([]byte, error) {
-			data, ok := files[planSourceReference(request, ref)]
-			if !ok {
-				missing = true
-				return nil, fmt.Errorf("missing instruction resource")
-			}
-			return data, nil
-		}, &instructionBudget)
-		if err != nil {
-			if ctx.Err() != nil {
-				return fail("canceled")
-			}
-			if missing {
-				return fail("missing_instruction_resource")
-			}
-			return fail("invalid_instruction_resource")
-		}
-		cfg.Agents[id] = agent
-	}
-	if err := cfg.Validate(); err != nil {
-		return fail("invalid_config")
-	}
-	plan, err := workflows.InspectNativePlan(ctx, inputs, request.Workflow, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace})
+	plan, err := capture.Inspect(ctx, request.Workflow)
 	if err != nil {
-		return fail(err.Error()) // InspectNativePlan returns fixed diagnostic codes.
+		return fail(err.Error())
 	}
 	report.Sources = plan.Sources.Entries
 	for _, entry := range report.Sources {

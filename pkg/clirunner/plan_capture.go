@@ -1,0 +1,146 @@
+package clirunner
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/url"
+	"path/filepath"
+	"sort"
+
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
+)
+
+func loadCapturedConfig(ctx context.Context, request PlanAdmissionRequest, sources *workflows.NativePlanCapture) (Config, []string, string) {
+	configData, _ := sources.ReadFile(request.Config)
+	cfg, err := decodeConfig(configData)
+	if err != nil {
+		return cfg, nil, "invalid_config"
+	}
+	ids := make([]string, 0, len(cfg.Agents))
+	for id := range cfg.Agents {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	instructionBudget := workflows.MaxHelperBytes
+	for _, id := range ids {
+		agent := cfg.Agents[id]
+		agent, err = inheritRoleExecution(cfg, id, agent)
+		if err != nil {
+			return cfg, nil, "invalid_execution_inheritance"
+		}
+		endpoint, err := url.Parse(agent.Authentication.Endpoint)
+		if err != nil || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || agent.Authentication.Endpoint != "" && (endpoint.Host == "" || endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return cfg, nil, "unsafe_credential_endpoint"
+		}
+		missing := false
+		agent, err = loadRoleInstructions(ctx, agent, func(ref string) ([]byte, error) {
+			data, ok := sources.ReadFile(planSourceReference(request, ref))
+			if !ok {
+				missing = true
+				return nil, fmt.Errorf("missing instruction resource")
+			}
+			return data, nil
+		}, &instructionBudget)
+		if err != nil {
+			if ctx.Err() != nil {
+				return cfg, nil, "canceled"
+			}
+			if missing {
+				return cfg, nil, "missing_instruction_resource"
+			}
+			return cfg, nil, "invalid_instruction_resource"
+		}
+		cfg.Agents[id] = agent
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, nil, "invalid_config"
+	}
+	return cfg, ids, ""
+}
+
+// These private primitives do not enable Run/Prepare or restore snapshots. A
+// later before-effects gate must consume this same capture and retain it using
+// owned assets. Neither submitted reports nor supplied engine maps are accepted.
+type capturedPlan struct {
+	request  PlanAdmissionRequest
+	sources  *workflows.NativePlanCapture
+	identity string
+	build    map[string]string
+}
+
+type planCaptureRecord struct {
+	Version  int                  `json:"version"`
+	Policy   string               `json:"policy"`
+	Identity string               `json:"identity"`
+	Build    map[string]string    `json:"build"`
+	Request  PlanAdmissionRequest `json:"request"`
+}
+
+func capturePlan(ctx context.Context, request PlanAdmissionRequest) (*capturedPlan, error) {
+	// Inspection validates all identities/classification before a private record
+	// can exist. It always uses this engine's actual build metadata.
+	report := InspectPlan(ctx, request)
+	if !report.Admitted {
+		return nil, fmt.Errorf("plan_unadmitted")
+	}
+	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace})
+	if err != nil {
+		return nil, fmt.Errorf("invalid_plan_capture")
+	}
+	record := sources.Record()
+	request.Sources, request.Inputs, request.Skills = record.Sources, record.Selection.Inputs, record.Selection.Skills
+	capture := &capturedPlan{request: request, sources: sources, identity: report.Identity, build: maps.Clone(report.Build)}
+	if _, err := capture.executionConfig(); err != nil {
+		return nil, err
+	}
+	return capture, nil
+}
+
+func (c *capturedPlan) record() planCaptureRecord {
+	if c == nil {
+		return planCaptureRecord{}
+	}
+	request := c.request
+	record := c.sources.Record()
+	request.Sources, request.Inputs, request.Skills = record.Sources, record.Selection.Inputs, record.Selection.Skills
+	return planCaptureRecord{Version: 1, Policy: planPolicyRevision, Identity: c.identity, Build: maps.Clone(c.build), Request: request}
+}
+
+func restorePlanCapture(ctx context.Context, record planCaptureRecord) (*capturedPlan, error) {
+	if record.Version != 1 || record.Policy != planPolicyRevision || planDigest(record.Build) != planDigest(buildinfo.Metadata()) {
+		return nil, fmt.Errorf("plan_capture_identity_changed")
+	}
+	capture, err := capturePlan(ctx, record.Request)
+	if err != nil {
+		return nil, err
+	}
+	if capture.identity != record.Identity {
+		return nil, fmt.Errorf("plan_capture_identity_changed")
+	}
+	return capture, nil
+}
+
+func (c *capturedPlan) executionConfig() (Config, error) {
+	if c == nil {
+		return Config{}, fmt.Errorf("invalid_plan_capture")
+	}
+	cfg, _, code := loadCapturedConfig(context.Background(), c.request, c.sources)
+	if code != "" {
+		return Config{}, fmt.Errorf("%s", code)
+	}
+	configPath := filepath.Join(c.request.Workspace, filepath.FromSlash(c.request.Config))
+	if cfg.Controller.TempDirectory != "" && !filepath.IsAbs(cfg.Controller.TempDirectory) {
+		cfg.Controller.TempDirectory = filepath.Join(filepath.Dir(configPath), cfg.Controller.TempDirectory)
+	}
+	for id, agent := range cfg.Agents {
+		// Ordinary loading captures managed manifests even for sibling roles.
+		// No ambient managed-source discovery is admitted by this capture path.
+		if agent.ManagedBuild != nil {
+			return Config{}, fmt.Errorf("managed_capture_unsupported")
+		}
+		cfg.Agents[id] = resolveRoleConfigPaths(configPath, agent)
+	}
+	return cfg, cfg.Validate()
+}

@@ -2,7 +2,6 @@ package workflows
 
 import (
 	"context"
-	"fmt"
 	"path"
 	"strings"
 )
@@ -37,6 +36,15 @@ type NativePlan struct {
 	Sources          *AssetBundle
 	Tasks            []NativePlanTask
 	skillProjections *nativePlanSkillProjections
+	calls            []nativePlanInvocation
+}
+
+// Private occurrence coordinates share the bounded inspection traversal. Raw
+// inputs are snapshot identity; resolved inputs are only expression context.
+type nativePlanInvocation struct {
+	parent   int
+	job, ref string
+	inputs   map[string]any
 }
 
 // InspectNativePlan only reads supplied memory. Callers must establish that
@@ -45,64 +53,11 @@ type NativePlan struct {
 // Output contracts share a request-wide materialization allowance; over-limit
 // occurrences remain present with the fixed output_materialization_limit reason.
 func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref string, options ...NativePlanSelection) (*NativePlan, error) {
-	selection, err := nativePlanSelection(options)
+	capture, err := CaptureNativePlan(ctx, sources, options...)
 	if err != nil {
 		return nil, err
 	}
-	if len(sources) > MaxHelperFiles {
-		return nil, fmt.Errorf("invalid_sources")
-	}
-	inputs := make([]AssetInput, len(sources))
-	var total int64
-	for i, source := range sources {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
-		}
-		if int64(len(source.Input.Data)) > MaxHelperBytes-total {
-			return nil, fmt.Errorf("invalid_sources")
-		}
-		total += int64(len(source.Input.Data))
-		if source.Classification != "nonsecret" {
-			return nil, fmt.Errorf("source_identity_unverified")
-		}
-		if nativePlanCredentialMaterial([]string{source.Input.Path, string(source.Input.Data)}) {
-			return nil, fmt.Errorf("source_identity_unverified")
-		}
-		inputs[i] = source.Input
-	}
-	bundle, files, _, err := describeAssetSource(ctx, inputs)
-	if err != nil {
-		return nil, fmt.Errorf("invalid_sources")
-	}
-	canonical, err := CanonicalLocalRef(ref)
-	if err != nil || canonical != ref {
-		return nil, fmt.Errorf("invalid_workflow_reference")
-	}
-	validation := newNativePlanValidation(ctx)
-	closure, err := nativePlanClosure(ctx, files, ref, validation)
-	if err != nil {
-		return nil, err
-	}
-	w := closure[ref]
-	materialization := newNativePlanMaterialization(ctx)
-	resolved, err := materialization.inputValues.resolveRootInputs(w.On.WorkflowCall, selection.Inputs)
-	if err != nil {
-		return nil, err
-	}
-	if nativePlanCredentialMaterial(resolved) {
-		return nil, fmt.Errorf("input_identity_unverified")
-	}
-	ownedSources := make([]NativePlanSource, len(sources))
-	for i, source := range sources {
-		ownedSources[i] = source
-		ownedSources[i].Input.Data = files[source.Input.Path]
-	}
-	skills, err := capturedOwnedPlanSkills(ctx, w, resolved, ownedSources, selection)
-	if err != nil {
-		return nil, err
-	}
-	materialization.validation = validation
-	return nativePlanOccurrences(ctx, closure, files, ref, resolved, skills, selection.Workspace, bundle, materialization)
+	return capture.Inspect(ctx, ref)
 }
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization) NativePlanTask {

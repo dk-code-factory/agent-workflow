@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/dk-code-factory/agent-workflow/internal/ownership"
@@ -30,6 +32,7 @@ type reusableInvocation struct {
 // Snapshot is the admitted definition closure and nonsecret execution context.
 // Credentials are resolved again on resume; values never belong here.
 type Snapshot struct {
+	NativePlan         *NativePlanBinding        `json:"native_plan,omitempty"`
 	ReusableInvocation *reusableInvocation       `json:"reusable_invocation,omitempty"`
 	SkillInputs        map[string]string         `json:"skill_inputs,omitempty"`
 	Package            *PackageBinding           `json:"package,omitempty"`
@@ -93,10 +96,13 @@ type Journal interface {
 }
 
 type SQLiteStore struct {
-	taskGroupCache *checkpointTaskGroupCache
-	invocationSQL  *invocationStatementCache
-	db             *sql.DB
-	Dir            string
+	nativePlanMu      sync.RWMutex
+	nativePlanEngine  NativePlanVerifier
+	nativePlanHeaders nativePlanHeaderCache
+	taskGroupCache    *checkpointTaskGroupCache
+	invocationSQL     *invocationStatementCache
+	db                *sql.DB
+	Dir               string
 }
 
 func OpenSQLite(dir string) (*SQLiteStore, error) {
@@ -159,15 +165,27 @@ func snapshotFor(all map[string]*Workflow, req RunRequest, roles json.RawMessage
 		return Snapshot{}, fmt.Errorf("dispatcher intent differs from admission request ID")
 	}
 	s := Snapshot{ReusableInvocation: req.reusable, SkillInputs: req.skillInputs, Package: req.packageBinding, CredentialAliases: req.credentialAliases, RequestID: req.RequestID, Metadata: req.Metadata, Version: 1, Definitions: all, Hashes: map[string]string{}, Inputs: req.Inputs, Event: req.Event, SecretRefs: req.SecretRefs, Roles: roles, Parallel: parallel}
+	if req.nativePlanBinding != nil {
+		s.Version = nativePlanSnapshotVersion
+		s.NativePlan = req.nativePlanBinding
+	}
 	s.Execution = req.Execution
 	s.ActionContracts = req.actionContracts
-	for k, w := range all {
-		b, err := json.Marshal(w)
+	if s.NativePlan != nil {
+		var err error
+		s.Hashes, err = nativeSnapshotHashes(all)
 		if err != nil {
 			return s, err
 		}
-		h := sha256.Sum256(b)
-		s.Hashes[k] = hex.EncodeToString(h[:])
+	} else {
+		for k, w := range all {
+			b, err := json.Marshal(w)
+			if err != nil {
+				return s, err
+			}
+			h := sha256.Sum256(b)
+			s.Hashes[k] = hex.EncodeToString(h[:])
+		}
 	}
 	if s.Package != nil && s.Package.Dispatch != nil {
 		s.Hashes[DispatchSnapshotHashKey] = actionHash(s.Package)
@@ -186,10 +204,20 @@ func addEvent(ctx context.Context, tx *sql.Tx, id, kind string, value any) error
 	return err
 }
 func (s *SQLiteStore) Admit(ctx context.Context, r *Run, snap Snapshot) error {
+	if snap.NativePlan != nil {
+		origin := originID(r, snap)
+		if r.OriginID != "" && r.OriginID != origin {
+			return nativePlanInvalid()
+		}
+		r.OriginID = origin
+		if err := nativePlanMarkers(r, snap); err != nil {
+			return err
+		}
+	}
 	if r.Generation == 0 {
 		r.Generation = 1
 	}
-	b, err := json.Marshal(r)
+	b, err := marshalRunRecord(r)
 	if err != nil {
 		return err
 	}
@@ -215,6 +243,9 @@ func (s *SQLiteStore) Admit(ctx context.Context, r *Run, snap Snapshot) error {
 		return err
 	}
 	if err = s.linkHelperAssets(ctx, tx, r, snap); err != nil {
+		return err
+	}
+	if err = s.linkNativePlan(ctx, tx, r, snap); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO executions(run_id,generation,retry_uncertain,admitted,status,record) VALUES(?,?,0,?,?,?)", r.ID, r.Generation, time.Now().UTC().UnixNano(), r.Status, b); err != nil {
@@ -272,13 +303,19 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Run) error {
 
 // saveRunTx lets recovery publish its outcome and continuation intent together.
 func saveRunTx(ctx context.Context, tx *sql.Tx, r *Run) error {
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
 	owner := r.Owner
 	if r.Status != RunStatusRunning && r.Status != RunStatusQueued {
 		owner = ""
+	}
+	stored := *r
+	// Bound records compare the retained owner with the SQL execution fence.
+	// Preserve the legacy result encoding, which predates that invariant.
+	if stored.NativePlanSHA != "" {
+		stored.Owner = owner
+	}
+	b, err := marshalRunRecord(&stored)
+	if err != nil {
+		return err
 	}
 	res, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,record=?,updated=?,owner=? WHERE id=? AND generation=? AND owner=?", r.Status, b, time.Now().UTC().Format(time.RFC3339Nano), owner, r.ID, r.Generation, r.Owner)
 	if err != nil {
@@ -304,23 +341,60 @@ func (s *SQLiteStore) Load(ctx context.Context, id string) (*Run, Snapshot, erro
 	if err := s.db.QueryRowContext(ctx, "SELECT record,snapshot,generation,owner FROM runs WHERE id=?", id).Scan(&b, &p, &r.Generation, &r.Owner); err != nil {
 		return nil, snap, err
 	}
-	return decodeCheckpoint(b, p, r.Generation, r.Owner)
+	run, snap, err := decodeNativePlanCheckpoint(b, p, r.Generation, r.Owner, true)
+	if err != nil {
+		return nil, snap, err
+	}
+	verifier := s.nativePlanVerifier()
+	if snap.NativePlan != nil && verifier == nil {
+		return nil, snap, fmt.Errorf("native_plan_execution_disabled")
+	}
+	if err := s.verifyNativePlan(ctx, id, verifier); err != nil {
+		return nil, snap, err
+	}
+	return run, snap, nil
 }
 
 func decodeCheckpoint(b, p []byte, generation int64, owner string) (*Run, Snapshot, error) {
+	return decodeNativePlanCheckpoint(b, p, generation, owner, false)
+}
+
+func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, inspectBound bool) (*Run, Snapshot, error) {
 	var snap Snapshot
 	r := Run{Generation: generation, Owner: owner}
-	if err := decodeJSONWithNumbers(b, &r); err != nil {
+	if err := decodeRunRecord(b, &r); err != nil {
 		return nil, snap, err
 	}
 	if err := decodeJSONWithNumbers(p, &snap); err != nil {
 		return nil, snap, err
 	}
+	if nativePlanJSONField(b, "native_plan_owner") || nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
+		retained := nativePlanRunRecord{nativePlanRunJSON: nativePlanRunJSON(r)}
+		if !nativePlanJSONField(b, "native_plan_owner") || nativePlanStrictJSON(b, &retained) != nil || nativePlanStrictJSONDepth(p, &snap, 128) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
+			return nil, snap, nativePlanInvalid()
+		}
+		r = Run(retained.nativePlanRunJSON)
+		r.Owner = retained.Owner
+		canonicalRun, runErr := marshalRunRecord(&r)
+		canonicalSnapshot, snapErr := json.Marshal(snap)
+		if runErr != nil || snapErr != nil || !bytes.Equal(b, canonicalRun) || !bytes.Equal(p, canonicalSnapshot) {
+			return nil, snap, nativePlanInvalid()
+		}
+	}
+	if snap.NativePlan != nil && (r.Generation != generation || r.Owner != owner || r.OriginID != nativeString(snap.Metadata, "origin_run_id")) {
+		return nil, snap, nativePlanInvalid()
+	}
 	r.OriginID = nativeString(snap.Metadata, "origin_run_id")
 	if r.Version > 1 {
 		return nil, snap, fmt.Errorf("unsupported result version %d", r.Version)
 	}
-	if snap.Version != 1 {
+	if err := nativePlanMarkers(&r, snap); err != nil {
+		return nil, snap, err
+	}
+	if snap.NativePlan != nil && !inspectBound {
+		return nil, snap, fmt.Errorf("native_plan_execution_disabled")
+	}
+	if snap.Version != 1 && snap.Version != nativePlanSnapshotVersion {
 		return nil, snap, fmt.Errorf("unsupported snapshot version %d", snap.Version)
 	}
 	return &r, snap, nil
@@ -498,7 +572,7 @@ func (s *SQLiteStore) listRecords(ctx context.Context, query string, args ...any
 		if err = rows.Scan(&b, &r.Generation, &r.Owner); err != nil {
 			return nil, err
 		}
-		if err = decodeJSONWithNumbers(b, &r); err != nil {
+		if err = decodeRunRecord(b, &r); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -527,6 +601,9 @@ func (s *SQLiteStore) Events(ctx context.Context, id string, after int64) ([]Eve
 // Recover is called only while holding exclusive workspace ownership. It never
 // replays effects or claims a process is dead based on a reused PID.
 func (s *SQLiteStore) Recover(ctx context.Context) error {
+	if err := s.verifyAllNativePlans(ctx); err != nil {
+		return err
+	}
 	if err := s.RecoverToolCalls(ctx); err != nil {
 		return err
 	}
@@ -577,9 +654,12 @@ func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 // Claim atomically transfers a suspended/queued run into execution. A second
 // contender cannot launch effects even if it loaded the same prior checkpoint.
 func (s *SQLiteStore) Claim(ctx context.Context, r *Run, previous string) error {
+	if err := s.verifyNativePlan(ctx, r.ID, s.nativePlanVerifier()); err != nil {
+		return err
+	}
 	oldOwner := r.Owner
 	r.Owner = newID()
-	b, err := json.Marshal(r)
+	b, err := marshalRunRecord(r)
 	if err != nil {
 		return err
 	}
@@ -713,7 +793,7 @@ func (s *SQLiteStore) RequestCancelGeneration(ctx context.Context, id string, ge
 		var r Run
 		var b []byte
 		if err = rows.Scan(&b, &r.Generation, &r.Owner); err == nil {
-			err = decodeJSONWithNumbers(b, &r)
+			err = decodeRunRecord(b, &r)
 		}
 		if err != nil {
 			rows.Close()

@@ -91,6 +91,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err = s.Store.Migrate(ctx, lock); err != nil {
 		return err
 	}
+	if err = s.Executor.ConfigureNativePlanVerification(); err != nil {
+		return err
+	}
 	if err = s.validateDispatcherAdmissions(ctx); err != nil {
 		return err
 	}
@@ -478,8 +481,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[1]
-	run, snap, err := s.Store.Load(r.Context(), id)
-	if err != nil {
+	// Stopping already active work remains possible when its checkpoint cannot
+	// be trusted. This fallback never starts or resumes unverified work.
+	stopExisting := func() {
 		if r.Method == "POST" && len(parts) == 3 && parts[2] == "cancel" {
 			s.mu.Lock()
 			if cancel := s.active[id]; cancel != nil {
@@ -493,6 +497,21 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && len(parts) == 5 && parts[2] == "workers" && (parts[4] == "interrupt" || parts[4] == "close") && s.Workers != nil {
 			_ = s.Workers.Interrupt(context.WithoutCancel(r.Context()), id, parts[3], parts[4] == "close")
 		}
+	}
+	if s.Executor != nil {
+		if err := s.Executor.VerifyNativePlan(r.Context(), id); err != nil {
+			stopExisting()
+			if errors.Is(err, sql.ErrNoRows) {
+				fail(http.StatusNotFound, err)
+			} else {
+				http.Error(w, "run verification failed", http.StatusConflict)
+			}
+			return
+		}
+	}
+	run, snap, err := s.Store.Load(r.Context(), id)
+	if err != nil {
+		stopExisting()
 		code := 500
 		if errors.Is(err, sql.ErrNoRows) {
 			code = 404

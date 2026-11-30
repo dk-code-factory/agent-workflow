@@ -15,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -32,20 +33,21 @@ const (
 )
 
 type Run struct {
-	Usage        *UsageSummary           `json:"normalized_usage,omitempty"`
-	Generation   int64                   `json:"execution_generation,omitempty"`
-	Owner        string                  `json:"-"`
-	FailureClass string                  `json:"failure_class,omitempty"`
-	OriginID     string                  `json:"origin_run_id,omitempty"`
-	Version      int                     `json:"version,omitempty"`
-	ID           string                  `json:"id"`
-	WorkflowRef  string                  `json:"workflow_ref"`
-	Status       string                  `json:"status"`
-	StartedAt    time.Time               `json:"started_at"`
-	FinishedAt   time.Time               `json:"finished_at,omitempty"`
-	Jobs         map[string]JobExecution `json:"jobs"`
-	Outputs      map[string]any          `json:"outputs,omitempty"`
-	Error        string                  `json:"error,omitempty"`
+	NativePlanSHA string                  `json:"native_plan_sha,omitempty"`
+	Usage         *UsageSummary           `json:"normalized_usage,omitempty"`
+	Generation    int64                   `json:"execution_generation,omitempty"`
+	Owner         string                  `json:"-"`
+	FailureClass  string                  `json:"failure_class,omitempty"`
+	OriginID      string                  `json:"origin_run_id,omitempty"`
+	Version       int                     `json:"version,omitempty"`
+	ID            string                  `json:"id"`
+	WorkflowRef   string                  `json:"workflow_ref"`
+	Status        string                  `json:"status"`
+	StartedAt     time.Time               `json:"started_at"`
+	FinishedAt    time.Time               `json:"finished_at,omitempty"`
+	Jobs          map[string]JobExecution `json:"jobs"`
+	Outputs       map[string]any          `json:"outputs,omitempty"`
+	Error         string                  `json:"error,omitempty"`
 }
 
 type RunStore interface {
@@ -53,6 +55,8 @@ type RunStore interface {
 }
 
 type Executor struct {
+	nativePlan                 *NativePlanExecution
+	nativePlanText             *nativeBoundSkillText
 	ResolveSkillPackage        func(context.Context, SkillPackageReference) (*SkillSource, error)
 	Boundary                   ExecutionBoundary
 	ContainerGuardianDirectory string
@@ -88,6 +92,9 @@ type Executor struct {
 }
 
 type RunRequest struct {
+	NativePlan        *NativePlanExecution
+	nativePlanBinding *NativePlanBinding
+	nativeSkillText   *nativePlanSkillTextContext
 	reusable          *reusableInvocation
 	SkillSources      map[string]*SkillSource
 	skillInputs       map[string]string
@@ -113,100 +120,75 @@ type RunRequest struct {
 // Load snapshots and validates the entire reusable workflow closure before any
 // subprocess starts. Definitions cannot change underneath an admitted run.
 func (e *Executor) Load(ref string) (map[string]*Workflow, error) {
-	all := map[string]*Workflow{}
-	active := map[string]bool{}
-	var load func(string, int) error
-	load = func(ref string, depth int) error {
-		if depth > maxReusableWorkflowDepth {
-			return fmt.Errorf("reusable workflow depth exceeds %d", maxReusableWorkflowDepth)
-		}
-		resolved, err := (Resolver{WorkspaceDir: e.sourceRoot(), DefinitionsDir: e.DefinitionsDir}).ResolveLocal(ref)
-		if err != nil {
-			return err
-		}
-		ref = resolved.Canonical
-		if active[ref] {
-			return fmt.Errorf("reusable workflow cycle at %s", ref)
-		}
-		if all[ref] != nil {
-			return nil
-		}
+	all, err := loadWorkflowClosure(ref, func(ref string) (ResolvedRef, error) {
+		return (Resolver{WorkspaceDir: e.sourceRoot(), DefinitionsDir: e.DefinitionsDir}).ResolveLocal(ref)
+	}, func(resolved ResolvedRef) (*Workflow, error) {
 		var data []byte
 		if e.packageFiles != nil {
-			entry, ok := e.packageFiles[ref]
+			entry, ok := e.packageFiles[resolved.Canonical]
 			if !ok || entry.Mode.IsDir() {
-				return fmt.Errorf("workflow %s is absent from captured package", ref)
+				return nil, fmt.Errorf("workflow %s is absent from captured package", resolved.Canonical)
 			}
 			data = entry.Data
 		} else {
 			f, err := os.Open(resolved.Path)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			var readErr error
 			data, readErr = readDefinition(f)
 			_ = f.Close()
 			if readErr != nil {
-				return readErr
+				return nil, readErr
 			}
 		}
 		w, err := Parse(data)
 		if err != nil {
-			return fmt.Errorf("%s: %w", ref, err)
+			return nil, fmt.Errorf("%s: %w", resolved.Canonical, err)
 		}
 		if err := Validate(w); err != nil {
-			return fmt.Errorf("%s: %w", ref, err)
+			return nil, fmt.Errorf("%s: %w", resolved.Canonical, err)
 		}
 		if err := e.admitAgentDefinitions(w, resolved.Path); err != nil {
-			return err
+			return nil, err
 		}
 		// Expand local names before snapshotting, including handler contracts.
 		for id, job := range w.Jobs {
 			if err := expandLifecycleOutputs(w, job.Steps); err != nil {
-				return err
+				return nil, err
 			}
 			w.Jobs[id] = job
 		}
 
-		if len(all) >= maxWorkflowDefinitions {
-			return fmt.Errorf("workflow closure exceeds %d definitions", maxWorkflowDefinitions)
-		}
-		active[ref] = true
-		all[ref] = w
-		for _, j := range w.Jobs {
-			if j.Uses != "" {
-				if err := load(j.Uses, depth+1); err != nil {
-					return err
-				}
-				canonical, _ := CanonicalLocalRef(j.Uses)
-				if all[canonical].On.WorkflowCall == nil {
-					return fmt.Errorf("%s must declare on.workflow_call", canonical)
-				}
-			}
-		}
-		active[ref] = false
-		return nil
-	}
-	if err := load(ref, 0); err != nil {
+		return w, nil
+	}, nil, nil)
+	if err != nil {
 		return nil, err
 	}
+	if err := e.validateLoadedAgents(all); err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
+func (e *Executor) validateLoadedAgents(all map[string]*Workflow) error {
 	if catalog, ok := e.Agents.(interface{ HasAgent(string) bool }); ok {
 		for ref, w := range all {
 			for _, j := range w.Jobs {
 				for _, s := range lifecycleSteps(j.Steps) {
 					for _, role := range s.Conversation {
 						if !catalog.HasAgent(role) {
-							return nil, fmt.Errorf("%s references unconfigured conversation agent %q", ref, role)
+							return fmt.Errorf("%s references unconfigured conversation agent %q", ref, role)
 						}
 					}
 					if strings.HasPrefix(s.Uses, "agent/") && !catalog.HasAgent(e.nativeRole()) {
-						return nil, fmt.Errorf("%s references unconfigured agent %q", ref, s.Uses)
+						return fmt.Errorf("%s references unconfigured agent %q", ref, s.Uses)
 					}
 				}
 			}
 		}
 	}
-	return all, nil
+	return nil
 }
 
 func (e *Executor) Run(ctx context.Context, req RunRequest) (*Run, error) {
@@ -222,6 +204,9 @@ func (e *Executor) Run(ctx context.Context, req RunRequest) (*Run, error) {
 		req.runID = randomID()
 	}
 	e.bundleOrigin = req.runID
+	if err := e.prepareNativePlan(ctx, &req, req.runID); err != nil {
+		return nil, err
+	}
 	if err := e.pinExecution(ctx); err != nil {
 		return nil, err
 	}
@@ -237,7 +222,7 @@ func (e *Executor) Run(ctx context.Context, req RunRequest) (*Run, error) {
 	if e.packageBinding != nil && req.Ref != e.packageBinding.Workflow {
 		return nil, fmt.Errorf("package workflow binding changed")
 	}
-	all, err := e.Load(req.Ref)
+	all, err := e.loadNativePlan(ctx, req.Ref)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +249,9 @@ func (e *Executor) Run(ctx context.Context, req RunRequest) (*Run, error) {
 		return nil, err
 	}
 	req.actionContracts = e.actionContracts
+	if err := e.stageExecutionNativePlan(ctx, &req); err != nil {
+		return nil, err
+	}
 	ref, _ := CanonicalLocalRef(req.Ref)
 	limit := e.MaxParallel
 	if limit <= 0 {
@@ -294,7 +282,15 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		}
 	}
 	if depth == 0 {
-		e.executionFingerprint = admittedFingerprint(all, e.Roles, req.Execution, e.packageBinding)
+		if req.NativePlan != nil {
+			fingerprint, err := admittedBoundFingerprint(all, e.Roles, req.Execution, e.packageBinding)
+			if err != nil {
+				return nil, err
+			}
+			e.executionFingerprint = fingerprint
+		} else {
+			e.executionFingerprint = admittedFingerprint(all, e.Roles, req.Execution, e.packageBinding)
+		}
 	}
 	ctx = context.WithValue(ctx, definitionKey{}, ref)
 	if req.credentialAliases == nil {
@@ -311,6 +307,18 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	if err != nil {
 		return nil, err
 	}
+	if req.NativePlan != nil && nativePlanCredentialMaterial(inputs) {
+		return nil, fmt.Errorf("input_identity_unverified")
+	}
+	if req.NativePlan != nil && req.nativeSkillText == nil {
+		if e.nativePlanText == nil {
+			e.nativePlanText = newNativeBoundSkillText(ctx)
+		}
+		req.nativeSkillText, err = e.nativePlanText.newContext(inputs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	run := existing
 	if run == nil {
 		id := req.runID
@@ -325,6 +333,9 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			req.Metadata["origin_run_id"] = run.ID
 		}
 		run.OriginID = nativeString(req.Metadata, "origin_run_id")
+		if req.nativePlanBinding != nil {
+			run.NativePlanSHA = req.nativePlanBinding.SHA256
+		}
 		if depth == 0 && (nativeString(req.Metadata, "task_group") != "" || hasDurableAgentTurns(all)) {
 			// Foreground durable agent turns and task groups need the same
 			// concrete owner that queued controller runs acquire through Claim.
@@ -335,6 +346,9 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			if err != nil {
 				return run, err
 			}
+			if err = e.verifyExecutionNativePlan(ctx, run, snap, req); err != nil {
+				return run, err
+			}
 			if err = journal.Admit(ctx, run, snap); err != nil {
 				return run, err
 			}
@@ -342,6 +356,12 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			return run, err
 		}
 	} else {
+		if req.NativePlan != nil {
+			snap, err := snapshotFor(all, req, e.Roles, e.MaxParallel)
+			if err != nil || e.verifyExecutionNativePlan(ctx, run, snap, req) != nil {
+				return run, nativePlanInvalid()
+			}
+		}
 		run.Status = RunStatusRunning
 		run.Error = ""
 		run.Outputs = nil
@@ -566,7 +586,7 @@ func (e *Executor) executeJob(ctx context.Context, id string, job Job, inputs ma
 	}
 	var history []JobIteration
 	previous := map[string]any{}
-	for iteration := 1; iteration <= limit; iteration++ {
+	for iteration := initialJobIteration; iteration <= limit; iteration++ {
 		req.iteration = iteration
 		result := e.executeJobOnce(ctx, id, job, inputs, req, needs, all, slots, depth, previous, &limit)
 		history = append(history, JobIteration{Number: iteration, Status: result.Status, Outputs: result.Outputs, Steps: result.Steps, Error: result.Error})
@@ -615,7 +635,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.FailureClass = classifyFailure(err)
 		return out
 	}
-	ec := expressionContext{Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
+	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
@@ -675,7 +695,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		if err != nil {
 			return fail(err)
 		}
-		childReq := RunRequest{credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), ordered: req.ordered, Execution: req.Execution, Ref: job.Uses, Inputs: args, Event: req.Event, Secrets: map[string]string{}, Metadata: req.Metadata}
+		childReq := RunRequest{NativePlan: req.NativePlan, nativePlanBinding: req.nativePlanBinding, credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), ordered: req.ordered, Execution: req.Execution, Ref: job.Uses, Inputs: args, Event: req.Event, Secrets: map[string]string{}, Metadata: req.Metadata}
 		switch secretMap := job.Secrets.(type) {
 		case string:
 			if secretMap != "inherit" {
@@ -1021,6 +1041,9 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	if !ok {
 		return nil, fmt.Errorf("legacy JSON records cannot resume")
 	}
+	if err := e.VerifyNativePlan(ctx, id); err != nil {
+		return nil, err
+	}
 	secrets = maps.Clone(secrets)
 	e.runSecrets = secrets
 	e.redactionValues = e.redactions(secrets)
@@ -1029,6 +1052,24 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	run, snap, err := journal.Load(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if snap.NativePlan != nil {
+		if err := e.realizeNativePlanCapacity(); err != nil {
+			return nil, err
+		}
+		e.MaxParallel = snap.Parallel
+		if len(secrets) != 0 {
+			return nil, nativePlanInvalid()
+		}
+		store := invocationStore(e.Store)
+		if store == nil {
+			return nil, nativePlanInvalid()
+		}
+		capture, record, restoreErr := store.restoreNativePlan(ctx, snap.NativePlan)
+		if restoreErr != nil {
+			return nil, restoreErr
+		}
+		e.nativePlan = &NativePlanExecution{ExpectedIdentity: run.NativePlanSHA, Entry: record.Entry, Capture: capture, Engine: record.Engine}
 	}
 	// Check the retained closure before admission or an unanswered-wait return.
 	// A legacy Journal can load input runs without exposing the input extension.
@@ -1052,7 +1093,15 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		return nil, err
 	}
 	e.CommandExecution = snap.Execution
-	e.executionFingerprint = admittedFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package)
+	if snap.NativePlan != nil {
+		fingerprint, err := admittedBoundFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package)
+		if err != nil {
+			return nil, err
+		}
+		e.executionFingerprint = fingerprint
+	} else {
+		e.executionFingerprint = admittedFingerprint(snap.Definitions, snap.Roles, snap.Execution, snap.Package)
+	}
 	if origin := nativeString(snap.Metadata, "origin_run_id"); origin != "" && origin != run.ID {
 		return nil, fmt.Errorf("resume originating run %s", origin)
 	}
@@ -1096,19 +1145,32 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		e.redactionValues = e.redactions(secrets)
 		e.Store = redactedStore{Journal: journal, secrets: e.redactionValues}
 	}
+	if e.nativePlan != nil {
+		engine, ok := e.Agents.(NativePlanEngine)
+		if !ok || e.standardNativePlanEnvelope() != nil || engine.VerifyNativePlan(ctx, e.nativePlan.Capture, e.nativePlan.Engine, *run, snap) != nil {
+			return nil, nativePlanInvalid()
+		}
+	}
 	for _, key := range snap.RequiredSecrets {
 		if _, ok := secrets[key]; !ok {
 			return nil, fmt.Errorf("secret %q must be available again", key)
 		}
 	}
-	for ref, w := range snap.Definitions {
-		b, err := json.Marshal(w)
-		if err != nil {
-			return nil, err
+	if snap.NativePlan != nil {
+		hashes, hashErr := nativeSnapshotHashes(snap.Definitions)
+		if hashErr != nil || !reflect.DeepEqual(hashes, snap.Hashes) {
+			return nil, nativePlanInvalid()
 		}
-		hash := sha256.Sum256(b)
-		if hex.EncodeToString(hash[:]) != snap.Hashes[ref] {
-			return nil, fmt.Errorf("snapshot hash mismatch for %s", ref)
+	} else {
+		for ref, w := range snap.Definitions {
+			b, err := json.Marshal(w)
+			if err != nil {
+				return nil, err
+			}
+			hash := sha256.Sum256(b)
+			if hex.EncodeToString(hash[:]) != snap.Hashes[ref] {
+				return nil, fmt.Errorf("snapshot hash mismatch for %s", ref)
+			}
 		}
 	}
 	if err = e.validateSkillOccurrences(ctx, run.ID); err != nil {
@@ -1149,7 +1211,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		return run, errors.Join(err, e.save(fenceContext(ctx, run), run))
 	}
 	resetIterationDependents(run, snap.Definitions)
-	req := RunRequest{credentialAliases: snap.CredentialAliases, actionContracts: snap.ActionContracts, Execution: snap.Execution, Ref: run.WorkflowRef, Inputs: snap.Inputs, Event: snap.Event, Secrets: secrets, SecretRefs: snap.SecretRefs, RetryUncertain: retry, Metadata: snap.Metadata}
+	req := RunRequest{NativePlan: e.nativePlan, nativePlanBinding: snap.NativePlan, skillInputs: snap.SkillInputs, reusable: snap.ReusableInvocation, credentialAliases: snap.CredentialAliases, actionContracts: snap.ActionContracts, Execution: snap.Execution, Ref: run.WorkflowRef, Inputs: snap.Inputs, Event: snap.Event, Secrets: secrets, SecretRefs: snap.SecretRefs, RetryUncertain: retry, Metadata: snap.Metadata}
 	slots := e.Slots
 	if slots == nil {
 		limit := snap.Parallel

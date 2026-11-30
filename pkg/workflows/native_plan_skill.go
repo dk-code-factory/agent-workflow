@@ -141,10 +141,13 @@ func nativePlanSelection(options []NativePlanSelection) (NativePlanSelection, er
 	if err != nil || len(raw) > 1<<20 || len(selection.Skills) > 128 {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
 	}
-	if err := decodeJSONWithNumbers(raw, &selection); err != nil {
+	// Decode into a fresh destination: decoding into selection would reuse the
+	// caller's maps and slices, including the immutable capture on Record calls.
+	var owned NativePlanSelection
+	if err := decodeJSONWithNumbers(raw, &owned); err != nil {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
 	}
-	return selection, nil
+	return owned, nil
 }
 
 func capturedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any, sources []NativePlanSource, selection NativePlanSelection) (map[string]*SkillSource, error) {

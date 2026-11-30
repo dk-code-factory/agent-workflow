@@ -9,6 +9,10 @@ import (
 	"fmt"
 )
 
+// Static reusable calls execute the first ordinary job iteration. Repeated and
+// foreach calls remain outside the native structural subset.
+const initialJobIteration = 1
+
 func reusableChildID(parent, job string, iteration int) string {
 	hash := sha256.Sum256([]byte(parent + "/" + job + fmt.Sprint(iteration)))
 	return hex.EncodeToString(hash[:16])

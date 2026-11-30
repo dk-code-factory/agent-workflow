@@ -25,6 +25,7 @@ func compactNativePlanSkillBinding(binding SkillBinding) SkillBinding {
 	if binding.Assets != nil {
 		assets := *binding.Assets
 		assets.Entries = nil
+		assets.nativePlanAssets = nil
 		binding.Assets = &assets
 	}
 	return binding

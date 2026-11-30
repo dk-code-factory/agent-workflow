@@ -106,6 +106,31 @@ func DefaultWorkerLimits() WorkerLimits {
 	return WorkerLimits{MaxWorkers: 64, MaxDepth: 8, MaxQueued: 64, MaxTurns: 32, TurnDuration: 30 * time.Minute, MaxOutput: 16 << 20}
 }
 
+// WorkerLimitsWithDefaults shares Init's exact zero-value normalization with
+// before-effects execution-envelope verification. It performs no runtime work.
+func WorkerLimitsWithDefaults(limits WorkerLimits) WorkerLimits {
+	defaults := DefaultWorkerLimits()
+	if limits.MaxWorkers == 0 {
+		limits.MaxWorkers = defaults.MaxWorkers
+	}
+	if limits.MaxDepth == 0 {
+		limits.MaxDepth = defaults.MaxDepth
+	}
+	if limits.MaxQueued == 0 {
+		limits.MaxQueued = defaults.MaxQueued
+	}
+	if limits.MaxTurns == 0 {
+		limits.MaxTurns = defaults.MaxTurns
+	}
+	if limits.TurnDuration == 0 {
+		limits.TurnDuration = defaults.TurnDuration
+	}
+	if limits.MaxOutput == 0 {
+		limits.MaxOutput = defaults.MaxOutput
+	}
+	return limits
+}
+
 // WorkerFactory resolves the admitted role snapshot and credentials, then applies
 // the requested tool subset. It must reject policies the backend cannot enforce.
 type WorkerFactory func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error)
@@ -141,25 +166,7 @@ func (m *WorkerManager) Init(ctx context.Context) error {
 	if m.Factory == nil {
 		return fmt.Errorf("worker factory is required")
 	}
-	defaults := DefaultWorkerLimits()
-	if m.Limits.MaxWorkers == 0 {
-		m.Limits.MaxWorkers = defaults.MaxWorkers
-	}
-	if m.Limits.MaxDepth == 0 {
-		m.Limits.MaxDepth = defaults.MaxDepth
-	}
-	if m.Limits.MaxQueued == 0 {
-		m.Limits.MaxQueued = defaults.MaxQueued
-	}
-	if m.Limits.MaxTurns == 0 {
-		m.Limits.MaxTurns = defaults.MaxTurns
-	}
-	if m.Limits.TurnDuration == 0 {
-		m.Limits.TurnDuration = defaults.TurnDuration
-	}
-	if m.Limits.MaxOutput == 0 {
-		m.Limits.MaxOutput = defaults.MaxOutput
-	}
+	m.Limits = WorkerLimitsWithDefaults(m.Limits)
 	if m.Limits.MaxWorkers < 1 || m.Limits.MaxDepth < 1 || m.Limits.MaxQueued < 1 || m.Limits.MaxTurns < 1 || m.Limits.TurnDuration < 0 || m.Limits.MaxOutput < 1 {
 		return fmt.Errorf("worker limits must be positive")
 	}

@@ -375,8 +375,7 @@ func TestHelperAssetsPortableRecoveryBundle(t *testing.T) {
 		t.Fatal(string(got))
 	}
 	// Database-only backups deliberately cannot supply portable helper content.
-	missing := *restored
-	missing.Dir = t.TempDir()
+	missing := &SQLiteStore{Dir: t.TempDir()}
 	if err = missing.VerifyHelperBundle(b); err == nil {
 		t.Fatal("database-only backup pretended to contain assets")
 	}

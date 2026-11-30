@@ -203,7 +203,7 @@ func TestNativePlanCallsShareRetainedOutputAllowance(t *testing.T) {
 		t.Fatal("invalid small retained allowance", cost, reason)
 	}
 	materialization.outputRemaining = cost
-	plan, err := nativePlanOccurrences(t.Context(), all, files, entry, nil, nil, "/workspace", nil, materialization)
+	plan, err := nativePlanOccurrences(t.Context(), all, files, entry, nil, nil, nil, "/workspace", nil, materialization)
 	if err != nil || len(plan.Tasks) != 2 || plan.Tasks[0].Reason != "" || plan.Tasks[0].Output == nil || plan.Tasks[1].Reason != "output_materialization_limit" || plan.Tasks[1].Definition != nil || plan.Tasks[1].Output != nil || materialization.outputRemaining != 0 {
 		t.Fatal("callee reset retained output allowance", plan, err)
 	}
@@ -337,7 +337,7 @@ func TestNativePlanCalledSkillsShareTextOwnerWithFreshInputScopes(t *testing.T) 
 			if variant == "request-budget" {
 				materialization.skillText.remaining = 2000
 			}
-			plan, err := nativePlanOccurrences(t.Context(), all, files, entry, resolved, map[string]*SkillSource{"selected": source}, "/workspace", nil, materialization)
+			plan, err := nativePlanOccurrences(t.Context(), all, files, entry, resolved, inputs, map[string]*SkillSource{"selected": source}, "/workspace", nil, materialization)
 			if err != nil || plan == nil || len(plan.Tasks) != 5 {
 				t.Fatal("called selected occurrences disappeared", plan, err)
 			}

@@ -350,12 +350,12 @@ func (s *SQLiteStore) InterruptInput(ctx context.Context, origin string, generat
 		if err = tx.QueryRowContext(ctx, "SELECT record FROM runs WHERE id=?", origin).Scan(&b); err != nil {
 			return err
 		}
-		if err = decodeJSONWithNumbers(b, &run); err != nil {
+		if err = decodeRunRecord(b, &run); err != nil {
 			return err
 		}
 		run.Status = RunStatusInterrupted
 		run.FinishedAt = time.Time{}
-		b, err = json.Marshal(run)
+		b, err = marshalRunRecord(&run)
 		if err != nil {
 			return err
 		}

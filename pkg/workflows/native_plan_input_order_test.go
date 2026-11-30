@@ -39,7 +39,7 @@ func TestNativePlanRejectedDefaultsKeepLaterOccurrenceDeterministic(t *testing.T
 				owner := newNativePlanMaterialization(t.Context())
 				owner.validation = validation
 				owner.inputValues.remaining = tc.limit
-				plan, err := nativePlanOccurrences(t.Context(), all, files, entry, nil, nil, "/workspace", nil, owner)
+				plan, err := nativePlanOccurrences(t.Context(), all, files, entry, nil, nil, nil, "/workspace", nil, owner)
 				if err != nil || plan == nil || len(plan.Tasks) != 2 {
 					t.Fatal("occurrences disappeared", plan, err)
 				}

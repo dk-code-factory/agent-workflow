@@ -136,19 +136,22 @@ func LoadConfig(path string) (Config, error) {
 			}
 			agent.ManagedBuild.Identity = identity
 		}
-		if agent.Bridge != "" && !filepath.IsAbs(agent.Bridge) {
-			agent.Bridge = filepath.Join(filepath.Dir(path), agent.Bridge)
-		}
-		if agent.Authentication.CredentialFile != "" && !filepath.IsAbs(agent.Authentication.CredentialFile) {
-			agent.Authentication.CredentialFile = filepath.Join(filepath.Dir(path), agent.Authentication.CredentialFile)
-		}
-		cfg.Agents[id] = agent
-		if agent.Workspace != "" && !filepath.IsAbs(agent.Workspace) {
-			agent.Workspace = filepath.Join(filepath.Dir(path), agent.Workspace)
-			cfg.Agents[id] = agent
-		}
+		cfg.Agents[id] = resolveRoleConfigPaths(path, agent)
 	}
 	return cfg, cfg.Validate()
+}
+
+func resolveRoleConfigPaths(configPath string, agent Agent) Agent {
+	if agent.Bridge != "" && !filepath.IsAbs(agent.Bridge) {
+		agent.Bridge = filepath.Join(filepath.Dir(configPath), agent.Bridge)
+	}
+	if agent.Authentication.CredentialFile != "" && !filepath.IsAbs(agent.Authentication.CredentialFile) {
+		agent.Authentication.CredentialFile = filepath.Join(filepath.Dir(configPath), agent.Authentication.CredentialFile)
+	}
+	if agent.Workspace != "" && !filepath.IsAbs(agent.Workspace) {
+		agent.Workspace = filepath.Join(filepath.Dir(configPath), agent.Workspace)
+	}
+	return agent
 }
 
 // decodeConfig performs only bounded, strict document decoding. Source readers

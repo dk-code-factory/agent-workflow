@@ -21,6 +21,9 @@ func (s *SQLiteStore) RecoveryBundle(ctx context.Context, destination string, ow
 	if !owner.Holds(s.Dir) {
 		return fmt.Errorf("recovery bundle requires exclusive workspace ownership")
 	}
+	if err := s.verifyAllNativePlans(ctx); err != nil {
+		return err
+	}
 	if err := s.CheckInvocationCleanup(ctx, ""); err != nil {
 		return err
 	}

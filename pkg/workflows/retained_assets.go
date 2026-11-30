@@ -51,10 +51,21 @@ type AssetEntry struct {
 // modes, declared directories and exact file content, but excludes the owner.
 // It is separate from the historical HelperBundle format and identity scheme.
 type AssetBundle struct {
-	Version  int          `json:"version"`
-	OriginID string       `json:"origin_run_id"`
-	ID       string       `json:"id"`
-	Entries  []AssetEntry `json:"entries"`
+	Version          int          `json:"version"`
+	OriginID         string       `json:"origin_run_id"`
+	ID               string       `json:"id"`
+	Entries          []AssetEntry `json:"entries"`
+	nativePlanAssets *nativePlanAssetView
+}
+
+// CanonicalAssetPath validates the exact relative source selector used by
+// retained assets. Workflow references apply their additional directory rules.
+func CanonicalAssetPath(name string) (string, error) {
+	canonical, err := assetPath(name)
+	if err != nil || canonical == "." || canonical != name || !utf8.ValidString(name) || len(name) > 4096 {
+		return "", fmt.Errorf("invalid retained asset path")
+	}
+	return canonical, nil
 }
 
 func assetBundleID(entries []AssetEntry) string {
@@ -103,8 +114,8 @@ func assetDirectories(entries []AssetEntry) (map[string]bool, error) {
 	var total int64
 	previous := ""
 	for _, entry := range entries {
-		name, err := assetPath(entry.Path)
-		if err != nil || name == "." || name != entry.Path || !utf8.ValidString(name) || len(name) > 4096 || entry.Mode > 0777 || entry.Path <= previous {
+		name, err := CanonicalAssetPath(entry.Path)
+		if err != nil || entry.Mode > 0777 || entry.Path <= previous {
 			return nil, fmt.Errorf("invalid or unsorted retained asset path/mode %q", entry.Path)
 		}
 		previous = entry.Path
@@ -328,6 +339,15 @@ func (s *SQLiteStore) CaptureAssetBundle(ctx context.Context, origin string, inp
 }
 
 func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
+	if bundle != nil && bundle.nativePlanAssets != nil {
+		entries, err := bundle.ManifestEntries()
+		if err != nil {
+			return err
+		}
+		copy := *bundle
+		copy.Entries, copy.nativePlanAssets = entries, nil
+		bundle = &copy
+	}
 	if bundle.Version != AssetBundleVersion || bundle.ID != assetBundleID(bundle.Entries) {
 		return fmt.Errorf("retained asset manifest identity mismatch")
 	}
