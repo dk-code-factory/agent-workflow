@@ -26,7 +26,12 @@ jobs:
 
 func suppliedSkillFixture(t *testing.T) (string, map[string]any) {
 	t.Helper()
-	root := t.TempDir()
+	// Resolve the owned temporary root before constructing skill paths: macOS
+	// temporary directories can have symlinked ancestors such as /var.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, data := range map[string]string{"SKILL.md": "---\nname: probe\ndescription: Fixture skill.\n---\nEXACT_ADMITTED_SKILL\n", "reference.txt": "EXACT_RESOURCE\n", "unselected.txt": "UNSELECTED_RESOURCE\n"} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0640); err != nil {
 			t.Fatal(err)
