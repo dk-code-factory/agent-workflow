@@ -16,10 +16,10 @@ A stable version-tag push follows this order:
 2. Run the reusable credential-free `pre-release.yml`: native race/tests/vet on
    four platforms, filesystem fixtures, Docker/Podman checks, locked SDK fake
    gateway, three browser projects and the `Pre-release Required` aggregate.
-   Each platform's eight PR-fix race shards run in separate jobs to avoid
-   contention and keep database-heavy suites within the package deadline.
-   Native jobs run
-   `make test-core check build`; `make test` still includes every race shard.
+   Each platform runs four PR-fix shards and four workflow shards in separate
+   jobs. Reassigning half the former PR-fix jobs to workflow tests keeps the
+   matrix at 46 jobs and moves the long workflow suite out of native jobs.
+   Native jobs run `make test-support check build`; all shards remain required.
 3. Build archives reproducibly and build, test and scan both worker images.
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
@@ -37,8 +37,11 @@ inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`; the recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
-Local and pre-release `make test-core` still run the complete
-workflow package; `make test` also runs every PR-fix shard.
+PR and pre-release shards upload top-level timing reports, including pass/skip
+status and the exact selected names. Use only complete successful Linux amd64
+reports from one source commit to refresh the timing inventory; skipped tests
+do not provide passing runtime measurements. Local `make test-core` still runs
+the complete workflow package; `make test` also runs every PR-fix shard.
 Deterministic validation does not certify a provider.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.

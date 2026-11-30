@@ -67,7 +67,14 @@ jobs:
       - name: Check complete Go dependency locks before tests
         run: make go-locks-check
       - name: Run selected PR-fix race tests
-        run: python3 scripts/prfix_race.py --shard ${{ matrix.shard }} --shards 4
+        run: python3 scripts/prfix_race.py --shard ${{ matrix.shard }} --shards 4 --report "$RUNNER_TEMP/race-timings.json"
+      - name: Upload race test timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-race-prfix-${{ runner.os }}-${{ runner.arch }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/race-timings.json
+          if-no-files-found: ignore
   workflows-race:
     name: Workflow race ${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -91,7 +98,14 @@ jobs:
       - name: Check complete Go dependency locks before tests
         run: make go-locks-check
       - name: Run selected workflow race tests
-        run: python3 scripts/prfix_race.py --package ./pkg/workflows --shard ${{ matrix.shard }} --shards 4
+        run: python3 scripts/prfix_race.py --package ./pkg/workflows --shard ${{ matrix.shard }} --shards 4 --report "$RUNNER_TEMP/race-timings.json"
+      - name: Upload race test timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-race-workflows-${{ runner.os }}-${{ runner.arch }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/race-timings.json
+          if-no-files-found: ignore
   dispatcher-readonly:
     name: Dispatcher private read-only mounts
     runs-on: ubuntu-24.04
