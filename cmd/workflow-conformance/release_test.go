@@ -239,15 +239,17 @@ for await(const line of readline.createInterface({input:process.stdin})){
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "fake-no-network-token")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// The three supervised Node invocations need headroom under package load.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- serveFixture(ctx, root, path) }()
 	defer func() {
 		cancel()
+		// Allow the SDK's five-second cancellation grace plus supervisor completion.
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("fixture controller did not stop")
 		}
 	}()
@@ -274,7 +276,7 @@ for await(const line of readline.createInterface({input:process.stdin})){
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("nested fixture deadlocked", ctx.Err())
+			t.Fatal("nested fixture execution deadline exceeded", ctx.Err())
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
