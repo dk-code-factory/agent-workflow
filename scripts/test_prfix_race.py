@@ -25,7 +25,9 @@ class PRFixRaceTests(unittest.TestCase):
         ]
         status, report, output, command = self.run_report(events, 0)
         self.assertEqual(status, 0)
-        self.assertEqual(output, 'fixture output\n')
+        streamed, logged_report = output.split('RACE_TIMING_REPORT=', 1)
+        self.assertEqual(streamed, 'fixture output\n')
+        self.assertEqual(json.loads(logged_report), report)
         self.assertEqual(report['package'], './pkg/workflows')
         self.assertEqual(report['selected'], ['TestA', 'TestB'])
         self.assertEqual(report['results'], {
@@ -46,9 +48,10 @@ class PRFixRaceTests(unittest.TestCase):
         ]
         for events, code in cases:
             with self.subTest(events=events, code=code):
-                status, report, _, _ = self.run_report(events, code)
+                status, report, output, _ = self.run_report(events, code)
                 self.assertNotEqual(status, 0)
                 self.assertEqual(report['returncode'], status)
+                self.assertEqual(json.loads(output.split('RACE_TIMING_REPORT=', 1)[1]), report)
 
     def run_report(self, events, code):
         process = MagicMock()

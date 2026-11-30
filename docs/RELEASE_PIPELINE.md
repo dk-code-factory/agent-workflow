@@ -38,9 +38,11 @@ test durations in `scripts/race-test-durations.json`; the recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
 PR and pre-release shards upload top-level timing reports, including pass/skip
-status and the exact selected names. Use only complete successful Linux amd64
-reports from one source commit to refresh the timing inventory; skipped tests
-do not provide passing runtime measurements. Local `make test-core` still runs
+status and the exact selected names. Each report is also printed after
+`RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
+telemetry service failure cannot invalidate successful tests. Use only complete
+successful Linux amd64 reports from one source commit to refresh the timing
+inventory; skipped tests do not provide passing runtime measurements. Local `make test-core` still runs
 the complete workflow package; `make test` also runs every PR-fix shard.
 Go compiler caches prefer the current workload, then fall back to another
 workload with the same OS, architecture, runner image and Go version. Go checks

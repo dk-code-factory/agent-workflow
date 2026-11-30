@@ -89,9 +89,11 @@ def run_selected(names, package=PACKAGE, report=None):
         status = 1
     path = Path(report)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({'package': package, 'selected': names,
-                                'results': results, 'returncode': status},
-                               indent=2, sort_keys=True) + '\n')
+    report_data = {'package': package, 'selected': names,
+                   'results': results, 'returncode': status}
+    path.write_text(json.dumps(report_data, indent=2, sort_keys=True) + '\n')
+    # Preserve the exact report when the artifact service is unavailable.
+    print('RACE_TIMING_REPORT=' + json.dumps(report_data, sort_keys=True), flush=True)
     return status
 
 
