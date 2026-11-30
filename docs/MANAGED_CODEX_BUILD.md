@@ -606,9 +606,12 @@ manifest and `AGENT_WORKFLOW_TEST_MANAGED_CONTAINER_IMAGE`; it cannot silently
 substitute local execution. `scripts/codex_managed_container.py --manifest ...
 --base-image sha256:... --output ...` builds an owned local fixture from an already
 available pinned Linux amd64 glibc Node image, locked SDK dependencies, the current
-production guardian and the exact retained native binary. Its build has no network
-and never pulls or publishes. Its receipt records the immutable resulting image ID
-and input hashes. `--sdk-only` builds a separately labelled preliminary SDK fixture;
+production guardian and the exact retained native binary. The OCI image builds
+have networking and image pulls disabled; the recipe never publishes images.
+The preceding host guardian compilation uses the caller's Go environment and may
+download locked dependencies. Offline preparation requires a populated module cache
+and `GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local`. Its receipt records the immutable
+resulting image ID and input hashes. `--sdk-only` builds a separately labelled preliminary SDK fixture;
 it provides no Codex artifact or cross-adapter conformance evidence.
 
 The fixture starts a test-only HTTP relay on container loopback, then execs the
