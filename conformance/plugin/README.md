@@ -38,7 +38,7 @@ python3 conformance/plugin/acceptance.py --allow-live \
   --scenario plugin-parallel-audit \
   --codex /absolute/path/to/pinned/codex \
   --credential-file /private/existing/auth.json \
-  --candidate-archive /local/agent-workflow-0.2.2-linux-amd64.tar.gz \
+  --candidate-archive /local/agent-workflow-0.2.3-linux-amd64.tar.gz \
   --sha256 EXPECTED_ARCHIVE_SHA256 \
   --allowance /private/plugin-acceptance/allowance.json \
   --evidence-parent /private/plugin-acceptance

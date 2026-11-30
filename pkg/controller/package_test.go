@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
@@ -18,7 +19,7 @@ import (
 func writePackage(t *testing.T, root, name, value, workflow string) {
 	t.Helper()
 	files := map[string]string{
-		"plugin.yaml":          fmt.Sprintf("schema-version: 1\nname: %s\nversion: 1.0.0\nengine-version: 0.2.2\nhosts: [codex, claude]\nskills: [{name: task, path: skills/task/SKILL.md, workflow: workflows/main.yml}]\nresources: [resources]\n", name),
+		"plugin.yaml":          fmt.Sprintf("schema-version: 1\nname: %s\nversion: 1.0.0\nengine-version: %s\nhosts: [codex, claude]\nskills: [{name: task, path: skills/task/SKILL.md, workflow: workflows/main.yml}]\nresources: [resources]\n", name, buildinfo.Version),
 		"skills/task/SKILL.md": "---\nname: task\ndescription: Run the fixture\n---\nUse the workflow.\n",
 		"workflows/main.yml":   workflow,
 		"resources/value":      value,

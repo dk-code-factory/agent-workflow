@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/controller"
 	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
@@ -55,7 +56,7 @@ func pluginRecoveryFixture(t *testing.T, configuration string) {
 		})
 	})
 	root := filepath.Join(t.TempDir(), "installed")
-	if err := plugins.Init(root, "task", "0.2.2", ""); err != nil {
+	if err := plugins.Init(root, "task", buildinfo.Version, ""); err != nil {
 		t.Fatal(err)
 	}
 	source := `on:

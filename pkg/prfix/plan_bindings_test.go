@@ -11,7 +11,7 @@ import (
 )
 
 func TestPlanBindingsRecheckArtifactBytesAndReturnIndependentValues(t *testing.T) {
-	runtime := &Runtime{Root: t.TempDir()}
+	runtime := &Runtime{Root: fixtureDirectory(t)}
 	plan := Plan{Version: Version, LogicalRun: strings.Repeat("a", 32), Instructions: "before", Identity: Identity{Repository: "github.com/fixture/repo"}}
 	path, err := artifact(runtime.Root, plan)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestPlanBindingsRecheckArtifactBytesAndReturnIndependentValues(t *testing.T
 }
 
 func TestPlanBindingsPreserveNormalizationAndStrictPlanValidation(t *testing.T) {
-	runtime := &Runtime{Root: t.TempDir()}
+	runtime := &Runtime{Root: fixtureDirectory(t)}
 	plan := Plan{Version: Version, LogicalRun: strings.Repeat("b", 32), Instructions: "<review>"}
 	path, err := artifact(runtime.Root, plan)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestPlanBindingsConcurrentPlansKeepTheirOwnIdentities(t *testing.T) {
 	cache := &planBindingCache{}
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
-		runtime := &Runtime{Root: t.TempDir()}
+		runtime := &Runtime{Root: fixtureDirectory(t)}
 		plan := Plan{Version: Version, LogicalRun: strings.Repeat("c", 32)}
 		path, err := artifact(runtime.Root, plan)
 		if err != nil {

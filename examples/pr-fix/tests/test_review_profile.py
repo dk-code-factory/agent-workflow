@@ -17,7 +17,7 @@ class ReviewProfileTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='review-profile-')
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.plugin = self.root / 'package'
         self.workspace = self.root / 'repo'
         self.workspace.mkdir()
