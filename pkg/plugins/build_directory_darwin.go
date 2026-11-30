@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,17 +15,15 @@ import (
 )
 
 func createBuildDirectory(name string) error {
-	absolute, err := filepath.Abs(name)
-	if err != nil {
-		return err
-	}
 	// Darwin's event-only open still requires owner read permission. Create
 	// with usable owner bits in a child whose umask cannot affect other work.
 	// Plain mkdir applies this mask atomically; -m would chmod a pathname after
 	// creation and -p would accept an existing destination.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `umask 077; exec /bin/mkdir "$1"`, "mkdir", absolute)
+	// Preserve the kernel's symlink/.. resolution used by the later ownership
+	// checks. The option delimiter protects leading dashes without cleaning name.
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `umask 077; exec /bin/mkdir -- "$1"`, "mkdir", name)
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.WaitDelay = time.Second
 	process.Configure(cmd)

@@ -7,6 +7,79 @@ import (
 	"testing"
 )
 
+func TestDarwinBuildDirectoryPreservesSymlinkParentSemantics(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		absolute bool
+		existing bool
+	}{
+		{"relative-existing", false, true},
+		{"absolute-existing", true, true},
+		{"relative-new", false, false},
+		{"absolute-new", true, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			root := canonicalPluginTempDir(t)
+			caller, destination := filepath.Join(root, "C"), filepath.Join(root, "D")
+			if err := os.Mkdir(caller, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(destination, "child"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(destination, "child"), filepath.Join(caller, "link")); err != nil {
+				t.Fatal(err)
+			}
+			foreign := filepath.Join(destination, "output")
+			var before os.FileInfo
+			const retained = "unrelated retained bytes"
+			if scenario.existing {
+				if err := os.Mkdir(foreign, 0751); err != nil {
+					t.Fatal(err)
+				}
+				put(t, foreign, "retained", retained)
+				if err := os.Chmod(foreign, 0751); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				before, err = os.Lstat(foreign)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Chdir(caller)
+			// Do not Join or Clean: the kernel must resolve link before "..".
+			name := "link/../output"
+			if scenario.absolute {
+				name = caller + "/" + name
+			}
+			var created []createdPath
+			err := reserveBuildDirectory(name, &created)
+			t.Logf("reservation error=%v receipts=%d", err, len(created))
+			if scenario.existing {
+				if err == nil || len(created) != 0 {
+					t.Errorf("accepted or claimed a foreign directory: %v %+v", err, created)
+				}
+				after, statErr := os.Lstat(foreign)
+				if statErr != nil || !os.SameFile(before, after) || before.Mode() != after.Mode() {
+					t.Errorf("changed foreign inode or mode: before=%v after=%v error=%v", before, after, statErr)
+				}
+				if data, readErr := os.ReadFile(filepath.Join(foreign, "retained")); readErr != nil || string(data) != retained {
+					t.Errorf("changed foreign bytes: %q %v", data, readErr)
+				}
+			} else {
+				info, statErr := os.Lstat(foreign)
+				if err != nil || len(created) != 1 || statErr != nil || !info.IsDir() || info.Mode().Perm() != 0700 || !os.SameFile(created[0].info, info) {
+					t.Errorf("failed to reserve the kernel-resolved destination: receipts=%+v info=%v error=%v stat=%v", created, info, err, statErr)
+				}
+			}
+			if _, statErr := os.Lstat(filepath.Join(caller, "output")); !os.IsNotExist(statErr) {
+				t.Errorf("created the lexically cleaned destination: %v", statErr)
+			}
+		})
+	}
+}
+
 func TestDarwinBuildDirectoryFailureDiagnostics(t *testing.T) {
 	for _, scenario := range []string{"existing", "missing-parent", "permission"} {
 		t.Run(scenario, func(t *testing.T) {
