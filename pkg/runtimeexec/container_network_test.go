@@ -33,7 +33,11 @@ func TestContainerWorkloadArgumentsPreserveManagedImage(t *testing.T) {
 
 func TestBuildContainerPreservesManagedImageAndHostArguments(t *testing.T) {
 	t.Setenv("HOME", "") // Pure command construction; no root filesystem is mounted.
-	for _, tc := range []struct{ name, workspace string }{{"root", "/"}, {"ordinary", t.TempDir()}} {
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, workspace string }{{"root", "/"}, {"ordinary", workspace}} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("__managed_image_v1", strings.Repeat("a", 64), "1", process.ManagedContainerImage, filepath.Join(tc.workspace, "task"))
 			args, err := BuildContainer(cmd, Policy{Mode: "container", Image: "fixture"}, ContainerOptions{Workspace: tc.workspace, State: t.TempDir()}, containerapi.Owner{}, t.TempDir())
@@ -49,7 +53,10 @@ func TestBuildContainerPreservesManagedImageAndHostArguments(t *testing.T) {
 }
 
 func TestBuildContainerMapsOrdinaryAndBridgeArguments(t *testing.T) {
-	workspace := t.TempDir()
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, bridge := range []bool{false, true} {
 		t.Run(fmt.Sprintf("bridge=%v", bridge), func(t *testing.T) {
 			cmd := exec.Command(filepath.Join(workspace, "tool"), filepath.Join(workspace, "script"), workspace, filepath.Join(workspace, "task"))
