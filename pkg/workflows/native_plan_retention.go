@@ -320,8 +320,9 @@ type nativePlanHeaderFingerprint struct {
 }
 
 type nativePlanHeaderEntry struct {
-	fingerprint nativePlanHeaderFingerprint
-	marker      bool
+	fingerprint    nativePlanHeaderFingerprint
+	recordMarker   bool
+	snapshotMarker bool
 }
 
 // Retain only fixed-size digests and the header classification, never payloads
@@ -344,42 +345,63 @@ func (c *nativePlanHeaderCache) classify(ctx context.Context, id string, record,
 	c.mu.Lock()
 	entry, found := c.entries[key]
 	c.mu.Unlock()
-	if found && entry.fingerprint == fingerprint {
-		return entry.marker, nil
+	// Normal checkpoint writes change the record without changing its snapshot.
+	// Reuse each header only for its own exact bytes; validate the record first
+	// and do not let either component's marker bypass the other's JSON errors.
+	if !found || entry.fingerprint.record != fingerprint.record {
+		marker, err := nativePlanRecordHasMarkers(record)
+		if err != nil {
+			return false, err
+		}
+		entry.recordMarker = marker
 	}
-	marker, err := nativePlanHeaderHasMarkers(record, snapshot)
-	if err != nil {
-		return false, err
+	if !found || entry.fingerprint.snapshot != fingerprint.snapshot {
+		marker, err := nativePlanSnapshotHasMarkers(snapshot)
+		if err != nil {
+			return false, err
+		}
+		entry.snapshotMarker = marker
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if found && entry.fingerprint == fingerprint {
+		return entry.recordMarker || entry.snapshotMarker, nil
+	}
+	entry.fingerprint = fingerprint
 	c.mu.Lock()
 	if c.entries == nil || len(c.entries) >= maxNativePlanHeaderCacheEntries {
 		c.entries = make(map[[sha256.Size]byte]nativePlanHeaderEntry)
 	}
-	c.entries[key] = nativePlanHeaderEntry{fingerprint: fingerprint, marker: marker}
+	c.entries[key] = entry
 	c.mu.Unlock()
-	return marker, nil
+	return entry.recordMarker || entry.snapshotMarker, nil
 }
 
-func nativePlanHeaderHasMarkers(record, snapshot []byte) (bool, error) {
+func nativePlanRecordHasMarkers(record []byte) (bool, error) {
 	var run struct {
 		Owner json.RawMessage `json:"native_plan_owner"`
 		Plan  json.RawMessage `json:"native_plan_sha"`
 	}
+	if json.Unmarshal(record, &run) != nil {
+		return false, nativePlanInvalid()
+	}
+	return len(run.Owner) != 0 || len(run.Plan) != 0, nil
+}
+
+func nativePlanSnapshotHasMarkers(snapshot []byte) (bool, error) {
 	var snap struct {
 		Plan    json.RawMessage `json:"native_plan"`
 		Version json.RawMessage `json:"version"`
 	}
-	if json.Unmarshal(record, &run) != nil || json.Unmarshal(snapshot, &snap) != nil {
+	if json.Unmarshal(snapshot, &snap) != nil {
 		return false, nativePlanInvalid()
 	}
 	version := 0
 	// Only the existing bound snapshot version is a marker. Ordinary
 	// version/type validation remains the actual consumer's responsibility.
 	versionMarker := json.Unmarshal(snap.Version, &version) == nil && version == nativePlanSnapshotVersion
-	return len(run.Owner) != 0 || len(run.Plan) != 0 || len(snap.Plan) != 0 || versionMarker, nil
+	return len(snap.Plan) != 0 || versionMarker, nil
 }
 
 // nativePlanFamilyHasMarkers classifies headers with the standard decoder.

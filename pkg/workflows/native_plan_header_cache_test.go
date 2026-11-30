@@ -127,3 +127,54 @@ func TestNativePlanHeaderCacheRetainsOnlyBoundedClassifications(t *testing.T) {
 		t.Fatal("warm header classification ignored cancellation", err)
 	}
 }
+
+func TestNativePlanHeaderCacheSplitMutationKeepsIndependentMarkers(t *testing.T) {
+	for _, variant := range []string{"record-only", "snapshot-only"} {
+		t.Run(variant, func(t *testing.T) {
+			var cache nativePlanHeaderCache
+			record, snapshot := []byte(`{"native_plan_owner":null}`), []byte(`{"version":1,"native_plan":null}`)
+			if marker, err := cache.classify(t.Context(), "row", record, snapshot); err != nil || !marker {
+				t.Fatal("failed to warm both marker components", marker, err)
+			}
+			if variant == "record-only" {
+				record = []byte(`{"status":"succeeded"}`)
+			} else {
+				snapshot = []byte(`{"version":"ordinary"}`)
+			}
+			if marker, err := cache.classify(t.Context(), "row", record, snapshot); err != nil || !marker {
+				t.Fatal("changed component erased the unchanged component's marker", marker, err)
+			}
+			if variant == "record-only" {
+				snapshot = []byte(`{"version":1}`)
+			} else {
+				record = []byte(`{}`)
+			}
+			if marker, err := cache.classify(t.Context(), "row", record, snapshot); err != nil || marker {
+				t.Fatal("cleared markers survived independent byte invalidation", marker, err)
+			}
+		})
+	}
+}
+
+func TestNativePlanHeaderCacheSplitErrorsDoNotCommitPartialResults(t *testing.T) {
+	for _, variant := range []string{"invalid-record-marked-snapshot", "marked-record-invalid-snapshot", "both-invalid"} {
+		t.Run(variant, func(t *testing.T) {
+			var cache nativePlanHeaderCache
+			if marker, err := cache.classify(t.Context(), "row", []byte(`{}`), []byte(`{"version":1}`)); err != nil || marker {
+				t.Fatal("failed to warm ordinary components", marker, err)
+			}
+			record, snapshot := []byte(`{`), []byte(`{`)
+			if variant == "invalid-record-marked-snapshot" {
+				snapshot = []byte(`{"native_plan":null}`)
+			} else if variant == "marked-record-invalid-snapshot" {
+				record = []byte(`{"native_plan_sha":null}`)
+			}
+			if marker, err := cache.classify(t.Context(), "row", record, snapshot); err == nil || err.Error() != "invalid_retained_native_plan" || marker {
+				t.Fatal("a marker or cached half bypassed record-first JSON validation", marker, err)
+			}
+			if marker, err := cache.classify(t.Context(), "row", []byte(`{}`), []byte(`{"version":1}`)); err != nil || marker {
+				t.Fatal("invalid attempt poisoned the prior valid classification", marker, err)
+			}
+		})
+	}
+}
