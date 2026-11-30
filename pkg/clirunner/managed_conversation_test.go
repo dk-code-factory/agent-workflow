@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +53,10 @@ func (f *managedConversationFixture) RunTurn(ctx context.Context, req workflows.
 	f.mu.Unlock()
 	return result, err
 }
+
+// The locked SDK appends this metadata after tool results. It does not change
+// the durable denial; recognize only its complete numeric reminder envelope.
+var managedSDKDenialBudgetFooter = regexp.MustCompile(`\A\n\n<system-reminder>\n<total_tokens>(0|[1-9][0-9]*) tokens left</total_tokens>\n</system-reminder>\z`)
 
 func managedConversationDenial(provider string, body map[string]any, expected string) error {
 	if !strings.HasPrefix(expected, "tool arguments violate pinned schema: ") {
@@ -110,6 +116,13 @@ func managedConversationDenial(provider string, body map[string]any, expected st
 					}
 					text = content[0].Text
 				}
+				if suffix, ok := strings.CutPrefix(text, expected); ok {
+					if reminder := managedSDKDenialBudgetFooter.FindStringSubmatch(suffix); len(reminder) == 2 {
+						if _, err := strconv.ParseUint(reminder[1], 10, 53); err == nil {
+							text = expected
+						}
+					}
+				}
 				if block.ToolUseID != "original-call-1" || !block.IsError || text != expected {
 					return fmt.Errorf("original SDK result lost its schema denial")
 				}
@@ -152,6 +165,7 @@ func managedOriginalConversation(attempts []workflows.Attempt, id string) (*work
 
 func TestManagedConversationDenial(t *testing.T) {
 	const denied = "tool arguments violate pinned schema: query must be a string"
+	const footer = "\n\n<system-reminder>\n<total_tokens>14999979 tokens left</total_tokens>\n</system-reminder>"
 	for _, provider := range []string{"claude-sdk", "codex-app-server"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -161,6 +175,20 @@ func TestManagedConversationDenial(t *testing.T) {
 				copies         int
 			}{
 				{"denied", "original-call-1", denied, true, true, 1},
+				{"sdk-footer", "original-call-1", denied + footer, true, provider == "claude-sdk", 1},
+				{"sdk-footer-zero", "original-call-1", denied + strings.Replace(footer, "14999979", "0", 1), true, provider == "claude-sdk", 1},
+				{"sdk-footer-wrong-error", "original-call-1", "unrelated error" + footer, true, false, 1},
+				{"sdk-footer-prefix", "original-call-1", "prefix" + denied + footer, true, false, 1},
+				{"sdk-footer-suffix", "original-call-1", denied + footer + "suffix", true, false, 1},
+				{"sdk-footer-duplicate", "original-call-1", denied + footer + footer, true, false, 1},
+				{"sdk-footer-negative", "original-call-1", denied + strings.Replace(footer, "14999979", "-1", 1), true, false, 1},
+				{"sdk-footer-nonnumeric", "original-call-1", denied + strings.Replace(footer, "14999979", "Infinite", 1), true, false, 1},
+				{"sdk-footer-fraction", "original-call-1", denied + strings.Replace(footer, "14999979", "1.5", 1), true, false, 1},
+				{"sdk-footer-leading-zero", "original-call-1", denied + strings.Replace(footer, "14999979", "01", 1), true, false, 1},
+				{"sdk-footer-overflow", "original-call-1", denied + strings.Replace(footer, "14999979", "9007199254740992", 1), true, false, 1},
+				{"sdk-footer-malformed", "original-call-1", denied + strings.TrimSuffix(footer, "</system-reminder>"), true, false, 1},
+				{"sdk-footer-error-flag", "original-call-1", denied + footer, false, false, 1},
+				{"sdk-footer-foreign", "another-call", denied + footer, true, false, 1},
 				{"success", "original-call-1", "{}", false, false, 1},
 				{"error-flag", "original-call-1", denied, false, false, 1},
 				{"wrong-error", "original-call-1", "unrelated error", true, false, 1},
