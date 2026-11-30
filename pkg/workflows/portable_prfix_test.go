@@ -795,6 +795,10 @@ jobs:
 	}
 	inputs := map[string]any{"request": ".git/request.json"}
 	switch scenario {
+	case "defaults":
+		// The authored stages reuse one retained CI window across cycles.
+		// Match its fixture window to the outer sixty-minute test budget.
+		inputs["ci"] = map[string]any{"timeout_seconds": 3600}
 	case "empty":
 		inputs["settings"] = map[string]any{"scope": "fixture-settings"}
 		inputs["tasks"] = []any{}
