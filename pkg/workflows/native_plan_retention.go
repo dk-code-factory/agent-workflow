@@ -419,7 +419,9 @@ func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin str
 			return false, err
 		}
 		var id string
-		var record, snapshot []byte
+		// Classification hashes and decodes before the next row. RawBytes avoids
+		// cloning both payloads again in database/sql; no row bytes are retained.
+		var record, snapshot sql.RawBytes
 		if err := rows.Scan(&id, &record, &snapshot); err != nil {
 			return false, err
 		}
