@@ -123,9 +123,8 @@ func renderNativePlanValue(value any, inputs map[string]any, owner *nativePlanIn
 		}
 		return nil, fmt.Errorf("unresolved_occurrence_inputs")
 	}
-	if containsExpression(rendered) {
-		return nil, fmt.Errorf("unresolved_occurrence_inputs")
-	}
+	// Production substitutes once. Expression-looking text inside a supplied
+	// JSON value remains data; it cannot select another context or branch.
 	return rendered, nil
 }
 
@@ -174,7 +173,8 @@ func nativePlanForwardedSkill(ctx context.Context, step Step, inputs, entryInput
 	return map[string]*SkillSource{selection.Input: source}, nil
 }
 
-func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files map[string][]byte, entry string, entryInputs, suppliedInputs map[string]any, entrySkills map[string]*SkillSource, workspace string, bundle *AssetBundle, materialization *nativePlanMaterialization) (*NativePlan, error) {
+func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files map[string][]byte, entry string, entryInputs, suppliedInputs map[string]any, entrySkills map[string]*SkillSource, workspace string, bundle *AssetBundle, materialization *nativePlanMaterialization, envelopes ...bool) (*NativePlan, error) {
+	envelope := len(envelopes) > 0 && envelopes[0]
 	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	budget := MaxHelperFiles
 	var calls func(string, string, int, string, map[string]any, map[string]any) error
@@ -225,7 +225,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: "unresolved_step_occurrence"})
 					continue
 				}
-				if step.If != "" && step.Uses != "agent/run" {
+				if !envelope && step.If != "" && step.Uses != "agent/run" {
 					unsupported := reason
 					if unsupported == "" {
 						unsupported = "unresolved_step_occurrence"
@@ -240,6 +240,22 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 						reason = "unresolved_lifecycle_controls"
 					}
 					step = nativePlanLifecycleStep(step, parentOutput, handler)
+				}
+				if envelope && step.Uses != "agent/run" && len(step.Sequence) == 0 && len(step.Parallel) == 0 && len(step.Conversation) == 0 {
+					kind := "orchestration"
+					switch {
+					case step.Protocol == ContainerActionV1:
+						kind = "container-action"
+					case isDockerStep(step):
+						kind = "container"
+					case step.Run != "" || len(step.Argv) > 0:
+						kind = "command"
+					case isApplicationAction(step.Uses):
+						kind = "registered-action"
+					case step.Uses == "input/wait":
+						kind = "external-input"
+					}
+					result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: position, Kind: kind, Identity: actionHash(step), Status: "pending_execution_admission"})
 				}
 				if step.Uses == "agent/run" {
 					task := NativePlanTask{Reason: reason}
@@ -264,7 +280,9 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					}
 					task.Coordinate = position
 					if reason == "" && (conditional || step.If != "") {
-						task.Reason = "unresolved_condition"
+						if task.Reason == "" {
+							task.Reason, task.Pending = "unresolved_condition", true
+						}
 					}
 					result.Tasks = append(result.Tasks, task)
 				}
@@ -284,9 +302,15 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 			}
 			job := w.Jobs[id]
 			coordinate := ancestry + "/jobs/" + id
-			if job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Container != nil {
+			if !envelope && (job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Container != nil) {
 				result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: "unresolved_job_occurrence"})
 				continue
+			}
+			if envelope && job.Container != nil {
+				result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: coordinate, Kind: "shared-container", Identity: actionHash(job.Container), Status: "pending_execution_admission"})
+			}
+			if envelope && job.Secrets != nil {
+				result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: coordinate, Kind: "secret-reference-mapping", Identity: actionHash(job.Secrets), Status: "unresolved"})
 			}
 			if job.Uses != "" {
 				// The actual renderMap producer treats omitted arguments as an empty
@@ -299,7 +323,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				args, ok := value.(map[string]any)
 				ref, _ := CanonicalLocalRef(job.Uses)
 				supplied := args
-				if err == nil && ok && job.Secrets == nil {
+				if err == nil && ok && (job.Secrets == nil || envelope) {
 					args, err = materialization.inputValues.resolveInputs(all[ref].On.WorkflowCall, args)
 				} else if err == nil {
 					err = fmt.Errorf("unresolved_occurrence_inputs")
@@ -312,13 +336,22 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					if errors.Is(err, errNativePlanInputMaterializationLimit) {
 						reason = errNativePlanInputMaterializationLimit.Error()
 					}
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason})
+					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason, Pending: envelope && reason == "unresolved_occurrence_inputs"})
 					continue
 				}
+				start := len(result.Tasks)
 				if err := calls(ref, coordinate+"/calls/"+ref, index, id, args, supplied); err != nil {
 					return err
 				}
-			} else if err := walk(job.Steps, coordinate+"/steps", false, "", "", nil); err != nil {
+				if envelope && (job.If != "" || job.ForEach != nil || job.Repeat != nil) {
+					for i := start; i < len(result.Tasks); i++ {
+						if result.Tasks[i].Reason == "" {
+							result.Tasks[i].Reason = "unresolved_job_occurrence"
+							result.Tasks[i].Pending = true
+						}
+					}
+				}
+			} else if err := walk(job.Steps, coordinate+"/steps", envelope && (job.If != "" || job.ForEach != nil || job.Repeat != nil), "", "", nil); err != nil {
 				return err
 			}
 		}

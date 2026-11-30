@@ -15,8 +15,9 @@ var errNativePlanInputMaterializationLimit = fmt.Errorf("input_materialization_l
 // as work too. This bounds repeated traversal/construction, not process RSS.
 // No cache or mutable rendered graph is shared across invocations.
 type nativePlanInputMaterialization struct {
-	ctx       context.Context
-	remaining int64
+	allowSecretRefs bool
+	ctx             context.Context
+	remaining       int64
 }
 
 func newNativePlanInputMaterialization(ctx context.Context) *nativePlanInputMaterialization {
@@ -161,6 +162,11 @@ func (m *nativePlanInputMaterialization) resolveInputs(call *WorkflowCall, suppl
 				}
 			}
 		}
+	}
+	if m.allowSecretRefs && call != nil {
+		copy := *call
+		copy.Secrets = nil
+		call = &copy
 	}
 	return resolveInputsWith(call, supplied, nil, m.clone, m.check)
 }

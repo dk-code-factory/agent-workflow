@@ -46,15 +46,40 @@ including separators, before text allocation. Static payload checks share the
 production prompt/message fallback and exact encoded-input bound. Absolute
 definition paths and retained dynamic step-definition bindings remain unadmitted.
 
-This library slice supports static native definition/default occurrences,
-selected skills, captured reusable workflow calls and exact catalog selections.
-Package skill references, conversations, iteration/condition selection,
-reusable-callee step-definition reuse, job containers and dynamic model/workspace controls
-remain unadmitted. Static entry-workflow step-definition bindings retain their
-existing admission checks. Unresolved occurrences cannot yield a successful
-whole-plan identity. Explicit bound execution supports this static subset in
-the ordinary standard worker envelope described below. Structural admission
-still does not establish runtime availability or permission to run.
+Native controls can use fully supplied captured input expressions for prompt,
+typed input, model, workspace and turns. Production rendering preserves object,
+array and exact numeric values, defaults and interpolation; substitution runs
+once, so expression-looking text inside supplied JSON remains data. Output
+contracts stay static. Turn evidence uses the same integer/default/ceiling rules
+as actual worker admission. Definition, catalog and selected-skill policy checks
+still use the configured provider; unsupported Claude reasoning effort and
+incompatible skill/profile controls reject before target dispatch.
+
+`selected_role`, `selected_runtime` and `role_selection` explicitly identify the
+configured default serving every occurrence. `InspectPlanRuntime` exposes that
+selection before workflow/catalog admission. The runner method of the same name
+also compares the exact captured config with the actual configured runner;
+`selection_binding: actual-configured-runner` records that comparison. A config
+or workspace mismatch returns unverified selection. Neither runtime-selection
+method creates a whole-plan identity or checks runtime availability.
+
+Existing static definitions, selected skills, reusable calls and catalog choices
+remain supported without an envelope. Explicit version-1 `envelope` declarations
+add packages, request keys, secret references, registered Go action manifests,
+commands, shared containers, structured helpers, durable questions and pending
+conditional/iterated/runtime-result occurrences. Package skill references,
+conversations, reusable-callee step-definition reuse, network-runtime captures,
+managed-build capture and external MCP catalog discovery remain outside this
+bounded contract. Engine-owned broker schemas can be bound without discovery;
+configured roles retain independent exact grants and never combine authority.
+
+`bound` means the captured source/configuration envelope has an identity.
+`admitted` means every described native occurrence is already resolved and
+structurally admitted. Runtime-dependent occurrences have `status: pending`;
+declared non-native boundaries have `status: pending_execution_admission`.
+`pending` records either case. An envelope identity never admits an unknown
+branch or invokes a helper. The actual imminent occurrence must pass ordinary
+engine execution admission against the same captured source and configured role.
 
 Selected skills use `inputs_classification: nonsecret`, a JSON `inputs` object
 and `skills` entries with `input` and `prefix`. Each entry input must be declared
@@ -118,7 +143,10 @@ Steps/needs/session/secret references
 and unknown inputs remain unresolved. Calls cannot introduce new skill sources:
 forwarded values must exactly identify an entry input's immutable captured
 binding, with the same resource-availability and ambiguity rules as execution.
-Secret forwarding is unadmitted even when its value would be empty.
+An explicit envelope permits secret forwarding as `inherit` or whole named
+`secrets.<name>` references. It records only environment-variable reference
+names and alias mappings; inspection never reads or substitutes their values.
+Literal and derived secret-map expressions remain rejected.
 Bounded input/default validation and map construction use lexical key order, including early failures, so rejected
 calls spend a deterministic amount before later occurrences. Ordinary execution
 keeps its existing traversal. Key-order scratch is covered by prospective slot
@@ -131,7 +159,8 @@ expand the selected role. The report records `catalog_selection` and the exact
 selected definition/model. Coordinates retain every reusable-call ancestor and
 physical lifecycle/step position. Called named outputs use the callee's schema
 scope. Closure depth/count, call expansion and cancellation are bounded; any
-unresolved occurrence suppresses the whole-plan binding.
+unsupported occurrence suppresses the binding; an explicitly pending occurrence
+can retain only its declared envelope identity.
 
 Declared inputs must contain bounded plain JSON values. Custom Go JSON
 marshalers, excessive depth/size, secret/unclassified inputs and common
@@ -181,7 +210,8 @@ or a previously returned report. Only that request file is opened; referenced
 source paths are memory identities. Stdin consumes the document through EOF;
 cancellation closes the active request descriptor and joins its cleanup
 callback. The command emits one schema-v1 JSON report and exits nonzero when the request
-is rejected or unadmitted. Default/development, unknown and dirty engine builds
+has no bound envelope. A successfully bound pending envelope exits zero while
+retaining `admitted: false` and `pending: true`. Default/development, unknown and dirty engine builds
 remain unadmitted. `--help` prints static usage without inspecting a request.
 
 Wire field names are exact. Source entries have the library's existing shape
@@ -224,8 +254,12 @@ or activated by this protocol.
 the actual configured engine's pure comparisons before pinning, source loading,
 discovery or preflight. Runtime prerequisites then run normally. The supported
 bound envelope has four parallel slots and the standard worker-manager limits;
-custom manager limits, external packages, event payloads, request metadata,
-secret routing/aliases and application action hosts are rejected before effects.
+custom manager limits, event payloads and arbitrary caller metadata remain
+rejected before effects. Package/request/secret/action identities must exactly
+match an explicit captured envelope. Opaque controller actions remain closed.
+Unused ambient controller admission/factory callbacks are preserved and never
+invoked for an envelope whose source declares no controller actions; registered
+Go actions use their explicit actual registry manifests instead.
 Complete declared role/configuration fields are preserved and compared, including
 unused roles; no field is cleared to force equality. Configured authentication
 references remain symbolic until ordinary runtime admission.
@@ -269,3 +303,93 @@ workflow, output and cancellation bounds remain in force. Legacy version-1
 snapshot encoding and hashes are unchanged. Existing worker records retain their
 own format and the existing limit of 64 total workers per run; this protocol does
 not change aggregate historical-worker loading.
+
+
+## Explicit orchestration envelope and retained occurrences
+
+The optional request field has this shape (identities and paths below are
+illustrative):
+
+```json
+{
+  "envelope": {
+    "version": 1,
+    "request_id": "consumer-operation-1",
+    "secret_refs": {"github_token": "GITHUB_TOKEN_REFERENCE"},
+    "package": {
+      "binding": {
+        "version": 1, "name": "consumer", "package_version": "1",
+        "engine_version": "0.2.5", "skill": "task",
+        "workflow": "workflows/main.yml", "digest": "<exact-package-SHA256>"
+      },
+      "paths": ["workflows/main.yml", "workflows/helper.yml", "helpers/action.py"]
+    }
+  }
+}
+```
+
+Package paths select exact supplied capture entries. The engine recomputes the
+existing package asset identity; missing bytes, changed modes or stale digest
+reject. `binding.assets` is absent before owned staging. Dispatcher provenance,
+when present, remains part of the immutable package/request binding. Helper
+files always come from retained captured bytes, including during fresh runtime
+preflight; mutable workspace files cannot replace them.
+
+`application_actions` maps action names to complete `ActionContract` manifests
+from the embedding application's registry. Their implementation/schema/effect
+fingerprints must match the real registry before effects and during recovery.
+A manifest describes a boundary and cannot supply an action implementation.
+Structured `action-v1` helpers retain ordinary input/output schemas, declared
+effects, exact pinned container/image/guardian/helper identities and the existing
+read-only bindings/checkpoint/reconciliation requirements. No synthetic helper
+result substitutes for those checks in real execution.
+
+A configured embedding execution boundary can expose
+`NativePlanBoundaryIdentity() string`. Its exact nonsecret identity must match
+`envelope.boundary_identity` on admission, inspection through the actual host,
+recovery and before effects. The controller derives this field from its actual
+boundary; a dispatcher cannot install a boundary through JSON. Standard runtime
+execution omits this field.
+
+After source admission and ordinary runtime preflight, each actual physical
+invocation retains a small independent owned `native-occurrence.json` asset.
+It binds the run/origin/workflow and a canonical digest of the complete nonsecret
+snapshot: typed inputs, ancestry, role/configuration, request/package bindings,
+secret references/aliases, effective controls and pinned helper/action identities.
+The snapshot carries the actual inputs; the witness carries only their bound
+snapshot digest. Reopening verifies the witness's files and independent journal
+links as well as the captured source projection. Runtime-derived implementation
+fields are compared through this witness and their existing runtime/helper
+recovery checks, rather than being accepted as authored source.
+
+Reusable children must match a captured source edge and original physical
+coordinate. Ordered items additionally require the exact committed iteration
+admission and immutable plan input. Unknown items/branches cannot be inferred by
+inspection or recovery. Imminent native dispatch uses shared role/model/output,
+workspace, turn, tool-policy and grant admission after actual expression
+rendering. Completed work reuses its original witness; uncertain work retains
+its existing attempt identity and acknowledgement/reconciliation requirements.
+Durable input continuation keeps the same occurrence and does not re-run a
+completed producer. Completed-helper validation receives a separate bound,
+read-only validation occurrence while preserving the original helper receipt.
+
+These fixtures establish deterministic contracts only. They make no released
+engine, provider/login, network containment or publication conformance claim.
+
+## Deterministic acceptance evidence
+
+| Contract | Regression evidence |
+| --- | --- |
+| Unchanged assessment/configuration leaves; typed/numeric defaults/overrides agree with imminent controls | `TestInspectPlanUnchangedConsumerLeavesResolveEffectiveControls`, `TestNativeOccurrenceControlsAgreeWithInspectedDefaults`; original consumer files retained under `pkg/clirunner/testdata/captured-consumer` |
+| Configured selection available before catalog; independent same-provider native/broker grants; Claude effort rejection | `TestInspectPlanRuntimeSelectionPrecedesCatalogAdmission`, `TestActualRuntimeSelectionRejectsChangedConfigBeforeGraphAdmission`, `TestInspectPlanEngineBrokerRoleGrantsAreIndependent`, `TestInspectPlanParameterizedClaudeEffortRejected` |
+| Unknown native controls/conditional/reusable/item occurrences stay pending until actual admission | `TestInspectPlanEnvelopePendingDoesNotAdmitRuntimeBranches`, `TestNativeEnvelopeAdmitsActualPendingOccurrenceAndRetainsWitness`, `TestNativeEnvelopeDynamicReusableInputsAndConditionRemainCaptured`, `TestNativeEnvelopeOrderedItemsAreIndependentlyAdmitted` |
+| Unchanged helper graph: persistent-state declaration, captured files, `action-v1`, external mutation and named secret environment references | `TestNativeEnvelopeUnchangedConsumerHelperSecretReferencesAndAmbientCallbacks`; real executor/SQLite/action journal with an explicitly identified deterministic container boundary |
+| Registered Go actions retain exact implementation/schema/effect authority | `TestNativeEnvelopeRegisteredActionManifestAndRecovery` |
+| SQLite empty-map normalization, dispatcher seal and retained request key survive package resume | `TestNativeEnvelopeAdmitsActualPendingOccurrenceAndRetainsWitness`, `TestNativeEnvelopePackageRequestIdentitySurvivesResume` |
+| Before-effects stale workspace/engine/registry rejection; completed/uncertain identities retained | `TestNativeEnvelopeRejectsBoundarySubstitutionBeforeEffects`, `TestNativeEnvelopeChangedEngineRejectsRetryWithoutEffects`, `TestNativeEnvelopeRegisteredActionManifestAndRecovery`, existing `TestNativeExecutionExpectedIdentityRejectsChangedCapture` |
+| Durable answer continuation preserves occurrence and completed producer | `TestNativeEnvelopeDurableInputContinuationPreservesOccurrence` |
+| Successful and rejected inspection have no command/provider/network/state effects; prompt/secret material is not echoed | `TestInspectPlanParameterizedEnvelopeHasNoRuntimeEffects`, `TestInspectPlanUnchangedConsumerLeavesResolveEffectiveControls`, existing decoded credential and process/network regression tests |
+| Prompt expansion remains bounded and existing static-native storage/recovery stays supported | `TestInspectPlanParameterizedPromptConstructionBudget`, existing `TestNativePlan*` and `TestNativeExecution*` regressions |
+
+Installed dispatcher composition and its controller result/gate fixtures are a
+separate consumer of this contract; see the dispatcher bridge documentation.

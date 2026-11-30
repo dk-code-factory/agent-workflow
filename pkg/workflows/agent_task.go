@@ -108,6 +108,22 @@ func (e *Executor) executeAgentTask(ctx context.Context, step Step, ec expressio
 	if request.Model == "" && request.Definition != nil && request.Definition.Model != "" {
 		request.Model = request.Definition.Model
 	}
+	if e.nativePlan != nil {
+		engine, ok := e.Agents.(NativePlanEngine)
+		if !ok {
+			return nil, nativePlanInvalid()
+		}
+		controls, _, _, err := engine.NativePlanControls(ctx, e.nativePlan.Capture, e.nativePlan.Engine)
+		if err != nil {
+			return nil, err
+		}
+		if controls.Occurrence != nil {
+			request, err = controls.Occurrence(request)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	operation := actionHash([]any{coordinate, ec.Attempt.InputFingerprint, request.RepairOnly, ec.Attempt.RepairCount})
 	dispatch := &AgentTaskDispatch{Reference: reference, Operation: operation, Input: AgentTaskInput{Skill: request.Skill, Workspace: request.Workspace, Prompt: request.Prompt, Input: request.Input, Output: request.Output, Model: request.Model, Turns: request.Turns, Definition: request.Definition}}
 	if _, err := AgentTaskPrompt(request.Prompt, request.Input); err != nil {

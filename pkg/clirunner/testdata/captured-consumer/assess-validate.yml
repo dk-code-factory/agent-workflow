@@ -1,0 +1,117 @@
+# Static semantic validate graph; legacy assess.yml remains for retained runs.
+name: cf-workflows:dk-pr-fix assessment validate
+'on':
+  workflow_call:
+    inputs:
+      prompt:
+        type: string
+        required: true
+      input:
+        type: object
+        default: {}
+    outputs:
+      agent:
+        value: ${{ jobs.validate.outputs.agent }}
+      verdict:
+        value: ${{ jobs.validate.outputs.verdict }}
+      provider:
+        value: ${{ jobs.validate.outputs.provider }}
+      tool_policy:
+        value: ${{ jobs.validate.outputs.tool_policy }}
+schemas:
+  verdict:
+    type: object
+    required:
+    - verdict
+    - summary
+    - conflicts
+    - uncertainties
+    - resolved
+    properties:
+      verdict:
+        type: string
+        enum:
+        - accepted
+        - needs_clarification
+        - rejected
+        - blocked
+      summary:
+        type: string
+      conflicts:
+        type: array
+        items:
+          type: object
+          required:
+          - id
+          - paths
+          - detail
+          properties:
+            id:
+              type: string
+            paths:
+              type: array
+              items:
+                type: string
+            detail:
+              type: string
+          additionalProperties: false
+      uncertainties:
+        type: array
+        items:
+          type: object
+          required:
+          - id
+          - paths
+          - question
+          properties:
+            id:
+              type: string
+            paths:
+              type: array
+              items:
+                type: string
+            question:
+              type: string
+          additionalProperties: false
+      resolved:
+        type: array
+        items:
+          type: object
+          required:
+          - id
+          - paths
+          - detail
+          - answers
+          properties:
+            id:
+              type: string
+            paths:
+              type: array
+              items:
+                type: string
+            detail:
+              type: string
+            answers:
+              type: array
+              items:
+                type: string
+          additionalProperties: false
+    additionalProperties: false
+jobs:
+  validate:
+    steps:
+    - id: validator
+      uses: agent/run
+      with:
+        agent: validator/configuration-validator.yaml
+        prompt: ${{ inputs.prompt }}
+        input: ${{ inputs.input }}
+        output:
+          format: json
+          repair-attempts: 0
+          schema: verdict
+    outputs:
+      agent: ${{ steps.validator.outputs.agent }}
+      verdict: ${{ steps.validator.outputs.structured }}
+      provider: ${{ steps.validator.outputs.provider }}
+      tool_policy: ${{ steps.validator.outputs.tool_policy }}

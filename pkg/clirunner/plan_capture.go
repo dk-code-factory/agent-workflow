@@ -82,15 +82,15 @@ func capturePlan(ctx context.Context, request PlanAdmissionRequest) (*capturedPl
 	// Inspection validates all identities/classification before a private record
 	// can exist. It always uses this engine's actual build metadata.
 	report := InspectPlan(ctx, request)
-	if !report.Admitted {
+	if !report.Bound {
 		return nil, fmt.Errorf("plan_unadmitted")
 	}
-	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace})
+	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope})
 	if err != nil {
 		return nil, fmt.Errorf("invalid_plan_capture")
 	}
 	record := sources.Record()
-	request.Sources, request.Inputs, request.Skills = record.Sources, record.Selection.Inputs, record.Selection.Skills
+	request.Sources, request.Inputs, request.Skills, request.Envelope = record.Sources, record.Selection.Inputs, record.Selection.Skills, record.Selection.Envelope
 	capture := &capturedPlan{request: request, sources: sources, identity: report.Identity, build: maps.Clone(report.Build)}
 	if _, err := capture.executionConfig(); err != nil {
 		return nil, err
@@ -104,7 +104,7 @@ func (c *capturedPlan) record() planCaptureRecord {
 	}
 	request := c.request
 	record := c.sources.Record()
-	request.Sources, request.Inputs, request.Skills = record.Sources, record.Selection.Inputs, record.Selection.Skills
+	request.Sources, request.Inputs, request.Skills, request.Envelope = record.Sources, record.Selection.Inputs, record.Selection.Skills, record.Selection.Envelope
 	return planCaptureRecord{Version: 1, Policy: planPolicyRevision, Identity: c.identity, Build: maps.Clone(c.build), Request: request}
 }
 

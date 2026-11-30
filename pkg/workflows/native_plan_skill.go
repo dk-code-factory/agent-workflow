@@ -20,10 +20,11 @@ type NativePlanSkill struct {
 }
 
 type NativePlanSelection struct {
-	Classification string            `json:"classification"`
-	Inputs         map[string]any    `json:"inputs"`
-	Skills         []NativePlanSkill `json:"skills"`
-	Workspace      string            `json:"workspace"`
+	Envelope       *NativePlanEnvelope `json:"envelope,omitempty"`
+	Classification string              `json:"classification"`
+	Inputs         map[string]any      `json:"inputs"`
+	Skills         []NativePlanSkill   `json:"skills"`
+	Workspace      string              `json:"workspace"`
 }
 
 // This conservative guard rejects common credential literals before public
@@ -132,6 +133,16 @@ func nativePlanSelection(options []NativePlanSelection) (NativePlanSelection, er
 		}
 	}
 	if !nativePlanInputBounds(selection.Inputs, 0, &budget) {
+		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
+	}
+	envelope, err := nativePlanEnvelopeValue(selection.Envelope)
+	if err != nil {
+		return NativePlanSelection{}, err
+	}
+	if envelope != nil && selection.Classification != "nonsecret" {
+		return NativePlanSelection{}, fmt.Errorf("input_identity_unverified")
+	}
+	if !nativePlanInputBounds(envelope, 0, &budget) {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
 	}
 	if nativePlanCredentialMaterial(selection) {

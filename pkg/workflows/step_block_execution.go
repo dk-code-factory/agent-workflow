@@ -54,6 +54,12 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 		result.Status = RunStatusSkipped
 		return
 	}
+	if e.nativePlan != nil {
+		ec.nativePlanInputs = newNativePlanInputMaterialization(ctx)
+		if err = e.VerifyNativePlan(ctx, ec.RunID); err != nil {
+			return
+		}
+	}
 	if err = validateReuseBindings(step, ec); err != nil {
 		return
 	}

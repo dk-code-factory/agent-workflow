@@ -31,14 +31,14 @@ type executorPlanVerifier struct {
 }
 
 func (v executorPlanVerifier) VerifyNativePlan(ctx context.Context, capture *NativePlanCapture, raw json.RawMessage, run Run, snap Snapshot) error {
-	if v.executor.standardNativePlanEnvelope() != nil {
+	if v.executor.checkCapturedNativePlanEnvelope(capture) != nil {
 		return nativePlanInvalid()
 	}
 	return v.engine.VerifyNativePlan(ctx, capture, raw, run, snap)
 }
 
 func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, origin string) (NativePlanVerifier, error) {
-	if v.executor.standardNativePlanEnvelope() != nil {
+	if v.executor.checkCapturedNativePlanEnvelope(c) != nil {
 		return nil, nativePlanInvalid()
 	}
 	factory, ok := v.engine.(NativePlanVerifierFactory)
@@ -50,7 +50,7 @@ func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context,
 		return nil, err
 	}
 	return NativePlanVerifierFunc(func(ctx context.Context, capture *NativePlanCapture, engine json.RawMessage, r Run, s Snapshot) error {
-		if v.executor.standardNativePlanEnvelope() != nil {
+		if v.executor.checkCapturedNativePlanEnvelope(capture) != nil {
 			return nativePlanInvalid()
 		}
 		return prepared.VerifyNativePlan(ctx, capture, engine, r, s)
@@ -62,7 +62,7 @@ func (e *Executor) standardNativePlanEnvelope() error {
 	if parallel == 0 {
 		parallel = 4
 	}
-	if e.Actions != nil || e.ActionFactory != nil || parallel != 4 || e.Slots != nil && cap(e.Slots) != 4 || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
+	if parallel != 4 || e.Slots != nil && cap(e.Slots) != 4 || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
 		return fmt.Errorf("unsupported_native_plan_execution_envelope")
 	}
 	e.Workers.mu.Lock()
@@ -157,12 +157,40 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 		return err
 	}
 	provided := req.NativePlan
-	if provided.Capture == nil || len(provided.ExpectedIdentity) != 64 || !hexID(provided.ExpectedIdentity) || provided.Entry != req.Ref || e.WorkspaceDir != provided.Capture.selection.Workspace || !JSONValuesEqual(req.Inputs, provided.Capture.selection.Inputs) || req.Package != nil || e.packageBinding != nil || e.packageFiles != nil || e.DefinitionsDir != "" || len(req.Event) != 0 || len(req.Metadata) != 0 || req.RequestID != "" || req.TaskGroup != "" || req.RetryUncertain || len(req.Secrets) != 0 || len(req.SecretRefs) != 0 || req.SkillSources != nil || req.credentialAliases != nil || len(req.actionContracts) != 0 || e.Actions != nil || e.ActionFactory != nil {
+	if provided.Capture == nil || len(provided.ExpectedIdentity) != 64 || !hexID(provided.ExpectedIdentity) || provided.Entry != req.Ref || e.WorkspaceDir != provided.Capture.selection.Workspace || !JSONValuesEqual(req.Inputs, provided.Capture.selection.Inputs) || req.Package != nil && provided.Capture.selection.Envelope == nil || e.packageBinding != nil || e.packageFiles != nil || e.DefinitionsDir != "" || len(req.Event) != 0 || len(req.Metadata) != 0 || req.RequestID != "" && provided.Capture.selection.Envelope == nil || req.TaskGroup != "" || req.RetryUncertain || (len(req.Secrets) != 0 || len(req.SecretRefs) != 0) && provided.Capture.selection.Envelope == nil || req.SkillSources != nil || req.credentialAliases != nil || len(req.actionContracts) != 0 || (e.Actions != nil || e.ActionFactory != nil) && provided.Capture.selection.Envelope == nil {
 		return nativePlanInvalid()
 	}
 	engine, ok := e.Agents.(NativePlanEngine)
 	if !ok {
 		return nativePlanInvalid()
+	}
+	if env := provided.Capture.selection.Envelope; env != nil {
+		if req.RequestID != env.RequestID || !JSONValuesEqual(req.SecretRefs, env.SecretRefs) {
+			return nativePlanInvalid()
+		}
+		req.credentialAliases = map[string]string{}
+		for name := range req.Secrets {
+			if _, ok := env.SecretRefs[name]; !ok {
+				return nativePlanInvalid()
+			}
+			req.credentialAliases[name] = name
+		}
+		if e.Boundary != nil {
+			identity, ok := e.Boundary.(interface{ NativePlanBoundaryIdentity() string })
+			if !ok || env.BoundaryIdentity == "" || identity.NativePlanBoundaryIdentity() != env.BoundaryIdentity {
+				return nativePlanInvalid()
+			}
+		} else if env.BoundaryIdentity != "" {
+			return nativePlanInvalid()
+		}
+		p, err := provided.Capture.packageSource(ctx)
+		if err != nil {
+			return err
+		}
+		if req.Package != nil && (p == nil || !SamePackage(&req.Package.Binding, &p.Binding) || !JSONValuesEqual(req.Package.Entries, p.Entries)) {
+			return nativePlanInvalid()
+		}
+		req.Package = p
 	}
 	bound := *provided
 	bound.Engine = bytes.Clone(provided.Engine)
@@ -183,12 +211,23 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	}
 	req.skillInputs = SkillInputIdentities(sources)
 	req.nativePlanBinding = &NativePlanBinding{Version: 1, SHA256: bound.ExpectedIdentity}
+	if env := bound.Capture.selection.Envelope; env != nil {
+		req.actionContracts = env.ApplicationActions
+		if env.Package != nil {
+			copy := env.Package.Binding
+			req.packageBinding = &copy
+		}
+	}
 	snap, err := snapshotFor(all, *req, roles, 4)
 	if err != nil {
 		return err
 	}
 	run := Run{Version: 1, ID: origin, OriginID: origin, WorkflowRef: req.Ref, NativePlanSHA: bound.ExpectedIdentity}
-	if err = engine.VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
+	if bound.Capture.selection.Envelope != nil {
+		if err = bound.Capture.verifyEnvelopeSources(ctx, bound.Entry, run, snap, controls); err != nil {
+			return err
+		}
+	} else if err = engine.VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
 		return nativePlanInvalid()
 	}
 	store := invocationStore(e.Store)
@@ -198,8 +237,10 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	store.configureNativePlanVerifier(executorPlanVerifier{executor: e, engine: engine})
 	// An existing controller's configured engine must agree too; a new request
 	// cannot replace its trusted verification policy.
-	if err = store.nativePlanVerifier().VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
-		return nativePlanInvalid()
+	if bound.Capture.selection.Envelope == nil {
+		if err = store.nativePlanVerifier().VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
+			return nativePlanInvalid()
+		}
 	}
 	if err := e.realizeNativePlanCapacity(); err != nil {
 		return err
@@ -249,7 +290,7 @@ func (e *Executor) verifyExecutionNativePlan(ctx context.Context, run *Run, snap
 		return nil
 	}
 	engine, ok := e.Agents.(NativePlanEngine)
-	if !ok || e.standardNativePlanEnvelope() != nil {
+	if !ok || e.checkCapturedNativePlanEnvelope(req.NativePlan.Capture) != nil {
 		return nativePlanInvalid()
 	}
 	return engine.VerifyNativePlan(ctx, req.NativePlan.Capture, req.NativePlan.Engine, *run, snap)
@@ -275,4 +316,28 @@ func (s *SQLiteStore) ReadNativePlanExecution(ctx context.Context, id, expected 
 		return nil, err
 	}
 	return &NativePlanExecution{ExpectedIdentity: expected, Entry: record.Entry, Capture: capture, Engine: record.Engine}, nil
+}
+
+func (e *Executor) checkCapturedNativePlanEnvelope(c *NativePlanCapture) error {
+	if c == nil || e.standardNativePlanEnvelope() != nil {
+		return nativePlanInvalid()
+	}
+	env := c.selection.Envelope
+	if env == nil {
+		if e.Actions != nil || e.ActionFactory != nil {
+			return nativePlanInvalid()
+		}
+		return nil
+	}
+	if e.Boundary == nil {
+		if env.BoundaryIdentity != "" {
+			return nativePlanInvalid()
+		}
+		return nil
+	}
+	identity, ok := e.Boundary.(interface{ NativePlanBoundaryIdentity() string })
+	if !ok || env.BoundaryIdentity == "" || identity.NativePlanBoundaryIdentity() != env.BoundaryIdentity {
+		return nativePlanInvalid()
+	}
+	return nil
 }

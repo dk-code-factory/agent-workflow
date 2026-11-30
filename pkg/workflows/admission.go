@@ -48,7 +48,7 @@ func (e *Executor) Prepare(ctx context.Context, req RunRequest) (*Run, error) {
 	if err = e.preflight(ctx, all); err != nil {
 		return nil, err
 	}
-	if e.Actions != nil {
+	if e.Actions != nil && e.nativePlan == nil {
 		req.Metadata, err = e.Actions.Admission(ctx, all)
 		if err != nil {
 			return nil, err
@@ -76,6 +76,9 @@ func (e *Executor) Prepare(ctx context.Context, req RunRequest) (*Run, error) {
 	run := &Run{OriginID: runID, Version: 1, ID: runID, WorkflowRef: ref, Status: RunStatusQueued, StartedAt: time.Now().UTC(), Jobs: map[string]JobExecution{}}
 	if req.nativePlanBinding != nil {
 		run.NativePlanSHA = req.nativePlanBinding.SHA256
+	}
+	if err := e.stageNativePlanOccurrence(ctx, *run, &snap); err != nil {
+		return nil, err
 	}
 	if err := e.verifyExecutionNativePlan(ctx, run, snap, req); err != nil {
 		return nil, err

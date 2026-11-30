@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path"
+	"reflect"
 	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
@@ -18,15 +19,16 @@ import (
 type PlanSource = workflows.NativePlanSource
 
 type PlanAdmissionRequest struct {
-	SchemaVersion           int                         `json:"schema_version"`
-	Config                  string                      `json:"config"`
-	WorkspaceClassification string                      `json:"workspace_classification"`
-	Workspace               string                      `json:"workspace"`
-	Workflow                string                      `json:"workflow"`
-	Sources                 []PlanSource                `json:"sources"`
-	InputsClassification    string                      `json:"inputs_classification"`
-	Inputs                  map[string]any              `json:"inputs,omitempty"`
-	Skills                  []workflows.NativePlanSkill `json:"skills,omitempty"`
+	Envelope                *workflows.NativePlanEnvelope `json:"envelope,omitempty"`
+	SchemaVersion           int                           `json:"schema_version"`
+	Config                  string                        `json:"config"`
+	WorkspaceClassification string                        `json:"workspace_classification"`
+	Workspace               string                        `json:"workspace"`
+	Workflow                string                        `json:"workflow"`
+	Sources                 []PlanSource                  `json:"sources"`
+	InputsClassification    string                        `json:"inputs_classification"`
+	Inputs                  map[string]any                `json:"inputs,omitempty"`
+	Skills                  []workflows.NativePlanSkill   `json:"skills,omitempty"`
 }
 
 type PlanRoleEvidence struct {
@@ -65,6 +67,7 @@ type PlanOccurrenceEvidence struct {
 	OutputDigest     string                      `json:"output_digest,omitempty"`
 	Workspace        string                      `json:"workspace"`
 	Turns            int                         `json:"turns"`
+	ControlsDigest   string                      `json:"controls_digest,omitempty"`
 	TurnCeiling      int                         `json:"turn_ceiling"`
 	Skill            string                      `json:"skill"`
 	CatalogSelection string                      `json:"catalog_selection,omitempty"`
@@ -89,6 +92,14 @@ type PlanSkillEvidence struct {
 // PlanAdmissionReport is structural evidence, never permission to execute.
 // Only fully bound supported occurrences receive a whole-plan identity.
 type PlanAdmissionReport struct {
+	Bound              bool                               `json:"bound"`
+	Pending            bool                               `json:"pending"`
+	SelectedRole       string                             `json:"selected_role,omitempty"`
+	SelectedRuntime    string                             `json:"selected_runtime,omitempty"`
+	SelectionBinding   string                             `json:"selection_binding,omitempty"`
+	RoleSelection      string                             `json:"role_selection,omitempty"`
+	EnvelopeDigest     string                             `json:"envelope_digest,omitempty"`
+	Boundaries         []workflows.NativePlanBoundary     `json:"boundaries,omitempty"`
 	SchemaVersion      int                                `json:"schema_version"`
 	Kind               string                             `json:"kind"`
 	PolicyRevision     string                             `json:"policy_revision"`
@@ -108,7 +119,7 @@ type PlanAdmissionReport struct {
 	SkillBindings      *workflows.NativePlanSkillBindings `json:"skill_bindings,omitempty"`
 }
 
-const planPolicyRevision = "native-plan-structural-v1"
+const planPolicyRevision = "native-plan-structural-v2"
 
 func planDigest(value any) string {
 	data, err := json.Marshal(value) // Only internal typed values reach this helper.
@@ -127,13 +138,31 @@ func InspectPlan(ctx context.Context, request PlanAdmissionRequest) PlanAdmissio
 	return inspectPlan(ctx, request, buildinfo.Metadata())
 }
 
+// InspectPlanRuntime exposes the configured default role/profile before a
+// consumer selects its catalog. It performs only classified captured config
+// admission; no workflow occurrence or execution identity is granted.
+func InspectPlanRuntime(ctx context.Context, request PlanAdmissionRequest) PlanAdmissionReport {
+	return inspectPlanSelection(ctx, request, buildinfo.Metadata(), true)
+}
 func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[string]string) PlanAdmissionReport {
+	return inspectPlanSelection(ctx, request, build, false)
+}
+func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool) PlanAdmissionReport {
 	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: planPolicyRevision, EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
 	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
 		report.EngineIdentity = "verified_from_build_metadata"
 	}
 	fail := func(code string) PlanAdmissionReport {
-		report.Admitted, report.Identity = false, ""
+		report.Admitted, report.Bound, report.Identity = false, false, ""
+		if code == "input_identity_unverified" || code == "source_identity_unverified" {
+			report.ConfigDigest = ""
+			report.Sources = nil
+			report.Roles = nil
+			report.Occurrences = nil
+			report.SkillBindings = nil
+			report.EnvelopeDigest = ""
+			report.Boundaries = nil
+		}
 		report.Diagnostics = []string{code}
 		return report
 	}
@@ -162,7 +191,7 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		}
 		total += int64(len(source.Input.Data))
 	}
-	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace})
+	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope})
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -170,11 +199,13 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	if code != "" {
 		return fail(code)
 	}
-	plan, err := capture.Inspect(ctx, request.Workflow)
-	if err != nil {
-		return fail(err.Error())
+	report.SelectedRole, report.RoleSelection = cfg.NativeRole(), "configured-default-for-all-occurrences"
+	report.SelectionBinding = "captured-config-only"
+	if request.Envelope != nil {
+		report.EnvelopeDigest = planDigest(request.Envelope)
 	}
-	report.Sources = plan.Sources.Entries
+	manifest := capture.SourceManifest()
+	report.Sources = manifest.Entries
 	for _, entry := range report.Sources {
 		if entry.Path == request.Config && entry.Kind == "file" {
 			report.ConfigDigest = entry.SHA256
@@ -186,7 +217,7 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	var selected PlanRoleEvidence
 	for _, id := range ids {
 		role := cfg.Agents[id]
-		evidence := PlanRoleEvidence{Scope: "configured-role-candidate", Role: id, Provider: role.Provider, Identity: planRoleIdentity(request, report.ConfigDigest, plan.Sources.ID, id, role, build), Selected: id == cfg.NativeRole(), Structural: "supported", Prerequisites: "unverified", Model: role.Model, Workspace: role.Workspace, Limits: role.Limits, Execution: role.Execution, ToolsSpecified: role.Tools != nil, NativeTools: append([]string(nil), role.Tools...), BrokerGrants: append([]workflows.ToolGrant(nil), role.MCPGrants...)}
+		evidence := PlanRoleEvidence{Scope: "configured-role-candidate", Role: id, Provider: role.Provider, Identity: planRoleIdentity(request, report.ConfigDigest, manifest.ID, id, role, build), Selected: id == cfg.NativeRole(), Structural: "supported", Prerequisites: "unverified", Model: role.Model, Workspace: role.Workspace, Limits: role.Limits, Execution: role.Execution, ToolsSpecified: role.Tools != nil, NativeTools: append([]string(nil), role.Tools...), BrokerGrants: append([]workflows.ToolGrant(nil), role.MCPGrants...)}
 		if report.EngineIdentity == "unverified" {
 			evidence.Identity = ""
 		}
@@ -208,9 +239,23 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		report.Roles = append(report.Roles, evidence)
 		if evidence.Selected {
 			selected = evidence
+			report.SelectedRuntime = evidence.RuntimeProfile
 		}
 	}
+	if runtimeOnly {
+		return report
+	}
+	plan, err := capture.Inspect(ctx, request.Workflow)
+	if err != nil {
+		return fail(err.Error())
+	}
+	report.Boundaries = plan.Boundaries
 	report.Admitted = len(plan.Tasks) > 0
+	report.Bound = len(plan.Tasks) > 0 || len(plan.Boundaries) > 0
+	if len(plan.Boundaries) > 0 {
+		report.Pending = true
+		report.Admitted = false
+	}
 	var roleWorkspace string
 	roleWorkspaceReady := false
 	for _, task := range plan.Tasks {
@@ -223,7 +268,11 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 			invocation.Binding = *binding
 			task.Skill = &invocation
 		}
-		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason, CatalogSelection: task.CatalogSelection}
+		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason, CatalogSelection: task.CatalogSelection, ControlsDigest: task.ControlsDigest}
+		if task.Pending && request.Envelope != nil {
+			evidence.Status = "pending"
+			report.Pending = true
+		}
 		if task.Reason != "" || task.Skill != nil {
 			evidence.Skill = "unverified"
 		}
@@ -257,6 +306,9 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 			skill.BindingRef = report.SkillBindings.Add(binding)
 			skill.Binding = compact
 		}
+		if request.Envelope == nil && len(evidence.BrokerGrants) > 0 {
+			evidence.Status, evidence.Reason = "unadmitted", "broker_catalog_unverified"
+		}
 		if evidence.Status == "admitted" && report.EngineIdentity == "unverified" {
 			evidence.Status, evidence.Reason = "unadmitted", "engine_identity_unverified"
 		}
@@ -265,6 +317,9 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		}
 		if evidence.Status != "admitted" {
 			report.Admitted = false
+			if evidence.Status != "pending" {
+				report.Bound = false
+			}
 		}
 		report.Occurrences = append(report.Occurrences, evidence)
 	}
@@ -273,9 +328,30 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 		return fail("canceled")
 	}
 	if report.EngineIdentity == "unverified" {
+		report.Bound = false
 		report.Diagnostics = append(report.Diagnostics, "engine_identity_unverified")
 	}
-	if report.Admitted {
+	if report.Bound && request.Envelope != nil {
+		role, err := nativeTaskRole(cfg, cfg.NativeRole())
+		if err != nil {
+			return fail("unsupported_native_role")
+		}
+		controls := workflows.NativePlanStructuralControls{
+			Task: func(d *workflows.AgentDefinition) (*workflows.AgentDefinition, error) {
+				return admitNativeTaskControls(role, d)
+			},
+			Output: func(o *workflows.AgentOutputContract) error {
+				return admitNativeOutputControls(cfg.NativeRole(), role, o)
+			},
+			Skill: func(s *workflows.SkillInvocation) (*workflows.SkillInvocation, error) {
+				return admitSkillTaskControls(role, s)
+			},
+		}
+		if err := capture.ValidateStructuralControls(ctx, request.Workflow, controls); err != nil {
+			return fail("unsupported_pending_controls")
+		}
+	}
+	if report.Bound {
 		report.Identity = planDigest(report)
 		if report.Identity == "" {
 			return fail("invalid_plan_identity")
@@ -371,8 +447,10 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 		e.NativeTools, e.BrokerGrants = append([]string{}, definition.NativePolicy.NativeTools...), []workflows.ToolGrant{}
 	}
 	if len(e.BrokerGrants) != 0 {
-		e.Reason = "broker_catalog_unverified"
-		return e
+		if _, err := planEngineBrokerCatalog(Config{Agents: map[string]Agent{"selected": role}}); err != nil {
+			e.Reason = "broker_catalog_unverified"
+			return e
+		}
 	}
 	e.Status, e.Reason, e.Turns, e.TurnCeiling = "admitted", "", turns, ceiling
 	e.Definition, e.DefinitionDigest = definition.Source, planDigest(definition.Bytes)
@@ -428,4 +506,64 @@ func planSourceReference(request PlanAdmissionRequest, ref string) string {
 		return strings.TrimPrefix(ref, prefix)
 	}
 	return path.Join(path.Dir(request.Config), ref)
+}
+
+// The actual imminent occurrence and effect-free inspection use exactly the
+// same selected profile, turn, output, tool-policy and workspace checks.
+func admitNativeOccurrenceControls(id string, role Agent, request workflows.AgentRequest) (workflows.AgentRequest, error) {
+	if _, err := workflows.AgentTaskPrompt(request.Prompt, request.Input); err != nil {
+		return request, err
+	}
+	if request.AgentID != id || request.Definition == nil {
+		return request, invalidPlanVerification()
+	}
+	task := workflows.NativePlanTask{Definition: request.Definition, Output: request.Output, Model: request.Model, Workspace: request.Workspace, Turns: request.Turns, Skill: request.Skill}
+	evidence := PlanOccurrenceEvidence{Role: id, Status: "unadmitted", Workspace: request.Workspace}
+	if evidence.Workspace == "" {
+		evidence.Workspace = role.Workspace
+	}
+	if !workerWorkspaceWithinScope(role.Workspace, evidence.Workspace) {
+		return request, invalidPlanVerification()
+	}
+	evidence = inspectNativeOccurrence(evidence, role, task)
+	if evidence.Status != "admitted" {
+		return request, invalidPlanVerification()
+	}
+	request.Model, request.Workspace, request.Turns = evidence.Model, evidence.Workspace, evidence.Turns
+	return request, nil
+}
+
+// InspectPlanRuntime compares captured role selection with this actual runner
+// without requiring an admitted graph, probing runtime availability or granting
+// a plan identity. It is suitable for catalog selection before full admission.
+func (r *Runner) InspectPlanRuntime(ctx context.Context, request PlanAdmissionRequest) PlanAdmissionReport {
+	report := InspectPlanRuntime(ctx, request)
+	reject := func() PlanAdmissionReport {
+		report.Bound, report.Admitted, report.Identity = false, false, ""
+		report.SelectionBinding = "unverified"
+		report.SelectedRole, report.SelectedRuntime = "", ""
+		report.Roles = nil
+		report.Diagnostics = []string{"configured_runtime_selection_changed"}
+		return report
+	}
+	if r == nil || r.Workspace != request.Workspace || report.SelectedRole == "" {
+		return reject()
+	}
+	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope})
+	if err != nil {
+		return reject()
+	}
+	captured := &capturedPlan{request: request, sources: sources}
+	original, err := captured.executionConfig()
+	if err != nil {
+		return reject()
+	}
+	if !reflect.DeepEqual(r.Config, original) {
+		projected, err := captured.projectedRoleConfig()
+		if err != nil || !reflect.DeepEqual(r.Config, projected) {
+			return reject()
+		}
+	}
+	report.SelectionBinding = "actual-configured-runner"
+	return report
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sort"
 	"unicode/utf8"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
@@ -75,7 +76,7 @@ func recapturePlanVerification(ctx context.Context, sources *workflows.NativePla
 		SchemaVersion: 1, Config: config, Workflow: entry,
 		WorkspaceClassification: "nonsecret", Workspace: record.Selection.Workspace,
 		Sources: record.Sources, InputsClassification: record.Selection.Classification,
-		Inputs: record.Selection.Inputs, Skills: record.Selection.Skills,
+		Inputs: record.Selection.Inputs, Skills: record.Selection.Skills, Envelope: record.Selection.Envelope,
 	}
 	capture, err := capturePlan(ctx, request)
 	if err != nil {
@@ -125,11 +126,11 @@ func planExecutionHasNoExternalPins(execution Execution) bool {
 
 func (c *capturedPlan) projectedRoleConfig() (Config, error) {
 	cfg, err := c.executionConfig()
-	if err != nil || !planExecutionHasNoExternalPins(cfg.Execution) {
+	if err != nil || !c.planExecutionSupported(cfg.Execution) {
 		return Config{}, invalidPlanVerification()
 	}
 	for _, role := range cfg.Agents {
-		if role.ManagedBuild != nil || len(role.MCPGrants) != 0 || !planExecutionHasNoExternalPins(role.Execution) {
+		if role.ManagedBuild != nil || len(role.MCPGrants) != 0 && c.request.Envelope == nil || !c.planExecutionSupported(role.Execution) {
 			return Config{}, invalidPlanVerification()
 		}
 	}
@@ -138,7 +139,11 @@ func (c *capturedPlan) projectedRoleConfig() (Config, error) {
 	}
 	// discoverMCP returns an allocated empty filtered catalog without grants.
 	// Preserve that exact [] identity even though no server is contacted.
-	return withNativePlanCatalog(stampNativePlanRoles(cfg), []workflows.ToolDefinition{}), nil
+	catalog, err := planEngineBrokerCatalog(cfg)
+	if err != nil {
+		return Config{}, err
+	}
+	return withNativePlanCatalog(stampNativePlanRoles(cfg), catalog), nil
 }
 
 // This role-only helper remains a partial comparison. It does not invoke
@@ -196,6 +201,13 @@ func (r *Runner) NativePlanControls(ctx context.Context, source *workflows.Nativ
 	if err != nil {
 		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
 	}
+	scopeRole := role
+	if scopeRole.Workspace == "" {
+		scopeRole.Workspace = capture.request.Workspace
+	}
+	controls.Occurrence = func(request workflows.AgentRequest) (workflows.AgentRequest, error) {
+		return admitNativeOccurrenceControls(projected.NativeRole(), scopeRole, request)
+	}
 	controls.Task = func(definition *workflows.AgentDefinition) (*workflows.AgentDefinition, error) {
 		return admitNativeTaskControls(role, definition)
 	}
@@ -229,6 +241,16 @@ func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *work
 	controls, roles, policy, err := r.NativePlanControls(ctx, source, raw)
 	if err != nil {
 		return nil, err
+	}
+	if capture.request.Envelope != nil {
+		identity := capture.identity
+		engine := bytes.Clone(raw)
+		return workflows.NativePlanVerifierFunc(func(ctx context.Context, actual *workflows.NativePlanCapture, record json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
+			if ctx.Err() != nil || actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
+				return invalidPlanVerification()
+			}
+			return source.VerifyEnvelopeSnapshot(ctx, capture.request.Workflow, run, snap, controls)
+		}), nil
 	}
 	projection, err := source.PrepareSnapshotVerification(ctx, capture.request.Workflow, origin, true, controls)
 	if err != nil {
@@ -265,4 +287,51 @@ func NativePlanRunner(ctx context.Context, bound *workflows.NativePlanExecution)
 		return nil, invalidPlanVerification()
 	}
 	return &Runner{Config: cfg, Workspace: capture.request.Workspace}, nil
+}
+
+func (c *capturedPlan) planExecutionSupported(execution Execution) bool {
+	if c.request.Envelope == nil {
+		return planExecutionHasNoExternalPins(execution)
+	}
+	// Network runtime identities require an independent runtime capture protocol.
+	// Container image/runtime declarations are structural; ordinary admission pins
+	// them and retains the exact implementation in the occurrence witness.
+	return execution.NetworkRuntime == "" && execution.Network == nil
+}
+
+// Engine broker schemas are engine-owned and can be pinned without discovery.
+// External MCP catalogs need an independent captured-server identity protocol.
+func planEngineBrokerCatalog(cfg Config) ([]workflows.ToolDefinition, error) {
+	wanted := map[workflows.ToolGrant]bool{}
+	for _, role := range cfg.Agents {
+		for _, grant := range role.MCPGrants {
+			if grant.Server != "engine" {
+				return nil, invalidPlanVerification()
+			}
+			wanted[grant] = true
+		}
+	}
+	out := []workflows.ToolDefinition{}
+	for _, definition := range workflows.EngineTools() {
+		grant := workflows.ToolGrant{Server: definition.Server, Tool: definition.Name}
+		if !wanted[grant] {
+			continue
+		}
+		pinned, err := fingerprintTool(definition)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pinned)
+		delete(wanted, grant)
+	}
+	if len(wanted) != 0 {
+		return nil, invalidPlanVerification()
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Server == out[j].Server {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Server < out[j].Server
+	})
+	return out, nil
 }

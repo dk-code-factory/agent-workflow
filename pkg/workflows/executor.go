@@ -235,7 +235,7 @@ func (e *Executor) Run(ctx context.Context, req RunRequest) (*Run, error) {
 	if err = e.preflight(ctx, all); err != nil {
 		return nil, err
 	}
-	if e.Actions != nil {
+	if e.Actions != nil && e.nativePlan == nil {
 		req.Metadata, err = e.Actions.Admission(ctx, all)
 		if err != nil {
 			return nil, err
@@ -346,6 +346,9 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			if err != nil {
 				return run, err
 			}
+			if err = e.stageNativePlanOccurrence(ctx, *run, &snap); err != nil {
+				return run, err
+			}
 			if err = e.verifyExecutionNativePlan(ctx, run, snap, req); err != nil {
 				return run, err
 			}
@@ -358,7 +361,10 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	} else {
 		if req.NativePlan != nil {
 			snap, err := snapshotFor(all, req, e.Roles, e.MaxParallel)
-			if err != nil || e.verifyExecutionNativePlan(ctx, run, snap, req) != nil {
+			if err != nil {
+				return run, err
+			}
+			if e.stageNativePlanOccurrence(ctx, *run, &snap) != nil || e.verifyExecutionNativePlan(ctx, run, snap, req) != nil {
 				return run, nativePlanInvalid()
 			}
 		}
@@ -695,7 +701,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		if err != nil {
 			return fail(err)
 		}
-		childReq := RunRequest{NativePlan: req.NativePlan, nativePlanBinding: req.nativePlanBinding, credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), ordered: req.ordered, Execution: req.Execution, Ref: job.Uses, Inputs: args, Event: req.Event, Secrets: map[string]string{}, Metadata: req.Metadata}
+		childReq := RunRequest{NativePlan: req.NativePlan, nativePlanBinding: nativePlanChildBinding(req.nativePlanBinding), credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), ordered: req.ordered, Execution: req.Execution, Ref: job.Uses, Inputs: args, Event: req.Event, Secrets: map[string]string{}, Metadata: req.Metadata}
 		switch secretMap := job.Secrets.(type) {
 		case string:
 			if secretMap != "inherit" {
@@ -733,7 +739,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		}
 		var existing *Run
 		if journal, ok := e.Store.(Journal); ok {
-			saved, _, loadErr := journal.Load(ctx, childReq.runID)
+			saved, savedSnap, loadErr := journal.Load(ctx, childReq.runID)
 			if loadErr == nil {
 				if saved.Status == RunStatusSucceeded && !iterationRetry(saved) {
 					out.ChildRunID = saved.ID
@@ -741,6 +747,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 					out.Outputs = saved.Outputs
 					return out
 				}
+				childReq.nativePlanBinding = savedSnap.NativePlan
 				existing = saved
 				resetIterationDependents(existing, all)
 			} else if !errors.Is(loadErr, sql.ErrNoRows) {
@@ -830,6 +837,12 @@ func allMustJob(all map[string]*Workflow, ref, id string) Job {
 func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionContext, slots chan struct{}) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if e.nativePlan != nil {
+		ec.nativePlanInputs = newNativePlanInputMaterialization(ctx)
+		if err := e.VerifyNativePlan(ctx, ec.RunID); err != nil {
+			return nil, err
+		}
 	}
 	if err := e.checkEffectAdmission(ctx, ec.RunID); err != nil {
 		return nil, err
@@ -1058,7 +1071,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 			return nil, err
 		}
 		e.MaxParallel = snap.Parallel
-		if len(secrets) != 0 {
+		if len(secrets) != 0 && len(snap.SecretRefs) == 0 {
 			return nil, nativePlanInvalid()
 		}
 		store := invocationStore(e.Store)
@@ -1068,6 +1081,13 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		capture, record, restoreErr := store.restoreNativePlan(ctx, snap.NativePlan)
 		if restoreErr != nil {
 			return nil, restoreErr
+		}
+		if env := capture.selection.Envelope; env != nil {
+			for name := range secrets {
+				if _, ok := env.SecretRefs[name]; !ok {
+					return nil, nativePlanInvalid()
+				}
+			}
 		}
 		e.nativePlan = &NativePlanExecution{ExpectedIdentity: run.NativePlanSHA, Entry: record.Entry, Capture: capture, Engine: record.Engine}
 	}
@@ -1121,7 +1141,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	if run.Status == RunStatusWaiting || run.Status == RunStatusInterrupted {
 		return run, nil
 	}
-	if e.ActionFactory != nil {
+	if e.ActionFactory != nil && e.nativePlan == nil {
 		actions, err := e.ActionFactory(snap.Roles)
 		if err != nil {
 			return nil, err
@@ -1147,7 +1167,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	}
 	if e.nativePlan != nil {
 		engine, ok := e.Agents.(NativePlanEngine)
-		if !ok || e.standardNativePlanEnvelope() != nil || engine.VerifyNativePlan(ctx, e.nativePlan.Capture, e.nativePlan.Engine, *run, snap) != nil {
+		if !ok || e.checkCapturedNativePlanEnvelope(e.nativePlan.Capture) != nil || engine.VerifyNativePlan(ctx, e.nativePlan.Capture, e.nativePlan.Engine, *run, snap) != nil {
 			return nil, nativePlanInvalid()
 		}
 	}
@@ -1158,6 +1178,9 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	}
 	if snap.NativePlan != nil {
 		hashes, hashErr := nativeSnapshotHashes(snap.Definitions)
+		if snap.Package != nil && snap.Package.Dispatch != nil {
+			hashes[DispatchSnapshotHashKey] = actionHash(snap.Package)
+		}
 		if hashErr != nil || !reflect.DeepEqual(hashes, snap.Hashes) {
 			return nil, nativePlanInvalid()
 		}
@@ -1211,7 +1234,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		return run, errors.Join(err, e.save(fenceContext(ctx, run), run))
 	}
 	resetIterationDependents(run, snap.Definitions)
-	req := RunRequest{NativePlan: e.nativePlan, nativePlanBinding: snap.NativePlan, skillInputs: snap.SkillInputs, reusable: snap.ReusableInvocation, credentialAliases: snap.CredentialAliases, actionContracts: snap.ActionContracts, Execution: snap.Execution, Ref: run.WorkflowRef, Inputs: snap.Inputs, Event: snap.Event, Secrets: secrets, SecretRefs: snap.SecretRefs, RetryUncertain: retry, Metadata: snap.Metadata}
+	req := RunRequest{RequestID: snap.RequestID, NativePlan: e.nativePlan, nativePlanBinding: snap.NativePlan, skillInputs: snap.SkillInputs, reusable: snap.ReusableInvocation, credentialAliases: snap.CredentialAliases, actionContracts: snap.ActionContracts, Execution: snap.Execution, Ref: run.WorkflowRef, Inputs: snap.Inputs, Event: snap.Event, Secrets: secrets, SecretRefs: snap.SecretRefs, RetryUncertain: retry, Metadata: snap.Metadata}
 	slots := e.Slots
 	if slots == nil {
 		limit := snap.Parallel

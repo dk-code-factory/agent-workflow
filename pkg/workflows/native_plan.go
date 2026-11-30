@@ -28,11 +28,14 @@ type NativePlanTask struct {
 	SkillDefaultModel bool
 	CatalogSelection  string
 	CatalogMembers    []*AgentDefinition
+	Pending           bool
+	ControlsDigest    string
 }
 
 // NativePlan is a bounded description of supplied bytes. It has no runtime,
 // store, resolver or callback and cannot grant execution authority.
 type NativePlan struct {
+	Boundaries       []NativePlanBoundary
 	Sources          *AssetBundle
 	Tasks            []NativePlanTask
 	skillProjections *nativePlanSkillProjections
@@ -97,13 +100,30 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	if strings.Contains(name, "${{") {
 		return unresolved("unresolved_definition_selection")
 	}
-	// Inspect values in place: copying With would duplicate unbounded output data
-	// before the request-wide output preflight. Agent and skill have input rules.
+	// Resolve supported controls with the same bounded production renderer used
+	// by reusable inputs. Definition/skill selection have their own admission
+	// rules; output contracts remain static and independently budgeted.
+	rendered := make(map[string]any, len(step.With))
 	for key, value := range step.With {
-		if key != "agent" && key != "skill" && containsExpression(value) {
-			return unresolved("unresolved_parameters")
+		if key == "agent" || key == "skill" || key == "output" {
+			rendered[key] = value
+			continue
 		}
+		if containsExpression(value) {
+			value, err = renderNativePlanValue(value, inputs, materialization.inputValues)
+			if err != nil {
+				if err == errNativePlanInputMaterializationLimit {
+					return unresolved(err.Error())
+				}
+				return NativePlanTask{Reason: "unresolved_parameters", Pending: true}
+			}
+			if nativePlanCredentialMaterial(value) {
+				return unresolved("input_identity_unverified")
+			}
+		}
+		rendered[key] = value
 	}
+	step.With = rendered
 	if definition == nil {
 		var reason string
 		definition, reason = nativePlanDefinition(files, ref, name, materialization)
@@ -147,7 +167,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	if _, err := AgentTaskPrompt(agentTaskOutputPrompt(prompt, contract), step.With["input"]); err != nil {
 		return unresolved("invalid_prompt_controls")
 	}
-	task := NativePlanTask{Definition: definition, Output: contract, CatalogSelection: selected, CatalogMembers: members}
+	task := NativePlanTask{Definition: definition, Output: contract, CatalogSelection: selected, CatalogMembers: members, ControlsDigest: actionHash(rendered)}
 	if value := step.With["model"]; value != nil {
 		model, ok := value.(string)
 		if !ok || strings.Contains(model, "${{") {

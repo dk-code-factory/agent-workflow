@@ -389,3 +389,24 @@ cannot be assumed absent. Old queued messages never automatically replay.
 Recovery bundles add engine-owned managed workspaces and provider state while
 excluding native credential stores; original Git administration and matching
 managed paths are still required where worktrees use shared administration.
+
+
+## Captured native admission and orchestration
+
+Captured-plan inspection operates on classified immutable memory and reports
+configured runtime selection independently of runtime availability or effects.
+Supplied-input native controls use the bounded production renderer; runtime
+results and conditional/iterated occurrences remain explicitly pending. A bound
+versioned orchestration envelope records exact package/request, secret-reference,
+registered-action and helper boundaries, without granting unknown branches.
+
+Actual execution retains ordinary preflight and policy admission. Each physical
+occurrence obtains an independent owned snapshot-digest witness after source and
+runtime admission, and each imminent native target repeats shared selected-role,
+model/output/workspace/turn/tool/grant checks. Family recovery verifies root
+capture, independent witness links, captured reusable edges and committed ordered
+item admission before effects. Completed and uncertain work retain original
+identities; durable answers continue the same occurrence. Ambient unrelated
+controller callbacks remain unused; opaque controller action authority is not
+inferred from an envelope. See `docs/PLAN_ADMISSION.md` for the bounded contract
+and deterministic evidence.
