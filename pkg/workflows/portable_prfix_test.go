@@ -901,8 +901,8 @@ jobs:
 	serveWorkers(t, manager)
 	budget := 20 * time.Minute
 	if scenario == "defaults" {
-		// The complete default plan needs more time than the custom selections.
-		budget = 40 * time.Minute
+		// The full sequential authored workflow includes coverage after its stages.
+		budget = 60 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
