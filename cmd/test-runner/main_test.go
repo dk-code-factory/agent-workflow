@@ -463,6 +463,10 @@ func TestWorkerLimitOverlapsTasksAndPreservesFailure(t *testing.T) {
 }
 
 func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
+	// CI's recursive Make exports pipe descriptors that Go does not forward.
+	// A fixture must not inherit that jobserver or its directory-printing flags.
+	t.Setenv("MAKEFLAGS", "w -j2 --jobserver-auth=100,101")
+	t.Setenv("MAKELEVEL", "2")
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {
 		t.Fatal(err)
@@ -475,6 +479,7 @@ func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			command := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-n", "-f", filepath.Join(root, "Makefile"), target, "TEST_JOBS=2", "WORKFLOW_TEST_SHARDS=3", "PRFIX_TEST_SHARDS=5", "CLIRUNNER_TEST_SHARDS=7")
 			command.Dir = t.TempDir()
+			command.Env = makeFixtureEnvironment()
 			output, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%v: %s", err, output)
@@ -504,6 +509,19 @@ func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func makeFixtureEnvironment() []string {
+	var environment []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS":
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	return environment
 }
 
 func mustWorkingDirectory(t *testing.T) string {
@@ -589,6 +607,8 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 }
 
 func TestNativeCheckStagesOverlapAndPropagateFailure(t *testing.T) {
+	t.Setenv("MAKEFLAGS", "w -j2 --jobserver-auth=100,101")
+	t.Setenv("MAKELEVEL", "2")
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {
 		t.Fatal(err)
@@ -632,7 +652,7 @@ test "${FAIL_STAGE:-}" != "$STAGE" || exit 7
 			}
 			cmd := exec.CommandContext(t.Context(), "make", "ci-native-check", "CI_CHECK_JOBS=2")
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "FAIL_STAGE=")
+			cmd.Env = append(makeFixtureEnvironment(), "FAIL_STAGE=")
 			if fail {
 				cmd.Env = append(os.Environ(), "FAIL_STAGE=check")
 			}
