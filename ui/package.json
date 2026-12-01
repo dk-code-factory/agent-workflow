@@ -34,7 +34,9 @@
     "test": "vitest run",
     "build": "vite build && vite build --config vite.standalone.config.ts && node node_modules/typescript/bin/tsc --project tsconfig.build.json",
     "test:browser": "playwright test",
-    "test:consumers": "node scripts/consumers.mjs"
+    "test:consumers": "node scripts/consumers.mjs",
+    "build:browser": "vite build --config vite.browser.config.ts",
+    "preview:browser": "vite preview --config vite.browser.config.ts --host 127.0.0.1"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

@@ -368,6 +368,10 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 		timeout = "60m"
 	}
 	args := []string{"test", "-race", "-timeout", timeout, t.Package}
+	if strings.HasSuffix(t.Package, "/pkg/plugins") {
+		// Plugin fixtures own separate stores but share the job's CPU and disk.
+		args = append(args, "-parallel=4")
+	}
 	if len(t.Tests) != 0 {
 		args = append(args, "-run", runPattern(t.Tests))
 	}

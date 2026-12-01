@@ -70,6 +70,7 @@ func reopenSkillFixture(t *testing.T, engine *fixtureEngine) {
 }
 
 func TestPluginFixtureSkillPackageInputs(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"valid", "digest", "relative", "unknown", "symlink", "resource"} {
 		t.Run(variant, func(t *testing.T) {
 			packageRoot := filepath.Join(canonicalPluginTempDir(t), "package")
@@ -215,6 +216,7 @@ jobs: {dispatch: {uses: workflows/native.yml, with: {supplied: '${{ inputs.suppl
 }
 
 func TestPluginFixtureReusableSkillRecoveryRetainsOriginalSourcesAndSiblings(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"directory", "package"} {
 		t.Run(kind, func(t *testing.T) {
 			root, remove, original := reusableSkillProject(t, kind)
@@ -289,6 +291,7 @@ func TestPluginFixtureReusableSkillRecoveryRetainsOriginalSourcesAndSiblings(t *
 }
 
 func TestPluginFixtureSkillEntryCatalogAndGateRecovery(t *testing.T) {
+	t.Parallel()
 	for _, catalog := range []bool{false, true} {
 		t.Run(fmt.Sprint(catalog), func(t *testing.T) {
 			operations := fixtureSkillOperation(fixtureSkillConsumption) + "      - uses: agent/run\n        call: 2\n        result: {text: continued}\n"
@@ -331,6 +334,7 @@ func TestPluginFixtureSkillEntryCatalogAndGateRecovery(t *testing.T) {
 }
 
 func TestPluginFixtureSkillReusableInvalidSelectionBeforeSelectedClaim(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"catalog", "source"} {
 		t.Run(variant, func(t *testing.T) {
 			root, _, _ := reusableSkillProject(t, "directory")
@@ -436,6 +440,7 @@ func skillFixtureRecords(t *testing.T, engine *fixtureEngine, run string) map[st
 }
 
 func TestPluginFixtureSkillRetainedIntegrityRejectsBeforeResumeClaim(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"bytes", "manifest", "profile", "plan", "occurrence", "session", "evidence"} {
 		t.Run(variant, func(t *testing.T) {
 			root := fixtureSkillProject(t, "claude-sdk", "exact", fixtureSkillOperation(fixtureSkillConsumption), "{state: succeeded, invocation-count: 1}")
@@ -548,6 +553,7 @@ func TestPluginFixtureSkillRetainedIntegrityRejectsBeforeResumeClaim(t *testing.
 }
 
 func TestPluginFixtureSkillUnselectedIterationCannotInheritEvidence(t *testing.T) {
+	t.Parallel()
 	for _, forged := range []bool{false, true} {
 		t.Run(fmt.Sprint(forged), func(t *testing.T) {
 			root, _, _ := reusableSkillProject(t, "directory")
@@ -598,6 +604,7 @@ func TestPluginFixtureSkillUnselectedIterationCannotInheritEvidence(t *testing.T
 }
 
 func TestPluginFixtureSkillResourcesRejectBeforeDispatch(t *testing.T) {
+	t.Parallel()
 	for _, resource := range []string{"missing.txt", "../outside.txt"} {
 		t.Run(resource, func(t *testing.T) {
 			root := fixtureSkillProject(t, "claude-sdk", "exact", "", "{error: 'skill resource', invocation-count: 0, sessions: 0}")

@@ -1,15 +1,29 @@
 name: Workflow UI checks
-description: Check UI flows, types, packed consumers and one required browser project.
+description: Prepare UI builds, run a browser project, or perform both in one job.
 inputs:
+  mode:
+    description: full prepares and tests; prepare uploads fixtures; browser consumes them.
+    default: full
   browser:
-    description: Playwright project selected by the workflow.
-    required: true
+    description: Playwright project required for full and browser modes.
+    default: ''
   workers:
     description: Optional browser worker count; empty uses Playwright configuration.
     default: ''
 runs:
   using: composite
   steps:
+    - name: Validate UI check inputs
+      shell: sh
+      env:
+        UI_CHECK_MODE: ${{ inputs.mode }}
+        UI_BROWSER: ${{ inputs.browser }}
+      run: |
+        case "$UI_CHECK_MODE" in
+          prepare) ;;
+          full|browser) test -n "$UI_BROWSER" ;;
+          *) echo "Unknown UI check mode: $UI_CHECK_MODE" >&2; exit 1 ;;
+        esac
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: '26.13.0'
@@ -19,31 +33,57 @@ runs:
       run: npm ci --prefix ui --ignore-scripts
     - name: Check flow checker and UF documentation synchronization
       shell: sh
+      env:
+        UI_CHECK_MODE: ${{ inputs.mode }}
       run: |
-        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        if [ "$UI_CHECK_MODE" != prepare ]; then
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        fi
         node --test ui/scripts/flows-check.test.mjs
         node ui/scripts/flows-check.mjs --ci
     - name: Check types and unit tests
+      if: inputs.mode != 'browser'
       shell: sh
       run: |
         npm run check --prefix ui
         npm test --prefix ui
     - name: Build and test packed consumers
+      if: inputs.mode != 'browser'
       shell: sh
       run: |
         npm run build --prefix ui
         npm run test:consumers --prefix ui
+    - name: Bundle browser fixtures with React development checks
+      if: inputs.mode != 'browser'
+      shell: sh
+      run: npm run build:browser --prefix ui
+    - name: Upload browser fixtures
+      if: inputs.mode == 'prepare'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: workflow-ui-browser-fixtures
+        path: ui/.browser-artifacts/
+        include-hidden-files: true
+        if-no-files-found: error
+    - name: Download browser fixtures
+      if: inputs.mode == 'browser'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: workflow-ui-browser-fixtures
+        path: ui/.browser-artifacts
     - name: Run browser tests
+      if: inputs.mode != 'prepare'
       shell: sh
       env:
-        BROWSER: ${{ inputs.browser }}
-        WORKERS: ${{ inputs.workers }}
+        WORKFLOW_UI_PREBUILT: '1'
+        UI_BROWSER: ${{ inputs.browser }}
+        UI_WORKERS: ${{ inputs.workers }}
       run: |
-        set -- --project="$BROWSER"
-        if [ -n "$WORKERS" ]; then set -- "$@" --workers="$WORKERS"; fi
+        set -- --project="$UI_BROWSER"
+        if [ -n "$UI_WORKERS" ]; then set -- "$@" --workers="$UI_WORKERS"; fi
         npm run test:browser --prefix ui -- "$@"
     - name: Upload UI browser failure reports
-      if: failure()
+      if: failure() && inputs.mode != 'prepare'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: workflow-ui-${{ inputs.browser }}-failure
