@@ -21,6 +21,15 @@ def send(value):
     wire_out.flush()
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate dispatcher JSON key")
+        result[key] = value
+    return result
+
+
 def load():
     if sys.version_info < (3, 11):
         raise ValueError("Python 3.11+ is required")
@@ -32,7 +41,9 @@ def load():
     line = wire_in.buffer.readline(expected + 1)
     if len(line) != expected + 1 or not line.endswith(b"\n"):
         raise ValueError("invalid dispatcher capture envelope")
-    envelope = json.loads(line)
+    # Inspect decoded names at every depth before a dict can discard a member,
+    # and before importing or executing any captured developer code.
+    envelope = json.loads(line, object_pairs_hook=unique_object)
     manifest = envelope["manifest"]
     root = manifest["module_root"]
     entry = manifest["entrypoint"]
