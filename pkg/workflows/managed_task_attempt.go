@@ -142,7 +142,7 @@ func recordManagedTaskTerminal(ctx context.Context, tag managedTaskAdmission, re
 		if !bytes.Equal(a, b) {
 			return fmt.Errorf("managed conversation total differs from original responses")
 		}
-	} else if result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.322" {
+	} else if result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.332" {
 		return fmt.Errorf("SDK conversation lacks pinned native success")
 	}
 	result.Outputs, _ = redactValue(result.Outputs, secrets).(map[string]any)

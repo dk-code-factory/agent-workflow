@@ -497,5 +497,5 @@ await import(%q);`, trace, "file://"+bridge)
 	if report.Summary.InputTokens == nil || *report.Summary.InputTokens != 50 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 17 || !report.Summary.Complete {
 		t.Fatalf("SDK aggregate repeated/omitted original responses: %+v", report)
 	}
-	t.Logf("locked SDK .322 native2.1.322 capacity1 APIs3 child2 receipts4 original=%s Remaining0 usage50/17", original.ID)
+	t.Logf("locked SDK .332 native2.1.332 capacity1 APIs3 child2 receipts4 original=%s Remaining0 usage50/17", original.ID)
 }

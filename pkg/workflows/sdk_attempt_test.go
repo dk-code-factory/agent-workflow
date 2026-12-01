@@ -147,7 +147,7 @@ func TestManagedSDKTerminalRequiresOriginalPrivateCheckpointAndCurrentOwner(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := SessionResult{Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.322", SessionID: "session", Outputs: map[string]any{"text": "original", "cost_usd": float64(0), "usage": map[string]any{"input_tokens": 16, "output_tokens": 5}}}
+	result := SessionResult{Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", SessionID: "session", Outputs: map[string]any{"text": "original", "cost_usd": float64(0), "usage": map[string]any{"input_tokens": 16, "output_tokens": 5}}}
 	if err = CheckpointManagedSDKTerminal(ctx, result); err == nil {
 		t.Fatal("provider result installed its own checkpoint authority")
 	}

@@ -22,7 +22,7 @@ func TestNativeTaskReadOnlyAdmission(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(metadata), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(metadata, []byte(`{"version":"0.3.322"}`), 0600); err != nil {
+	if err := os.WriteFile(metadata, []byte(`{"version":"0.3.332"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	role := Agent{Provider: "claude-sdk", Bridge: filepath.Join(root, "bridge.mjs"), Tools: []string{"Read", "Bash", "Write", "WebFetch", "Grep", "Read"}}

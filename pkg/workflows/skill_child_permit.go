@@ -205,13 +205,13 @@ func (s *SQLiteStore) reconcileSkillChildCompletion(ctx context.Context, workerI
 	if err = completeSkillChildTx(ctx, tx, worker, message.ID); err != nil {
 		return err
 	}
-	outputs := map[string]any{"text": terminal["result"], "response": terminal["result"], "native_child_result": terminal, "native_parent_usage": terminal["usage"], "native_model_usage": terminal["modelUsage"], "usage": update.Usage, "usage_counter_basis": update.CounterBasis, "cost_usd": update.CostUSD, "provider": update.Provider, "model": update.Model, "session_id": worker.SessionID, "provider_version": "claude-agent-sdk@0.3.322", "provider_status": "success"}
+	outputs := map[string]any{"text": terminal["result"], "response": terminal["result"], "native_child_result": terminal, "native_parent_usage": terminal["usage"], "native_model_usage": terminal["modelUsage"], "usage": update.Usage, "usage_counter_basis": update.CounterBasis, "cost_usd": update.CostUSD, "provider": update.Provider, "model": update.Model, "session_id": worker.SessionID, "provider_version": "claude-agent-sdk@0.3.332", "provider_status": "success"}
 	if structured, ok := terminal["structured_output"]; ok {
 		outputs["structured"] = structured
 		data, _ := json.Marshal(structured)
 		outputs["text"], outputs["response"] = string(data), string(data)
 	}
-	message.Result = SessionResult{SessionID: worker.SessionID, Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.322", Outputs: outputs}
+	message.Result = SessionResult{SessionID: worker.SessionID, Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", Outputs: outputs}
 	encoded, _ := json.Marshal(message.Result)
 	if worker.MaxOutput > 0 && len(encoded) > worker.MaxOutput {
 		return fmt.Errorf("original native child recovered output exceeds retained limit")

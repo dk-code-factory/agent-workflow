@@ -101,8 +101,8 @@ the pinned SDK's `StructuredOutput` formatting tool. That tool returns the
 schema result; it does not execute commands or call application helpers.
 
 The initial supported profile is
-`claude-sdk@0.3.322/native-task-read-only-v1`, using the local Claude SDK runtime
-and its pinned Claude Code 2.1.322 controls. Codex, container execution, unknown
+`claude-sdk@0.3.332/native-task-read-only-v1`, using the local Claude SDK runtime
+and its bundled Claude Code 2.1.332 controls. Codex, container execution, unknown
 policy profiles, and supplied-skill combinations are rejected at admission.
 Structured output must set `repair-attempts: 0`; implicit formatting repair is
 not part of this policy. Omit the output contract when no structured result is
@@ -249,7 +249,7 @@ They cannot attach a skill to an existing session that began without one or
 change its admitted skill, workspace or model. Recovery revalidates pinned
 capabilities and original consumption evidence before claiming resumed work.
 
-The Claude profiles use the locked SDK 0.3.322 local runtime,
+The Claude profiles use the locked SDK 0.3.332 local runtime,
 with a pinned model, no broker grants, only existing native Read authority,
 and no user reasoning-effort override. Before releasing the
 prompt, the adapter requires the initialize acknowledgement and the selected
@@ -308,7 +308,7 @@ baseline. Missing or conflicting accounting retains known charges and prevents
 completion. A malformed cumulative receipt cannot lower already retained parent and child usage floors; those floors are added only above the original session baseline. Resource paths use the same canonical relative identity for parent and child admission. The engine holds its execution lease throughout this synchronous
 profile; it makes no broker-capacity release or general quiescence claim.
 
-The stock Codex 0.167.1 local profile requires a pinned model, empty skill
+The stock Codex 0.172.0 local profile requires a pinned model, empty skill
 arguments, the tested default/read-only sandbox setting and no reasoning-effort
 override. The sandbox setting does not establish nonmutating native execution.
 Each process registers the retained

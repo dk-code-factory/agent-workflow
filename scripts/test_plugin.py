@@ -243,7 +243,7 @@ class InstallerTests(unittest.TestCase):
     def fake_tools(self):
         tools = self.root / "tools"
         tools.mkdir(exist_ok=True)
-        for name, output in (("codex", "codex-cli 0.167.1"), ("gh", "--source-ref --source-digest --signer-digest --signer-workflow --bundle")):
+        for name, output in (("codex", "codex-cli 0.172.0"), ("gh", "--source-ref --source-digest --signer-digest --signer-workflow --bundle")):
             path = tools / name
             path.write_text("#!" + sys.executable + "\nprint(" + repr(output) + ")\n")
             path.chmod(0o755)

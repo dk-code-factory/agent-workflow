@@ -18,7 +18,7 @@ func admissionBridgeMetadata(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Dir(metadata), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(metadata, []byte(`{"version":"0.3.322"}`), 0644); err != nil {
+	if err := os.WriteFile(metadata, []byte(`{"version":"0.3.332"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	return filepath.Join(root, "bridge.mjs")

@@ -1011,7 +1011,7 @@ func TestManagedNativeEvidenceFreshSessionAndSDKLimit(t *testing.T) {
 	root := t.TempDir()
 	collector := newManagedNativeEvidence(t, root)
 	defer managedNativeCollectors.Delete(root)
-	result := workflows.SessionResult{SessionID: "actual", Status: workflows.RunStatusSucceeded, ProviderVersion: "claude-agent-sdk@0.3.322", Outputs: map[string]any{"text": "SECRET", "usage": map[string]any{"input_tokens": 48, "output_tokens": 15}, "unfiltered": "SECRET"}}
+	result := workflows.SessionResult{SessionID: "actual", Status: workflows.RunStatusSucceeded, ProviderVersion: "claude-agent-sdk@0.3.332", Outputs: map[string]any{"text": "SECRET", "usage": map[string]any{"input_tokens": 48, "output_tokens": 15}, "unfiltered": "SECRET"}}
 	req := workflows.SessionRequest{AgentRequest: workflows.AgentRequest{RunID: "run", InvocationID: "original", AgentID: "fixture", ParentWorkerID: "parent"}}
 	ctx := runtimeexec.WithBinding(t.Context(), runtimeexec.Binding{RunID: "run", LogicalID: "original", Generation: 2, Owner: "SECRET_OWNER"})
 	runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"fixture": {Provider: "claude-sdk", Execution: Execution{Image: "sha256:fixture"}}}}}

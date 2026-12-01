@@ -106,6 +106,9 @@ func (r *Runner) Preflight(ctx context.Context, ids []string) error {
 			expected := map[string]string{}
 			if a.Provider == "codex-app-server" {
 				expected["agent-workflow.codex-cli"] = CodexProtocolVersion
+				if a.ManagedBuild != nil {
+					expected["agent-workflow.codex-cli"] = ManagedCodexProtocolVersion
+				}
 			}
 			platform := ""
 			if a.ManagedBuild != nil {
