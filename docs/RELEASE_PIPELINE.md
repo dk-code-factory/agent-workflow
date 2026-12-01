@@ -77,6 +77,12 @@ with `-count=1`.
 Test discovery uses the race build to warm the compiler cache used by executing
 shards and includes any tests selected by the race build tag.
 Deterministic validation does not certify a provider.
+Manual pre-release validation defaults to two concurrent jobs per matrix, so
+large exploratory runs leave more runner capacity for PR feedback. Select
+`matrix_parallelism=1`, `2`, `4` or `8` when dispatching to change that limit.
+A newer manual run on the same ref supersedes its older manual run. These limits
+and cancellation apply only to `workflow_dispatch`; tag-driven release checks
+retain full matrix concurrency and keep their original non-canceling behavior.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.
 
