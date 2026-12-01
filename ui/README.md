@@ -256,11 +256,20 @@ and mandatory release [pre-release workflow](../.github/workflows/pre-release.ym
 runs Chromium, Firefox, and WebKit in parallel. Both workflows use the official
 Playwright image with browsers and system libraries preinstalled. Keep its version
 in `.github/workflows/test.yml` and `.github/workflows/pre-release.yml` aligned
-with `@playwright/test` in `ui/package-lock.json` when updating Playwright. Every
-browser job runs the flow gate, unit and type checks, builds the package and
-consumer fixtures, and runs its complete browser project. `Required` waits for
-Chromium in regular CI; `Pre-release Required` waits for all three browsers and
-the full native/runtime suite before release builds and publication.
+with `@playwright/test` in `ui/package-lock.json` when updating Playwright. Regular
+CI runs the flow gate, unit and type checks, builds the package and consumer
+fixtures, and runs the complete Chromium project. Pre-release prepares those
+checks and builds once, bundles all browser fixture pages, and shares that
+immutable artifact across the three browser projects. Each browser job still
+runs the flow gate. The bundled fixtures retain React development and StrictMode
+checks. `Required` waits for Chromium in regular CI; `Pre-release Required` waits
+for preparation, all three browsers and the full native/runtime suite before
+release builds and publication.
+
+To reproduce the prepared browser path locally, run `npm run build`,
+`npm run test:consumers`, and `npm run build:browser` in `ui`, then run
+`WORKFLOW_UI_PREBUILT=1 npm run test:browser`. Ordinary development and
+`make ui-pr-check` continue to use the Vite development server without builds.
 
 ## Required flow gate
 

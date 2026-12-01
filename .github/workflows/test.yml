@@ -195,7 +195,11 @@ jobs:
         run: |
           npm run build --prefix ui
           npm run test:consumers --prefix ui
+      - name: Bundle browser fixtures with React development checks
+        run: npm run build:browser --prefix ui
       - name: Run browser tests
+        env:
+          WORKFLOW_UI_PREBUILT: '1'
         run: npm run test:browser --prefix ui -- --project=chromium --workers=4
       - name: Upload UI browser failure reports
         if: failure()

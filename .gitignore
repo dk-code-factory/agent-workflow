@@ -6,6 +6,7 @@ node_modules/
 __pycache__/
 /ui/dist/
 /ui/.consumer-artifacts/
+/ui/.browser-artifacts/
 /ui/consumers/*/dist/
 /ui/test-results/
 /ui/playwright-report/
