@@ -127,33 +127,28 @@ func (s *SQLiteStore) nativePlanFamilyHeadersAt(ctx context.Context, tx *sql.Tx,
 			return false, nil
 		}
 	}
-	marker, _, err := s.scanNativePlanFamilyHeaders(ctx, tx, origin, func(id string, marker bool) {
-		if cache.entries == nil || len(cache.entries) >= maxNativePlanHeaderCacheEntries {
-			cache.entries = make(map[[sha256.Size]byte]bool)
-		}
-		cache.entries[sha256.Sum256([]byte(id))] = marker
-	})
+	marker, _, err := s.scanNativePlanFamilyHeaders(ctx, tx, origin, cache.retain)
 	return marker, err
 }
 
 // Hooks read only column zero. Unexpected/reordered schemas retain the complete
 // write-counter fast path instead of trusting an unrelated value as the run ID.
 func nativePlanHeaderKeyColumn(ctx context.Context, tx *sql.Tx) (bool, error) {
-	rows, err := tx.QueryContext(ctx, "PRAGMA main.table_info('runs')")
+	rows, err := tx.QueryContext(ctx, "PRAGMA main.table_xinfo('runs')")
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	valid := false
 	for rows.Next() {
-		var cid, notNull, primary int
+		var cid, notNull, primary, hidden int
 		var name, kind string
 		var defaultValue any
-		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary, &hidden); err != nil {
 			return false, err
 		}
 		if cid == 0 {
-			valid = name == "id" && strings.EqualFold(kind, "TEXT") && primary == 1
+			valid = name == "id" && strings.EqualFold(kind, "TEXT") && primary == 1 && hidden == 0
 		} else if primary != 0 {
 			valid = false
 		}
@@ -170,6 +165,9 @@ func (s *SQLiteStore) readNativePlanFamilyHeaders(ctx context.Context, tx *sql.T
 	}
 	defer rows.Close()
 	cache := &s.nativePlanReads
+	var missing []string
+	knownMarker := false
+	const maxIndividualReads = 16
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -181,33 +179,56 @@ func (s *SQLiteStore) readNativePlanFamilyHeaders(ctx context.Context, tx *sql.T
 		key := sha256.Sum256([]byte(id))
 		marker, found := cache.entries[key]
 		if !found {
-			payload, err := tx.QueryContext(ctx, "SELECT record,snapshot FROM main.runs WHERE id=?", id)
-			if err != nil {
-				return false, err
+			missing = append(missing, id)
+			if len(missing) > maxIndividualReads {
+				break
 			}
-			if !payload.Next() {
-				err := errors.Join(payload.Err(), sql.ErrNoRows, payload.Close())
-				return false, err
-			}
-			var record, snapshot sql.RawBytes
-			if err := payload.Scan(&record, &snapshot); err != nil {
-				payload.Close()
-				return false, err
-			}
-			marker, err = s.nativePlanHeaders.classify(ctx, id, record, snapshot)
-			if err := errors.Join(err, payload.Close()); err != nil {
-				return false, err
-			}
-			if cache.entries == nil || len(cache.entries) >= maxNativePlanHeaderCacheEntries {
-				cache.entries = make(map[[sha256.Size]byte]bool)
-			}
-			cache.entries[key] = marker
 		}
+		if marker {
+			knownMarker = true
+			break
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close(), ctx.Err()); err != nil {
+		return false, err
+	}
+	// Cold/evicted families use one streaming query rather than a separate
+	// statement per sibling. The pending-ID list has a fixed small bound.
+	if len(missing) > maxIndividualReads {
+		marker, _, err := s.scanNativePlanFamilyHeaders(ctx, tx, origin, cache.retain)
+		return marker, err
+	}
+	for _, id := range missing {
+		payload, err := tx.QueryContext(ctx, "SELECT record,snapshot FROM main.runs WHERE id=?", id)
+		if err != nil {
+			return false, err
+		}
+		if !payload.Next() {
+			return false, errors.Join(payload.Err(), sql.ErrNoRows, payload.Close())
+		}
+		var record, snapshot sql.RawBytes
+		if err := payload.Scan(&record, &snapshot); err != nil {
+			payload.Close()
+			return false, err
+		}
+		marker, err := s.nativePlanHeaders.classify(ctx, id, record, snapshot)
+		if err := errors.Join(err, payload.Close()); err != nil {
+			return false, err
+		}
+		cache.retain(id, marker)
 		if marker {
 			return true, nil
 		}
 	}
-	return false, errors.Join(rows.Err(), ctx.Err())
+	return knownMarker, ctx.Err()
+}
+
+// The caller holds c.mu. Payloads and unbounded identifiers are never retained.
+func (c *nativePlanHeaderReadCache) retain(id string, marker bool) {
+	if c.entries == nil || len(c.entries) >= maxNativePlanHeaderCacheEntries {
+		c.entries = make(map[[sha256.Size]byte]bool)
+	}
+	c.entries[sha256.Sum256([]byte(id))] = marker
 }
 
 const nativePlanHeaderReadThreshold = 1 << 20

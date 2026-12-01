@@ -155,23 +155,27 @@ func TestNativePlanHeaderReadsRecheckRolledBackDelete(t *testing.T) {
 }
 
 func TestNativePlanHeaderReadsFallbackForReorderedColumns(t *testing.T) {
-	store := taskStateStore(t)
-	// Inspection must still read a table with a different layout. Column zero
-	// is deliberately unrelated to its primary key, so hook IDs cannot be used.
-	if _, err := store.db.Exec(`PRAGMA foreign_keys=OFF; ALTER TABLE runs RENAME TO original_runs;
-		CREATE TABLE runs(padding TEXT, id TEXT PRIMARY KEY, origin_id TEXT, record BLOB, snapshot BLOB)`); err != nil {
-		t.Fatal(err)
-	}
-	origin := randomID()
-	if _, err := store.db.Exec("INSERT INTO runs VALUES(?,?,?,?,?)", "different", origin, origin, []byte(`{"padding":"`+strings.Repeat("x", 1<<20)+`"}`), []byte(`{}`)); err != nil {
-		t.Fatal(err)
-	}
-	warmHeaderReads(t, store, origin)
-	if _, err := store.db.Exec("UPDATE runs SET record=? WHERE id=?", []byte(`{"native_plan_sha":null}`), origin); err != nil {
-		t.Fatal(err)
-	}
-	if marker, err := store.nativePlanFamilyHasMarkers(t.Context(), origin); err != nil || !marker {
-		t.Fatal("reordered schema reused a classification for the wrong column", marker, err)
+	for _, padding := range []string{"padding TEXT", "padding TEXT GENERATED ALWAYS AS ('different') STORED", "padding TEXT GENERATED ALWAYS AS ('different') VIRTUAL"} {
+		t.Run(padding, func(t *testing.T) {
+			store := taskStateStore(t)
+			// Generated columns can be omitted and renumbered by table_info. Hooks
+			// use the physical column order, which must still identify the run ID.
+			if _, err := store.db.Exec(`PRAGMA foreign_keys=OFF; ALTER TABLE runs RENAME TO original_runs;
+    CREATE TABLE runs(` + padding + `, id TEXT PRIMARY KEY, origin_id TEXT, record BLOB, snapshot BLOB)`); err != nil {
+				t.Fatal(err)
+			}
+			origin := randomID()
+			if _, err := store.db.Exec("INSERT INTO runs(id,origin_id,record,snapshot) VALUES(?,?,?,?)", origin, origin, []byte(`{"padding":"`+strings.Repeat("x", 1<<20)+`"}`), []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			warmHeaderReads(t, store, origin)
+			if _, err := store.db.Exec("UPDATE runs SET record=? WHERE id=?", []byte(`{"native_plan_sha":null}`), origin); err != nil {
+				t.Fatal(err)
+			}
+			if marker, err := store.nativePlanFamilyHasMarkers(t.Context(), origin); err != nil || !marker {
+				t.Fatal("reordered schema reused a classification for the wrong column", marker, err)
+			}
+		})
 	}
 }
 
