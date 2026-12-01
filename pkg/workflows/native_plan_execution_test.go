@@ -260,11 +260,13 @@ func (r *boundExecutionEngine) RunTurn(ctx context.Context, q SessionRequest, em
 	return (nativeFixtureRunner{AgentRunner: r}).RunTurn(ctx, q, emit)
 }
 
-func TestNativeBoundLargeRepeatedDefinitionChildRecoveryAndCachedOutput(t *testing.T) {
-	e, store, engine, boundary, _ := boundExecutionFixture(t)
+// Keep near-limit persistence coverage separate from the repeated worker and
+// recovery lifecycle. Both use the same four-occurrence captured definition.
+func repeatedDefinitionPlan(t *testing.T, e *Executor, engine *boundExecutionEngine, padding int) (*NativePlanExecution, int) {
+	t.Helper()
 	root := []byte("jobs: {call: {uses: workflows/child.yml}, tail: {needs: call, steps: [{run: never-live, shell: sh}]}}\n")
 	child := []byte("on: {workflow_call: {}}\njobs: {review: {steps: [" + strings.TrimSuffix(strings.Repeat("{uses: agent/run, with: {agent: review.yaml, prompt: Review}},", 4), ",") + "]}}\n")
-	definition := []byte("name: review\ndescription: Large retained definition\ninstructions: " + strings.Repeat("x", 900<<10) + "\n")
+	definition := []byte("name: review\ndescription: Large retained definition\ninstructions: " + strings.Repeat("x", padding) + "\n")
 	capture, err := CaptureNativePlan(t.Context(), []NativePlanSource{
 		{Classification: "nonsecret", Input: AssetInput{Path: "workflows/main.yml", Mode: 0644, Data: root}},
 		{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: child}},
@@ -275,12 +277,54 @@ func TestNativeBoundLargeRepeatedDefinitionChildRecoveryAndCachedOutput(t *testi
 	}
 	engine.source = capture.Record().Identity
 	bound := &NativePlanExecution{ExpectedIdentity: engine.source, Entry: "workflows/main.yml", Capture: capture, Engine: json.RawMessage(`{"fixture":"actual-boundary"}`)}
+	return bound, len(definition)
+}
+
+func TestNativeBoundLargeRepeatedDefinitionCheckpoint(t *testing.T) {
+	e, store, engine, boundary, _ := boundExecutionFixture(t)
+	bound, definitionBytes := repeatedDefinitionPlan(t, e, engine, 900<<10)
+	run, err := e.Prepare(t.Context(), RunRequest{Ref: bound.Entry, NativePlan: bound})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, snap, err := store.Load(t.Context(), run.ID)
+	if err != nil {
+		t.Fatal("large captured checkpoint did not restore and verify", err)
+	}
+	var raw []byte
+	if err := store.db.QueryRow("SELECT snapshot FROM runs WHERE id=?", run.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 4*definitionBytes {
+		t.Fatal("retention expanded repeated large definition", len(raw), definitionBytes)
+	}
+	steps := snap.Definitions["workflows/child.yml"].Jobs["review"].Steps
+	if len(steps) != 4 {
+		t.Fatal("lost repeated large definitions", len(steps))
+	}
+	for _, step := range steps {
+		if step.Definition.Model != "fixture-model" || step.Definition.DeveloperInstructions != strings.Repeat("x", 900<<10) || len(step.Definition.Bytes) != definitionBytes {
+			t.Fatal("large captured definition changed on restoration")
+		}
+	}
+	steps[0].Definition.Model = "changed"
+	if steps[1].Definition.Model != "fixture-model" {
+		t.Fatal("large occurrence controls aliased")
+	}
+	if engine.nativeCalls.Load() != 0 || boundary.calls != 0 {
+		t.Fatal("checkpoint preparation dispatched work")
+	}
+}
+
+func TestNativeBoundRepeatedDefinitionChildRecoveryAndCachedOutput(t *testing.T) {
+	e, store, engine, boundary, _ := boundExecutionFixture(t)
+	bound, definitionBytes := repeatedDefinitionPlan(t, e, engine, 32<<10)
 	slots := make(chan struct{}, 4)
 	capacity := &Capacity{Slots: slots}
 	workers := &WorkerManager{Store: store, Slots: slots, Capacity: capacity, Factory: func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
 		return engine, nil, nil, nil
 	}}
-	if err = workers.Init(t.Context()); err != nil {
+	if err := workers.Init(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	serveWorkers(t, workers)
@@ -302,8 +346,8 @@ func TestNativeBoundLargeRepeatedDefinitionChildRecoveryAndCachedOutput(t *testi
 	if err = store.db.QueryRow("SELECT snapshot FROM runs WHERE id=?", childID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) > 4*len(definition) {
-		t.Fatal("retention expanded repeated definition", len(raw), len(definition))
+	if len(raw) > 4*definitionBytes {
+		t.Fatal("retention expanded repeated definition", len(raw), definitionBytes)
 	}
 	steps := snap.Definitions["workflows/child.yml"].Jobs["review"].Steps
 	if steps[0].Definition == steps[1].Definition || steps[0].Definition.Model != "fixture-model" {
