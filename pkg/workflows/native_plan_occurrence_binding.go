@@ -172,6 +172,16 @@ func (v *NativePlanEnvelopeSnapshotVerifier) Verify(ctx context.Context, run Run
 	return v.verifySources(ctx, run, snap)
 }
 
+// VerifyAdmission is the source-only initial comparison. A fresh root has no
+// retained asset authority yet; it cannot be used in place of Verify on Load.
+// The actual engine must separately bind its identity, role and execution policy.
+func (v *NativePlanEnvelopeSnapshotVerifier) VerifyAdmission(ctx context.Context, run Run, snap Snapshot) error {
+	if v == nil || ctx.Err() != nil || run.ID != v.origin || run.OriginID != v.origin || snap.NativePlan == nil || snap.NativePlan.Source != nil || snap.NativePlan.Record != nil || snap.NativePlan.Occurrence != nil {
+		return nativePlanInvalid()
+	}
+	return v.verifySources(ctx, run, snap)
+}
+
 // normalizeEnvelopeDefinitions removes only fields produced by ordinary
 // runtime admission. Their exact values remain independently bound by the
 // occurrence witness and verified by existing container/helper recovery gates.

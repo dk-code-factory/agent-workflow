@@ -42,6 +42,17 @@ func (r *envelopeExecutionEngine) VerifyNativePlan(ctx context.Context, c *Nativ
 	}
 	return c.VerifyEnvelopeSnapshot(ctx, "workflows/main.yml", run, snap, controls)
 }
+func (r *envelopeExecutionEngine) VerifyNativePlanAdmission(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, run Run, snap Snapshot) error {
+	controls, _, _, err := r.NativePlanControls(ctx, c, raw)
+	if err != nil || run.NativePlanSHA != r.source || snap.NativePlan == nil || snap.NativePlan.SHA256 != r.source {
+		return nativePlanInvalid()
+	}
+	projection, err := c.PrepareEnvelopeSnapshotVerification(ctx, "workflows/main.yml", run.OriginID, controls)
+	if err != nil {
+		return err
+	}
+	return projection.VerifyAdmission(ctx, run, snap)
+}
 func (b *boundCommandBoundary) NativePlanBoundaryIdentity() string {
 	return "deterministic-command-fixture-v1"
 }

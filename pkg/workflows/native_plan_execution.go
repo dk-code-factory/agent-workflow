@@ -25,6 +25,14 @@ type NativePlanEngine interface {
 	NativePlanControls(context.Context, *NativePlanCapture, json.RawMessage) (NativePlanStructuralControls, json.RawMessage, runtimeexec.Policy, error)
 }
 
+// NativePlanAdmissionVerifier compares a fresh source-only envelope before
+// setup. It must verify actual engine identity/configuration and every supplied
+// control without requiring retained witnesses or runtime-produced contracts.
+// Retained verification remains separate and always requires its owned witness.
+type NativePlanAdmissionVerifier interface {
+	VerifyNativePlanAdmission(context.Context, *NativePlanCapture, json.RawMessage, Run, Snapshot) error
+}
+
 type executorPlanVerifier struct {
 	executor *Executor
 	engine   NativePlanEngine
@@ -35,6 +43,17 @@ func (v executorPlanVerifier) VerifyNativePlan(ctx context.Context, capture *Nat
 		return nativePlanInvalid()
 	}
 	return v.engine.VerifyNativePlan(ctx, capture, raw, run, snap)
+}
+
+func (v executorPlanVerifier) VerifyNativePlanAdmission(ctx context.Context, capture *NativePlanCapture, raw json.RawMessage, run Run, snap Snapshot) error {
+	if v.executor.checkCapturedNativePlanEnvelope(capture) != nil {
+		return nativePlanInvalid()
+	}
+	admission, ok := v.engine.(NativePlanAdmissionVerifier)
+	if !ok {
+		return nativePlanInvalid()
+	}
+	return admission.VerifyNativePlanAdmission(ctx, capture, raw, run, snap)
 }
 
 func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, origin string) (NativePlanVerifier, error) {
@@ -235,8 +254,9 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	}
 	run := Run{Version: 1, ID: origin, OriginID: origin, WorkflowRef: req.Ref, NativePlanSHA: bound.ExpectedIdentity}
 	if bound.Capture.selection.Envelope != nil {
-		if err = bound.Capture.verifyEnvelopeSources(ctx, bound.Entry, run, snap, controls); err != nil {
-			return err
+		admission, ok := engine.(NativePlanAdmissionVerifier)
+		if !ok || admission.VerifyNativePlanAdmission(ctx, bound.Capture, bound.Engine, run, snap) != nil {
+			return nativePlanInvalid()
 		}
 	} else if err = engine.VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
 		return nativePlanInvalid()
@@ -248,7 +268,12 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	store.configureNativePlanVerifier(executorPlanVerifier{executor: e, engine: engine})
 	// An existing controller's configured engine must agree too; a new request
 	// cannot replace its trusted verification policy.
-	if bound.Capture.selection.Envelope == nil {
+	if bound.Capture.selection.Envelope != nil {
+		admission, ok := store.nativePlanVerifier().(NativePlanAdmissionVerifier)
+		if !ok || admission.VerifyNativePlanAdmission(ctx, bound.Capture, bound.Engine, run, snap) != nil {
+			return nativePlanInvalid()
+		}
+	} else {
 		if err = store.nativePlanVerifier().VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
 			return nativePlanInvalid()
 		}

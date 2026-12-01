@@ -231,6 +231,25 @@ func (r *Runner) VerifyNativePlan(ctx context.Context, source *workflows.NativeP
 	return verifier.VerifyNativePlan(ctx, source, raw, run, snap)
 }
 
+// VerifyNativePlanAdmission checks the actual engine's complete pure envelope
+// before pinning, discovery, prerequisites or owned asset staging. Runtime
+// implementation contracts and occurrence witnesses do not exist at this gate.
+func (r *Runner) VerifyNativePlanAdmission(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
+	capture, err := restorePlanVerification(ctx, source, raw)
+	if err != nil || capture.request.Envelope == nil || run.NativePlanSHA != capture.identity || snap.NativePlan == nil || snap.NativePlan.SHA256 != capture.identity {
+		return invalidPlanVerification()
+	}
+	controls, roles, policy, err := r.NativePlanControls(ctx, source, raw)
+	if err != nil || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
+		return invalidPlanVerification()
+	}
+	projection, err := source.PrepareEnvelopeSnapshotVerification(ctx, capture.request.Workflow, run.OriginID, controls)
+	if err != nil {
+		return err
+	}
+	return projection.VerifyAdmission(ctx, run, snap)
+}
+
 // PrepareNativePlanVerification never caches across captures or store reads.
 // One complete pure source projection serves the independently checked members.
 func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, origin string) (workflows.NativePlanVerifier, error) {

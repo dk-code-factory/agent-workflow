@@ -269,6 +269,16 @@ Complete declared role/configuration fields are preserved and compared, includin
 unused roles; no field is cleared to force equality. Configured authentication
 references remain symbolic until ordinary runtime admission.
 
+Fresh envelopes require the actual engine's separate
+`NativePlanAdmissionVerifier.VerifyNativePlanAdmission` comparison. It checks
+the expected identity and complete source/configuration/role/execution controls
+before runtime setup or asset staging. The store's once-installed verifier must
+independently accept that same initial comparison; a new executor cannot replace
+its policy. This initial gate has no physical witness or runtime helper contract
+yet and grants no retained authority. Embedding engines without this gate reject
+fresh envelopes. Retained verification still requires the independently owned
+occurrence witness and complete runtime contracts before reuse or effects.
+
 Before durable admission, the engine installs the exact root plan marker and
 retains source and comparison records in the existing owned `AssetBundle` v1
 contract. Child invocations inherit that root binding, actual call coordinate,
@@ -412,6 +422,7 @@ engine, provider/login, network containment or publication conformance claim.
 | Current executor workspace binds Resume/retry before factories or effects, retaining completed/uncertain identities in both static and envelope paths | `TestNativeBoundChangedExecutorWorkspaceRejectsResumeAndRetryBeforeEffects`, `TestNativeExecutionActualEnvelopeRejectsChangedExecutorWorkspaceBeforeFactory` |
 | Pending controls cannot bypass resolvable sibling or request-wide construction limits; repeated inspection is stable | `TestInspectPlanPendingControlsCannotHideResolvableSiblingBudgets`, `TestInspectPlanPendingControlsRetainRequestWideBudget` |
 | Actual clirunner prepares shared source projection once per pass while independently checking physical members | `TestNativeExecutionActualEnvelopePreparedProjectionDoesNotCopySourcesPerMember` (allocation bound), `TestNativeExecutionActualEnvelopePreparedProjectionPreservesIndependentChecks` |
+| Wrong expected identity or incompatible installed store engine/boundary rejects Run/Prepare before setup or persistence | `TestNativeEnvelopeInitialAdmissionRejectsBeforeSetupAndPersistence`, `TestNativeExecutionActualInitialEnvelopeAdmissionRejectsBeforeSetup`; compatible installed envelopes remain readable through the installed policy |
 
 Installed dispatcher composition and its controller result/gate fixtures are a
 separate consumer of this contract; see the dispatcher bridge documentation.
