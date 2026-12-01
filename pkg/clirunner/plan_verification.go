@@ -184,9 +184,35 @@ func BindNativePlan(ctx context.Context, request PlanAdmissionRequest, expected 
 // NativePlanControls derives the exact pure projection while comparing this
 // actual runner's complete configuration, before any pinning or discovery.
 func (r *Runner) NativePlanControls(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage) (workflows.NativePlanStructuralControls, json.RawMessage, runtimeexec.Policy, error) {
-	var controls workflows.NativePlanStructuralControls
 	capture, err := restorePlanVerification(ctx, source, raw)
-	if err != nil || r == nil || r.Workspace != capture.request.Workspace {
+	if err != nil {
+		return workflows.NativePlanStructuralControls{}, nil, runtimeexec.Policy{}, err
+	}
+	return r.nativePlanControls(capture)
+}
+
+// AdmitNativePlanOccurrence is only the imminent control comparison. The
+// executor must independently verify the complete fresh owned family before
+// entering this dispatch. Re-read just config/instructions from the immutable
+// capture and compare the current runner; never recapture unrelated resources
+// or retain a successful comparison across effects.
+func (r *Runner) AdmitNativePlanOccurrence(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, request workflows.AgentRequest) (workflows.AgentRequest, error) {
+	record, err := decodePlanVerificationRecord(raw)
+	if err != nil || ctx.Err() != nil || source == nil || !recordedPlanEngine() || !reflect.DeepEqual(record.Build, buildinfo.Metadata()) || record.SourceSHA256 != source.Identity() {
+		return request, invalidPlanVerification()
+	}
+	selection := source.Selection()
+	capture := &capturedPlan{sources: source, request: PlanAdmissionRequest{Config: record.Config, Workflow: record.Workflow, Workspace: selection.Workspace, Envelope: selection.Envelope}}
+	controls, _, _, err := r.nativePlanControls(capture)
+	if err != nil {
+		return request, err
+	}
+	return controls.Occurrence(request)
+}
+
+func (r *Runner) nativePlanControls(capture *capturedPlan) (workflows.NativePlanStructuralControls, json.RawMessage, runtimeexec.Policy, error) {
+	var controls workflows.NativePlanStructuralControls
+	if r == nil || r.Workspace != capture.request.Workspace {
 		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
 	}
 	original, err := capture.executionConfig()
@@ -239,7 +265,7 @@ func (r *Runner) VerifyNativePlanAdmission(ctx context.Context, source *workflow
 	if err != nil || capture.request.Envelope == nil || run.NativePlanSHA != capture.identity || snap.NativePlan == nil || snap.NativePlan.SHA256 != capture.identity {
 		return invalidPlanVerification()
 	}
-	controls, roles, policy, err := r.NativePlanControls(ctx, source, raw)
+	controls, roles, policy, err := r.nativePlanControls(capture)
 	if err != nil || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
 		return invalidPlanVerification()
 	}
@@ -257,7 +283,16 @@ func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *work
 	if err != nil {
 		return nil, invalidPlanVerification()
 	}
-	controls, roles, policy, err := r.NativePlanControls(ctx, source, raw)
+	controls, roles, policy, err := r.nativePlanControls(capture)
+	if err != nil {
+		return nil, err
+	}
+	// This supported envelope excludes network runtime pins. PinPolicy here
+	// only derives the ordinary local UID/GID defaults; it performs no probes.
+	if policy.NetworkRuntime != "" || policy.Network != nil {
+		return nil, invalidPlanVerification()
+	}
+	policy, err = runtimeexec.PinPolicy(ctx, policy)
 	if err != nil {
 		return nil, err
 	}

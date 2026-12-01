@@ -158,3 +158,46 @@ func TestNativeEnvelopePendingModelCannotAdmitChecklist(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeEnvelopePendingModelCannotHideInvalidTurns(t *testing.T) {
+	for _, mode := range []string{"run", "prepare"} {
+		t.Run(mode, func(t *testing.T) {
+			source := "on: {workflow_call: {inputs: {turns: {type: number, default: 4.5}}}}\njobs: {work: {steps: [{id: previous, run: fixture-command, shell: sh}, {id: native, uses: agent/run, with: {agent: reviewer.yaml, prompt: Inspect, model: '${{ steps.previous.outputs.model }}', turns: '${{ inputs.turns }}'}}]}}"
+			workflow, err := Parse([]byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Validate(workflow); err != nil {
+				t.Fatal("fixture turns must be valid ordinary workflow syntax", err)
+			}
+			e, store, engine, _, req := envelopeBoundFixture(t, source, "")
+			observed := &initialEnvelopeEngine{envelopeExecutionEngine: engine}
+			boundary := &initialEnvelopeBoundary{identity: "deterministic-command-fixture-v1"}
+			e.Agents, e.Boundary = observed, boundary
+			if plan, err := req.NativePlan.Capture.Inspect(t.Context(), req.Ref); err == nil {
+				for _, task := range plan.Tasks {
+					if task.Pending || task.Reason == "" {
+						t.Fatal("unsupported turns received pending authority", task)
+					}
+				}
+			}
+			var run *Run
+			err = nil
+			if mode == "run" {
+				run, err = e.Run(t.Context(), req)
+			} else {
+				run, err = e.Prepare(t.Context(), req)
+			}
+			if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent != 0 {
+				t.Fatal("pending turns reached setup or dispatch", run, err, observed, boundary)
+			}
+			var runs, assets int
+			if err := store.db.QueryRowContext(t.Context(), "SELECT count(*) FROM runs").Scan(&runs); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.db.QueryRowContext(t.Context(), "SELECT count(*) FROM helper_assets").Scan(&assets); err != nil || runs != 0 || assets != 0 {
+				t.Fatal("unsupported turns persisted admission", runs, assets, err)
+			}
+		})
+	}
+}

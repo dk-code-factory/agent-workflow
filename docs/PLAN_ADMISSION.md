@@ -60,7 +60,9 @@ independent rejection of a declared unsupported control.
 Control construction uses lexical key order and one request-wide allowance.
 An unresolved runtime control stays pending while independently resolvable
 siblings are still checked and charged; it cannot hide an over-budget sibling
-or reset the allowance for later occurrences.
+or reset the allowance for later occurrences. Known siblings also pass their
+ordinary semantic checks before pending evidence is returned: a runtime model
+cannot conceal an already-resolved fractional, zero or overflowing turns value.
 
 `selected_role`, `selected_runtime` and `role_selection` explicitly identify the
 configured default serving every occurrence. `InspectPlanRuntime` exposes that
@@ -385,6 +387,10 @@ snapshot digest. Reopening verifies the witness's files and independent journal
 links as well as the captured source projection. Runtime-derived implementation
 fields are compared through this witness and their existing runtime/helper
 recovery checks, rather than being accepted as authored source.
+For container command policies, retained comparison derives the same effective
+UID/GID defaults as ordinary admission. Omitted identities are not compared to
+the pinned pointers as if those were authored changes. Different effective
+identities still reject; pure inspection does not probe a container runtime.
 
 Each family verification freshly restores the shared source and comparison
 record, then prepares one source-derived envelope projection, including helper
@@ -404,6 +410,15 @@ The leaf dispatcher does not repeat the declared step's family read. Lifecycle
 children perform their own fresh check at each later effect boundary. No
 verification result authorizes a later step: source/witness/journal corruption
 and current-engine changes are checked again before the next effect.
+
+Native dispatch separately compares the imminent resolved occurrence against
+the current runner's complete captured configuration, selected runtime role,
+grants, model and workspace controls. This partial check reads only the config
+and instruction resources from the immutable capture; it does not recapture
+unrelated source buffers. The complete owned-family check still runs freshly
+at each declared or lifecycle effect, and neither comparison caches successful
+admission across effects. Capture identity and detached selection views provide
+comparison data without exporting mutable source aliases or granting authority.
 
 Reusable children must match a captured source edge and original physical
 coordinate. Ordered items additionally require the exact committed iteration
@@ -440,6 +455,9 @@ engine, provider/login, network containment or publication conformance claim.
 | Actual clirunner prepares shared source projection once per pass while independently checking physical members | `TestNativeExecutionActualEnvelopePreparedProjectionDoesNotCopySourcesPerMember` (allocation bound), `TestNativeExecutionActualEnvelopePreparedProjectionPreservesIndependentChecks` |
 | Wrong expected identity or incompatible installed store engine/boundary rejects Run/Prepare before setup or persistence | `TestNativeEnvelopeInitialAdmissionRejectsBeforeSetupAndPersistence`, `TestNativeExecutionActualInitialEnvelopeAdmissionRejectsBeforeSetup`; compatible installed envelopes remain readable through the installed policy |
 | A runtime-pending model cannot admit an unsupported checklist | `TestNativeEnvelopePendingModelCannotAdmitChecklist` (ordinary-valid syntax, Run/Prepare before-effects rejection), `TestNativeExecutionActualPendingChecklistRejectsInspectAndBind` |
+| Pending controls cannot hide independently known invalid turns; valid dynamic siblings remain supported | `TestNativeEnvelopePendingModelCannotHideInvalidTurns` (Run/Prepare before setup/effects/state), `TestNativeExecutionActualPendingControlValidatesKnownSiblings` (repeated actual inspect/bind, fractional/zero/overflow rejection and valid integer pending binding) |
+| Omitted or partially supplied container UID/GID retain exact ordinary effective identity through Run/Prepare, Resume and retry | `TestNativeExecutionActualContainerDefaultIdentitySurvivesRecovery` (local metadata executable, no inspection probes, changed effective identity with renewed witness refuses) |
+| Actual native dispatch does not copy unrelated captured buffers and rechecks current controls at every dispatch | `TestNativeExecutionActualNativeDispatchAvoidsResourceCopies` (real Runner gate, actual SQLite/workers, three deterministic native turns, 4 MiB resource allocation bound, changed current model/tools/runtime/grants/workspace and between-turn controls, completed retry reuse) |
 | Replacement current runner configuration/tools/runtime rejects Resume/retry before captured role restoration, preserving queued/completed/uncertain admissions | `TestNativeExecutionActualReplacementRunnerRejectsBeforeRestoreOrQueue`, `TestNativeExecutionActualStaticReplacementRunnerRejectsBeforeRestore`; unchanged replacement configurations continue/reuse valid work |
 | Real multi-step effect path performs one fresh source restoration per later step, without trusting earlier verification | `TestNativeExecutionActualEffectPathRestoresCaptureOncePerStep` (Linux file-open counts), `TestNativeExecutionActualSourceCorruptionBetweenEffectsRejects`, `TestNativeExecutionActualCurrentEngineChangeBetweenEffectsRejects` (ordinary and lifecycle boundaries) |
 

@@ -110,6 +110,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	// rules; output contracts remain static and independently budgeted.
 	rendered := make(map[string]any, len(step.With))
 	pending := false
+	pendingKeys := map[string]bool{}
 	for _, key := range nativePlanKeys(step.With) {
 		value := step.With[key]
 		if key == "agent" || key == "skill" || key == "output" {
@@ -126,6 +127,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 				// sibling construction. Keep charging this request's shared
 				// allowance in stable key order before returning pending evidence.
 				pending = true
+				pendingKeys[key] = true
 				continue
 			}
 			if nativePlanCredentialMaterial(value) {
@@ -133,9 +135,6 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 			}
 		}
 		rendered[key] = value
-	}
-	if pending {
-		return NativePlanTask{Reason: "unresolved_parameters", Pending: true}
 	}
 	step.With = rendered
 	if definition == nil {
@@ -146,7 +145,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		}
 	}
 	prompt, err := agentTaskMessage(step.With)
-	if err != nil {
+	if err != nil && !pendingKeys["prompt"] && !pendingKeys["message"] {
 		return unresolved("invalid_prompt_controls")
 	}
 	if _, err := AgentTaskPrompt(prompt, step.With["input"]); err != nil {
@@ -196,6 +195,11 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	task.Turns, err = agentTaskTurns(step.With["turns"])
 	if err != nil {
 		return unresolved("invalid_turn_controls")
+	}
+	// Unknown supported values grant only pending evidence after every known
+	// sibling has passed its ordinary semantic validation and shared budgets.
+	if pending {
+		return NativePlanTask{Reason: "unresolved_parameters", Pending: true}
 	}
 	return task
 }

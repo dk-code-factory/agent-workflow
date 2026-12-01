@@ -68,8 +68,25 @@ func (c *NativePlanCapture) Record() NativePlanRecord {
 	for i := range sources {
 		sources[i].Input.Data = append([]byte(nil), sources[i].Input.Data...)
 	}
+	return NativePlanRecord{Version: 1, Identity: c.Identity(), Sources: sources, Selection: c.Selection()}
+}
+
+// Identity describes immutable captured bytes and selection without exporting
+// or copying source buffers. It is comparison data, never admission authority.
+func (c *NativePlanCapture) Identity() string {
+	if c == nil || c.bundle == nil {
+		return ""
+	}
+	return actionHash([]any{c.bundle.ID, c.selection})
+}
+
+// Selection returns an independent view; callers cannot mutate the capture.
+func (c *NativePlanCapture) Selection() NativePlanSelection {
+	if c == nil {
+		return NativePlanSelection{}
+	}
 	selection, _ := nativePlanSelection([]NativePlanSelection{c.selection})
-	return NativePlanRecord{Version: 1, Identity: actionHash([]any{c.bundle.ID, c.selection}), Sources: sources, Selection: selection}
+	return selection
 }
 
 func RestoreNativePlan(ctx context.Context, record NativePlanRecord) (*NativePlanCapture, error) {

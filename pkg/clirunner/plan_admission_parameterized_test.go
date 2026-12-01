@@ -2,6 +2,7 @@ package clirunner
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -273,12 +274,19 @@ func TestInspectPlanPendingControlsRetainRequestWideBudget(t *testing.T) {
 	request.Envelope = &workflows.NativePlanEnvelope{Version: 1}
 	request.Inputs["prompt"] = strings.Repeat("x", 512<<10)
 	replacePlanSource(&request, request.Workflow, func(s string) string {
-		step := "\n      uses: agent/run\n      with:\n        agent: agents/configuration.yaml\n        model: ${{ steps.previous.outputs.model }}\n        prompt: " + strings.Repeat("${{ inputs.prompt }}", 16) + "\n"
-		return strings.Split(s, "\njobs:")[0] + "\njobs:\n  work:\n    steps:\n    - id: first" + step + "    - id: second" + step
+		// Each known prompt must fit the ordinary 1 MiB provider bound; only
+		// their combined work exceeds the request-wide construction allowance.
+		step := "\n      uses: agent/run\n      with:\n        agent: agents/configuration.yaml\n        model: ${{ steps.previous.outputs.model }}\n        prompt: ${{ inputs.prompt }}\n"
+		var source strings.Builder
+		source.WriteString(strings.Split(s, "\njobs:")[0] + "\njobs:\n  work:\n    steps:\n")
+		for i := 0; i < 80; i++ {
+			fmt.Fprintf(&source, "    - id: task%d%s", i, step)
+		}
+		return source.String()
 	})
 	for inspection := 0; inspection < 4; inspection++ {
 		report := inspectTestPlan(t, request)
-		if report.Bound || report.Identity != "" || len(report.Occurrences) != 2 || report.Occurrences[0].Status != "pending" || report.Occurrences[1].Reason != "input_materialization_limit" {
+		if report.Bound || report.Identity != "" || len(report.Occurrences) != 80 || report.Occurrences[0].Status != "pending" || report.Occurrences[79].Reason != "input_materialization_limit" {
 			t.Fatal("pending occurrence reset or bypassed the shared construction allowance", inspection, report)
 		}
 	}

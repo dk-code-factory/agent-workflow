@@ -192,7 +192,7 @@ func actualEffectFixture(t *testing.T, count, sourceBytes int) (*workflows.Execu
 	return actualEffectSourceFixture(t, source.String(), sourceBytes)
 }
 
-func actualEffectSourceFixture(t *testing.T, source string, sourceBytes int) (*workflows.Executor, *workflows.SQLiteStore, *actualEffectRunner, *actualEffectBoundary, *workflows.NativePlanExecution) {
+func actualEffectSourceFixture(t *testing.T, source string, sourceBytes int, edits ...func(*PlanAdmissionRequest)) (*workflows.Executor, *workflows.SQLiteStore, *actualEffectRunner, *actualEffectBoundary, *workflows.NativePlanExecution) {
 	t.Helper()
 	requireRecordedBoundEngine(t)
 	request := nativePlanFixture()
@@ -201,8 +201,11 @@ func actualEffectSourceFixture(t *testing.T, source string, sourceBytes int) (*w
 	request.Envelope = &workflows.NativePlanEnvelope{Version: 1, BoundaryIdentity: "actual-effect-fixture-v1"}
 	replacePlanSource(&request, request.Workflow, func(string) string { return source })
 	addPlanSource(&request, "effect-resource.txt", strings.Repeat("x", sourceBytes))
+	for _, edit := range edits {
+		edit(&request)
+	}
 	report := InspectPlan(t.Context(), request)
-	if !report.Bound || !report.Pending || report.Admitted {
+	if !report.Bound {
 		t.Fatal(report)
 	}
 	bound, err := BindNativePlan(t.Context(), request, report.Identity)
@@ -228,7 +231,7 @@ func actualEffectSourceFixture(t *testing.T, source string, sourceBytes int) (*w
 		})
 	})
 	boundary := &actualEffectBoundary{}
-	e := &workflows.Executor{Store: store, Agents: probe, Boundary: boundary, Workers: &workflows.WorkerManager{}, WorkspaceDir: request.Workspace, MaxParallel: 4}
+	e := &workflows.Executor{Store: store, Agents: probe, CommandExecution: runner.Config.CommandExecutionPolicy(), Boundary: boundary, Workers: &workflows.WorkerManager{}, WorkspaceDir: request.Workspace, MaxParallel: 4}
 	return e, store, probe, boundary, bound
 }
 

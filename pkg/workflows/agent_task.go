@@ -113,15 +113,19 @@ func (e *Executor) executeAgentTask(ctx context.Context, step Step, ec expressio
 		if !ok {
 			return nil, nativePlanInvalid()
 		}
-		controls, _, _, err := engine.NativePlanControls(ctx, e.nativePlan.Capture, e.nativePlan.Engine)
+		if gate, ok := engine.(interface {
+			AdmitNativePlanOccurrence(context.Context, *NativePlanCapture, json.RawMessage, AgentRequest) (AgentRequest, error)
+		}); ok {
+			request, err = gate.AdmitNativePlanOccurrence(ctx, e.nativePlan.Capture, e.nativePlan.Engine, request)
+		} else {
+			var controls NativePlanStructuralControls
+			controls, _, _, err = engine.NativePlanControls(ctx, e.nativePlan.Capture, e.nativePlan.Engine)
+			if err == nil && controls.Occurrence != nil {
+				request, err = controls.Occurrence(request)
+			}
+		}
 		if err != nil {
 			return nil, err
-		}
-		if controls.Occurrence != nil {
-			request, err = controls.Occurrence(request)
-			if err != nil {
-				return nil, err
-			}
 		}
 	}
 	operation := actionHash([]any{coordinate, ec.Attempt.InputFingerprint, request.RepairOnly, ec.Attempt.RepairCount})
