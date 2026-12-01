@@ -16,9 +16,11 @@ A stable version-tag push follows this order:
 2. Run the reusable credential-free `pre-release.yml`: native race/tests/vet on
    four platforms, filesystem fixtures, Docker/Podman checks, locked SDK fake
    gateway, three browser projects and the `Pre-release Required` aggregate.
-   Each platform runs six PR-fix shards and four workflow shards in separate
-   jobs. The 54-job matrix keeps the long race suites out of native jobs.
-   Native jobs run `make test-support check build`; all shards remain required.
+   Each platform runs six PR-fix shards, four workflow shards and two CLI runner
+   shards in separate jobs. The 62-job matrix keeps the long race suites out of
+   native jobs. Native jobs run `make test-native check build`; all shards remain
+   required. PR and pre-release race jobs share `.github/actions/race-shard`
+   while retaining their platform matrices, cache workloads and timing names.
 3. Build archives reproducibly and build, test and scan both worker images.
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
@@ -28,7 +30,7 @@ A stable version-tag push follows this order:
    pin the verified report, publish the tested artifacts, and verify the release.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
-invoke live conformance. PR/main CI runs `make test-support check build`,
+invoke live conformance. PR/main CI runs `make test-native check build`,
 with the complete workflow package distributed across four jobs and PR-fix
 across six jobs. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
