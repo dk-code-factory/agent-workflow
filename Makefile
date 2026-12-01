@@ -5,10 +5,10 @@ build:
 	go build -o bin/agent-workflow-runtime ./cmd/agent-workflow-runtime
 test: test-core
 	python3 scripts/prfix_race.py --all --shards 4
-# CI runs the PR-fix race shards in separate jobs to avoid resource contention.
-# Allow room for authored defaults and the remaining workflow tests.
+# CI runs race shards in separate jobs; local workflows reuse successful Go results.
+WORKFLOW_TEST_SHARDS ?= 4
 test-core: test-support
-	go test -race -timeout 120m ./pkg/workflows
+	python3 scripts/prfix_race.py --package ./pkg/workflows --all --shards $(WORKFLOW_TEST_SHARDS) --cache
 # PR CI distributes the workflow package separately; release/local checks retain it.
 test-support: portable-prfix-test
 	@packages=$$(go list ./...) || exit $$?; \

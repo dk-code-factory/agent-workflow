@@ -42,11 +42,16 @@ status and the exact selected names. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
 telemetry service failure cannot invalidate successful tests. Use only complete
 successful Linux amd64 reports from one source commit to refresh the timing
-inventory; skipped tests do not provide passing runtime measurements. Local `make test-core` still runs
-the complete workflow package; `make test` also runs every PR-fix shard.
+inventory; skipped tests do not provide passing runtime measurements. Local
+`make test-core` runs the complete workflow package across four concurrent race
+shards and allows Go to reuse successful test results. Set
+`WORKFLOW_TEST_SHARDS=1` for one workflow process on a constrained host.
+`make test` also runs every PR-fix shard. Local timing comparisons can invoke the
+workflow shard runner without `--cache` to force fresh execution. Timing reports
+reject `--cache` so CI evidence always comes from an executed test run.
 Go compiler caches prefer the current workload, then fall back to another
 workload with the same OS, architecture, runner image and Go version. Go checks
-source and compiler inputs before reusing outputs; race shards still execute
+source and compiler inputs before reusing outputs; CI race shards still execute
 with `-count=1`.
 Deterministic validation does not certify a provider.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
