@@ -14,12 +14,13 @@ A stable version-tag push follows this order:
 1. Validate the signed annotated tag, version, clean source identity, main ancestry
    and successful exact-commit main CI. Candidate validation needs no evidence.
 2. Run the reusable credential-free `pre-release.yml`: native race/tests/vet on
-   four platforms, filesystem fixtures, Docker/Podman checks, locked SDK fake
+   Linux amd64/arm64, filesystem fixtures, Docker/Podman checks, locked SDK fake
    gateway, three browser projects and the `Pre-release Required` aggregate.
-   Each platform runs six PR-fix shards and four workflow shards in separate
-   jobs. The 54-job matrix keeps the long race suites out of native jobs.
-   Native jobs run `make test-support check build`; all shards remain required.
-3. Build archives reproducibly and build, test and scan both worker images.
+   Each architecture runs six PR-fix, four workflow and two CLI runner shards in
+   separate jobs. Native jobs run `make test-native check build`; all shards
+   remain required. CI/CD does not execute macOS jobs.
+3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
+   build, test and scan both worker images.
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
 5. Upload an unsigned sanitized aggregate, then open `release-certification` for

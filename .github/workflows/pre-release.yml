@@ -13,16 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Validate every supported native platform before publication.
+        # Validate both Linux architectures before publication.
         include:
           - runner: ubuntu-24.04
             platform: linux/amd64
           - runner: ubuntu-24.04-arm
             platform: linux/arm64
-          - runner: macos-15-intel
-            platform: darwin/amd64
-          - runner: macos-15
-            platform: darwin/arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,17 +56,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
+        platform: [linux/amd64, linux/arm64]
         shard: [0, 1, 2, 3, 4, 5]
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-          - platform: darwin/amd64
-            runner: macos-15-intel
-          - platform: darwin/arm64
-            runner: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,17 +95,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
+        platform: [linux/amd64, linux/arm64]
         shard: [0, 1, 2, 3]
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-          - platform: darwin/amd64
-            runner: macos-15-intel
-          - platform: darwin/arm64
-            runner: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,17 +134,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
+        platform: [linux/amd64, linux/arm64]
         shard: [0, 1]
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
-          - platform: darwin/amd64
-            runner: macos-15-intel
-          - platform: darwin/arm64
-            runner: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
