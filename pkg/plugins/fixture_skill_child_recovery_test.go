@@ -105,6 +105,7 @@ func requireFixtureChildTotals(t *testing.T, engine *fixtureEngine, run string, 
 }
 
 func TestPluginFixtureChildContinuationRetainsOriginalReceiptAndDelta(t *testing.T) {
+	t.Parallel()
 	root := fixtureChildContinuationProject(t, false)
 	engine, prepared, source := prepareSkillFixture(t, root)
 	if run, err := engine.executor.Resume(t.Context(), prepared.ID, nil, false); err != nil || run.Status != workflows.RunStatusWaiting {
@@ -187,6 +188,7 @@ func TestPluginFixtureChildContinuationRetainsOriginalReceiptAndDelta(t *testing
 }
 
 func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"old-as-new", "reset", "cost-reset", "floor-only", "terminal-status", "terminal-error-flag", "foreign-model", "foreign-session", "foreign-raw-session", "lifecycle-replay", "missing-terminal"} {
 		t.Run(variant, func(t *testing.T) {
 			root := fixtureChildContinuationProject(t, true)
@@ -324,6 +326,7 @@ func TestPluginFixtureChildContinuationConflictsKeepLaterOriginalHold(t *testing
 }
 
 func TestPluginFixtureChildContinuationRequiresOriginalEvidenceAndStrictSchema(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"initial-terminal", "terminal-union", "parent-replay", "two-terminals", "empty-session", "null", "session-coercion", "raw-null", "raw-coercion", "unknown", "bytes"} {
 		t.Run(variant, func(t *testing.T) {
 			root := fixtureChildProject(t, fixtureChildScript())
@@ -410,6 +413,7 @@ func TestPluginFixtureChildContinuationRequiresOriginalEvidenceAndStrictSchema(t
 }
 
 func TestPluginFixtureChildLostLocalCompletionReconcilesOnlyOriginal(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"complete", "missing-stop", "missing-terminal", "api-error", "incomplete-accounting", "later-turn", "missing-error", "null-error", "string-error", "number-error"} {
 		t.Run(variant, func(t *testing.T) {
 			if fixtureSubprocess(t, 15*time.Second) {
@@ -587,6 +591,7 @@ BEGIN SELECT RAISE(ABORT,'owned lost child completion'); END`
 }
 
 func TestPluginFixtureChildFailedOriginalIsNotLostCompletion(t *testing.T) {
+	t.Parallel()
 	events := fixtureChildScript()
 	events = append(events[:6], events[7:]...)
 	engine, prepared, _ := prepareSkillFixture(t, fixtureChildProject(t, events))
@@ -688,6 +693,7 @@ jobs:
 }
 
 func TestPluginFixtureChildReusableOccurrencesKeepSiblingAuthoritySeparate(t *testing.T) {
+	t.Parallel()
 	root, sources, original := fixtureReusableChildProject(t)
 	engine, prepared, _ := prepareSkillFixture(t, root)
 	for _, source := range append(sources, root) {
@@ -756,6 +762,7 @@ func TestPluginFixtureChildReusableOccurrencesKeepSiblingAuthoritySeparate(t *te
 }
 
 func TestPluginFixtureChildReusableRejectsSiblingSessionAndCompletion(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"foreign-session", "foreign-completion"} {
 		t.Run(variant, func(t *testing.T) {
 			root, sources, _ := fixtureReusableChildProject(t)
