@@ -18,6 +18,12 @@ test-support:
 # CI has mandatory dedicated PR-fix, workflow and CLI runner race jobs.
 test-native:
 	go run ./cmd/test-runner --suite native --jobs $(TEST_JOBS)
+# Keep dependency admission ahead of every concurrently started CI stage.
+# GNU Make waits for active recipes and propagates any stage failure.
+.PHONY: ci-native-check
+CI_CHECK_JOBS ?= 2
+ci-native-check: go-locks-check
+	$(MAKE) --jobs=$(CI_CHECK_JOBS) --keep-going test-native check build
 check: release-tooling-test portable-prfix-test
 	go vet ./...
 	go run ./cmd/agent-workflow validate workflows/parallel-review.yml
