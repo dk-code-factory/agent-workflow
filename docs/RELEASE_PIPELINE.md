@@ -21,6 +21,10 @@ A stable version-tag push follows this order:
    remain required. CI/CD does not execute macOS jobs.
 3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
    build, test and scan both worker images.
+   Archive construction overlaps two platforms within the existing job. Each
+   platform owns its staging directory and archive; both complete builds still
+   run and their archive bytes must match. `build-release.py --jobs N` controls
+   the platform concurrency for local deterministic builds (default one).
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
 5. Upload an unsigned sanitized aggregate, then open `release-certification` for

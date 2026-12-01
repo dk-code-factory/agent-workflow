@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build local release artifacts. Never publish or invoke a real provider."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import gzip
@@ -23,7 +24,12 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output", default=str(ROOT / "dist"))
 parser.add_argument("--platform", action="append", choices=["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"])
 parser.add_argument("--smoke", action="store_true", help="smoke-test the native extracted archive using fake providers only")
+parser.add_argument("--jobs", type=int, default=1, help="maximum concurrent platform builds")
 args = parser.parse_args()
+if args.jobs < 1:
+    parser.error("--jobs must be positive")
+if args.platform and len(set(args.platform)) != len(args.platform):
+    parser.error("--platform must be unique for isolated archive construction")
 output = Path(args.output).resolve()
 output.mkdir(parents=True, exist_ok=True)
 scratch = ROOT / ".agent-workflow" / "release-build"
@@ -57,8 +63,9 @@ while raw.strip():
 goroot = Path(subprocess.check_output(["go", "env", "GOROOT"], text=True).strip())
 guardian_stage = scratch / "guardians"
 build_guardians(ROOT, guardian_stage, ldflags)
-archives = []
-for target in targets:
+# Guardian assets are complete before platform workers read them. Every target
+# owns its staging directory and archive; shared inventories are written below.
+def build_target(target):
     goos, arch = target.split("/")
     name = f"agent-workflow-{version}-{goos}-{arch}"
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
@@ -109,7 +116,11 @@ for target in targets:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw_archive, mtime=epoch) as compressed:
                 with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as bundle:
                     bundle.add(stage, arcname=name, filter=normalize)
-        archives.append(archive)
+        return archive
+
+with ThreadPoolExecutor(max_workers=min(args.jobs, len(targets))) as executor:
+    # map retains target order and joins every worker before metadata/checksums.
+    archives = list(executor.map(build_target, targets))
 
 plugin_archive = build_plugin(output, version)
 
