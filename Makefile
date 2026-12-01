@@ -1,4 +1,4 @@
-.PHONY: build test test-core test-support check dist
+.PHONY: build test test-core test-support test-native check dist
 build:
 	python3 scripts/build-guardians.py
 	go build -o bin/agent-workflow ./cmd/agent-workflow
@@ -7,13 +7,17 @@ build:
 TEST_JOBS ?= 4
 WORKFLOW_TEST_SHARDS ?= 4
 PRFIX_TEST_SHARDS ?= 4
+CLIRUNNER_TEST_SHARDS ?= 2
 test:
-	go run ./cmd/test-runner --suite all --jobs $(TEST_JOBS) --workflow-shards $(WORKFLOW_TEST_SHARDS) --prfix-shards $(PRFIX_TEST_SHARDS) --cache
+	go run ./cmd/test-runner --suite all --jobs $(TEST_JOBS) --workflow-shards $(WORKFLOW_TEST_SHARDS) --prfix-shards $(PRFIX_TEST_SHARDS) --clirunner-shards $(CLIRUNNER_TEST_SHARDS) --cache
 test-core:
-	go run ./cmd/test-runner --suite core --jobs $(TEST_JOBS) --workflow-shards $(WORKFLOW_TEST_SHARDS) --cache
-# PR CI distributes the workflow package separately; release/local checks retain it.
+	go run ./cmd/test-runner --suite core --jobs $(TEST_JOBS) --workflow-shards $(WORKFLOW_TEST_SHARDS) --clirunner-shards $(CLIRUNNER_TEST_SHARDS) --cache
+# Supporting suites include CLI runner shards; CI assigns them separate runners.
 test-support:
-	go run ./cmd/test-runner --suite support --jobs $(TEST_JOBS)
+	go run ./cmd/test-runner --suite support --jobs $(TEST_JOBS) --clirunner-shards $(CLIRUNNER_TEST_SHARDS)
+# CI has mandatory dedicated PR-fix, workflow and CLI runner race jobs.
+test-native:
+	go run ./cmd/test-runner --suite native --jobs $(TEST_JOBS)
 check: release-tooling-test portable-prfix-test
 	go vet ./...
 	go run ./cmd/agent-workflow validate workflows/parallel-review.yml

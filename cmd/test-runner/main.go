@@ -24,11 +24,12 @@ import (
 
 const prfixPackage = "./pkg/prfix"
 const workflowPackage = "./pkg/workflows"
+const clirunnerPackage = "./pkg/clirunner"
 
 type options struct {
-	pkg, suite, report                               string
-	shard, shards, workflowShards, prfixShards, jobs int
-	all, list, cache                                 bool
+	pkg, suite, report                                                string
+	shard, shards, workflowShards, prfixShards, clirunnerShards, jobs int
+	all, list, cache                                                  bool
 }
 
 func parseOptions(args []string, stderr io.Writer) (options, error) {
@@ -36,11 +37,12 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	f := flag.NewFlagSet("test-runner", flag.ContinueOnError)
 	f.SetOutput(stderr)
 	f.StringVar(&o.pkg, "package", prfixPackage, "package to shard")
-	f.StringVar(&o.suite, "suite", "", "repository suite: all, core, or support")
+	f.StringVar(&o.suite, "suite", "", "repository suite: all, core, support, or native")
 	f.IntVar(&o.shard, "shard", -1, "zero-based shard index")
 	f.IntVar(&o.shards, "shards", 0, "number of package shards")
 	f.IntVar(&o.workflowShards, "workflow-shards", 4, "workflow shards in repository suites")
 	f.IntVar(&o.prfixShards, "prfix-shards", 4, "PR-fix shards in the all suite")
+	f.IntVar(&o.clirunnerShards, "clirunner-shards", 2, "CLI runner shards in repository suites")
 	f.IntVar(&o.jobs, "jobs", 4, "maximum concurrent go test processes")
 	f.BoolVar(&o.all, "all", false, "run every package shard")
 	f.BoolVar(&o.list, "list", false, "print selections without executing tests")
@@ -55,12 +57,12 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 		return o, errors.New("unexpected arguments or nonpositive --jobs")
 	}
 	if o.suite != "" {
-		if !slices.Contains([]string{"all", "core", "support"}, o.suite) ||
+		if !slices.Contains([]string{"all", "core", "support", "native"}, o.suite) ||
 			seen["package"] || seen["shard"] || seen["shards"] || o.all || o.report != "" ||
-			o.workflowShards < 1 || o.prfixShards < 1 {
-			return o, errors.New("--suite requires all, core, or support and cannot select package shards or reports")
+			o.workflowShards < 1 || o.prfixShards < 1 || o.clirunnerShards < 1 {
+			return o, errors.New("--suite requires all, core, support, or native and cannot select package shards or reports")
 		}
-	} else if !slices.Contains([]string{prfixPackage, workflowPackage}, o.pkg) ||
+	} else if !slices.Contains([]string{prfixPackage, workflowPackage, clirunnerPackage}, o.pkg) ||
 		o.all == seen["shard"] || o.shards < 1 || (!o.all && (o.shard < 0 || o.shard >= o.shards)) {
 		return o, errors.New("select --all or a valid --shard, with --shards and a supported --package")
 	}
@@ -261,7 +263,7 @@ func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 		return nil, fmt.Errorf("package discovery failed (exit %d): %s", code, output.String())
 	}
 	for _, pkg := range strings.Fields(output.String()) {
-		if strings.HasSuffix(pkg, "/pkg/prfix") || strings.HasSuffix(pkg, "/pkg/workflows") {
+		if strings.HasSuffix(pkg, "/pkg/prfix") || strings.HasSuffix(pkg, "/pkg/workflows") || strings.HasSuffix(pkg, "/pkg/clirunner") {
 			continue
 		}
 		tasks = append(tasks, task{Package: pkg})
@@ -270,7 +272,13 @@ func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 		return nil, errors.New("no supporting Go packages discovered")
 	}
 	supportCount := len(tasks)
-	if o.suite != "support" {
+	if o.suite != "native" {
+		if err := add(clirunnerPackage, o.clirunnerShards); err != nil {
+			return nil, err
+		}
+	}
+	clirunnerEnd := len(tasks)
+	if o.suite == "all" || o.suite == "core" {
 		if err := add(workflowPackage, o.workflowShards); err != nil {
 			return nil, err
 		}
@@ -286,7 +294,7 @@ func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 	}
 	// Admit work from each suite immediately instead of draining all supporting
 	// packages before the long workflow and PR-fix shards can start.
-	groups := [][]task{tasks[:supportCount], tasks[supportCount:workflowEnd], tasks[workflowEnd:]}
+	groups := [][]task{tasks[:supportCount], tasks[supportCount:clirunnerEnd], tasks[clirunnerEnd:workflowEnd], tasks[workflowEnd:]}
 	interleaved := make([]task, 0, len(tasks))
 	for i := 0; len(interleaved) < len(tasks); i++ {
 		for _, group := range groups {
