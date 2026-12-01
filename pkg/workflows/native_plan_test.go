@@ -148,18 +148,37 @@ func TestNativePlanBoundsEffectiveOutputPrompt(t *testing.T) {
 					if input != nil {
 						args["input"] = input
 					}
-					encoded, err := json.Marshal(args)
-					if err != nil {
-						t.Fatal(err)
-					}
-					plan := capturedNativePlan(t, "schemas: {Review: {type: object}}\njobs: {review: {steps: [{uses: agent/run, with: "+string(encoded)+"}]}}")
-					task := plan.Tasks[0]
+					files := map[string][]byte{"workflows/reviewer.yaml": []byte("name: reviewer\ndescription: Review changes\ninstructions: Review\n")}
+					materialization := newNativePlanMaterialization(t.Context())
+					materialization.validation = newNativePlanValidation(t.Context())
+					// Exercise every exact/over boundary through the production task
+					// admission path without reparsing twelve megabyte YAML fixtures.
+					task := nativePlanTask(w, files, "workflows/main.yml", Step{Uses: "agent/run", With: args}, nil, materialization)
 					if bad {
 						if task.Reason != "invalid_prompt_controls" || task.Definition != nil || task.Output != nil {
 							t.Fatal("oversized effective prompt received structural evidence", task)
 						}
 					} else if task.Reason != "" || task.Definition == nil || task.Output == nil || task.Output.Instruction() != contract.Instruction() {
 						t.Fatal("exact effective prompt lost its parsed contract", task)
+					}
+					// Keep both megabyte boundaries through the complete capture and
+					// YAML path with encoded input. Every other format/input shape
+					// still traverses that path with a compact valid prompt.
+					largeCapture := format == "json" && inputName == "encoded"
+					if !largeCapture {
+						args["prompt"] = "Review"
+					}
+					encoded, err := json.Marshal(args)
+					if err != nil {
+						t.Fatal(err)
+					}
+					captured := capturedNativePlan(t, "schemas: {Review: {type: object}}\njobs: {review: {steps: [{uses: agent/run, with: "+string(encoded)+"}]}}").Tasks[0]
+					if largeCapture && bad {
+						if captured.Reason != "invalid_prompt_controls" || captured.Definition != nil || captured.Output != nil {
+							t.Fatal("oversized captured prompt received structural evidence", captured)
+						}
+					} else if captured.Reason != "" || captured.Definition == nil || captured.Output == nil || captured.Output.Instruction() != contract.Instruction() {
+						t.Fatal("captured prompt lost its parsed contract", captured)
 					}
 				})
 			}
