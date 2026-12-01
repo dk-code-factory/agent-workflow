@@ -83,3 +83,9 @@ its exact merged effect must be reconciled before the operation can complete.
 
 For migration from the former JSON orchestration fields and deterministic
 verification commands, see [the guide](../../docs/PR_FIX.md#state-backup-and-compatibility).
+
+Run this example's deterministic helper tests with `go test ./examples/pr-fix`
+from the repository root. The Go example suite invokes Python's `unittest` for
+the helpers under this directory and reports their failures through `go test`.
+Python 3 and Git are required; these tests use disposable repositories and fake
+GitHub responses. They also run as an ordinary package in `make test`.

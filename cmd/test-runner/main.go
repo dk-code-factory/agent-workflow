@@ -1,0 +1,462 @@
+// Command test-runner schedules deterministic Go tests in isolated processes.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const prfixPackage = "./pkg/prfix"
+const workflowPackage = "./pkg/workflows"
+
+type options struct {
+	pkg, suite, report                               string
+	shard, shards, workflowShards, prfixShards, jobs int
+	all, list, cache                                 bool
+}
+
+func parseOptions(args []string, stderr io.Writer) (options, error) {
+	o := options{}
+	f := flag.NewFlagSet("test-runner", flag.ContinueOnError)
+	f.SetOutput(stderr)
+	f.StringVar(&o.pkg, "package", prfixPackage, "package to shard")
+	f.StringVar(&o.suite, "suite", "", "repository suite: all, core, or support")
+	f.IntVar(&o.shard, "shard", -1, "zero-based shard index")
+	f.IntVar(&o.shards, "shards", 0, "number of package shards")
+	f.IntVar(&o.workflowShards, "workflow-shards", 4, "workflow shards in repository suites")
+	f.IntVar(&o.prfixShards, "prfix-shards", 4, "PR-fix shards in the all suite")
+	f.IntVar(&o.jobs, "jobs", 4, "maximum concurrent go test processes")
+	f.BoolVar(&o.all, "all", false, "run every package shard")
+	f.BoolVar(&o.list, "list", false, "print selections without executing tests")
+	f.BoolVar(&o.cache, "cache", false, "allow successful Go test-result reuse")
+	f.StringVar(&o.report, "report", "", "write top-level timings for one executing shard")
+	if err := f.Parse(args); err != nil {
+		return o, err
+	}
+	seen := map[string]bool{}
+	f.Visit(func(f *flag.Flag) { seen[f.Name] = true })
+	if f.NArg() != 0 || o.jobs < 1 {
+		return o, errors.New("unexpected arguments or nonpositive --jobs")
+	}
+	if o.suite != "" {
+		if !slices.Contains([]string{"all", "core", "support"}, o.suite) ||
+			seen["package"] || seen["shard"] || seen["shards"] || o.all || o.report != "" ||
+			o.workflowShards < 1 || o.prfixShards < 1 {
+			return o, errors.New("--suite requires all, core, or support and cannot select package shards or reports")
+		}
+	} else if !slices.Contains([]string{prfixPackage, workflowPackage}, o.pkg) ||
+		o.all == seen["shard"] || o.shards < 1 || (!o.all && (o.shard < 0 || o.shard >= o.shards)) {
+		return o, errors.New("select --all or a valid --shard, with --shards and a supported --package")
+	}
+	if o.report != "" && (o.cache || o.all || o.list) {
+		return o, errors.New("--report requires a fresh executing --shard; omit --cache, --all and --list")
+	}
+	return o, nil
+}
+
+func repositoryRoot(dir string) (string, error) {
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("cannot find repository go.mod")
+		}
+		dir = parent
+	}
+}
+
+var testName = regexp.MustCompile(`^(Test|Example|Fuzz)\w*$`)
+
+func parseTests(output string) ([]string, error) {
+	names := []string{}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(output, "\n") {
+		if testName.MatchString(line) {
+			if seen[line] {
+				return nil, fmt.Errorf("duplicate discovered test %s", line)
+			}
+			seen[line] = true
+			names = append(names, line)
+		} else if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "ok ") && !strings.HasPrefix(line, "? ") {
+			return nil, fmt.Errorf("unexpected Go test discovery output: %s", line)
+		}
+	}
+	if len(names) == 0 {
+		return nil, errors.New("Go test discovery returned no tests")
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func loadDurations(path, pkg string) (map[string]float64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var inventory struct {
+		Packages map[string]map[string]float64 `json:"packages"`
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		return nil, err
+	}
+	durations, ok := inventory.Packages[pkg]
+	if !ok || durations == nil {
+		return nil, fmt.Errorf("race timing inventory must contain %s", pkg)
+	}
+	for name, seconds := range durations {
+		if seconds <= 0 || math.IsInf(seconds, 0) || math.IsNaN(seconds) {
+			return nil, fmt.Errorf("race timing for %s must be finite positive seconds", name)
+		}
+	}
+	return durations, nil
+}
+
+func partition(names []string, shards int, durations map[string]float64) ([][]string, error) {
+	if shards < 1 || shards > len(names) {
+		return nil, errors.New("every shard must contain at least one test")
+	}
+	ordered := slices.Clone(names)
+	cost := func(name string) float64 {
+		if v, ok := durations[name]; ok {
+			return v
+		}
+		return 1
+	}
+	slices.SortFunc(ordered, func(a, b string) int {
+		if cost(a) > cost(b) {
+			return -1
+		}
+		if cost(a) < cost(b) {
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	groups := make([][]string, shards)
+	totals := make([]float64, shards)
+	for _, name := range ordered {
+		selected := 0
+		for i := 1; i < shards; i++ {
+			if totals[i] < totals[selected] {
+				selected = i
+			}
+		}
+		groups[selected] = append(groups[selected], name)
+		totals[selected] += cost(name)
+	}
+	for _, group := range groups {
+		slices.Sort(group)
+	}
+	return groups, nil
+}
+
+func runPattern(names []string) string {
+	escaped := make([]string, len(names))
+	for i, name := range names {
+		escaped[i] = regexp.QuoteMeta(name)
+	}
+	return "^(" + strings.Join(escaped, "|") + ")$"
+}
+
+type task struct {
+	Package string   `json:"package"`
+	Tests   []string `json:"tests,omitempty"`
+}
+
+type lockedWriter struct {
+	mu     sync.Mutex
+	writer io.Writer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writer.Write(p)
+}
+
+type runner struct {
+	root           string
+	stdout, stderr io.Writer
+	// env is nil for execution; discovery alone overrides GORACE.
+	execute func(context.Context, []string, []string, io.Writer) int
+}
+
+func (r *runner) command(ctx context.Context, args, env []string, stdout io.Writer) int {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = r.root, env, stdout, r.stderr
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			return exit.ExitCode()
+		}
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func (r *runner) discover(ctx context.Context, pkg string, shards int) ([][]string, error) {
+	var output bytes.Buffer
+	env := []string{}
+	for _, item := range os.Environ() {
+		if !strings.HasPrefix(item, "GORACE=") {
+			env = append(env, item)
+		}
+	}
+	env = append(env, "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+	if code := r.execute(ctx, []string{"test", "-race", pkg, "-list", "^(Test|Example|Fuzz)"}, env, &output); code != 0 {
+		return nil, fmt.Errorf("test discovery failed for %s (exit %d): %s", pkg, code, output.String())
+	}
+	names, err := parseTests(output.String())
+	if err != nil {
+		return nil, err
+	}
+	durations, err := loadDurations(filepath.Join(r.root, "scripts", "race-test-durations.json"), pkg)
+	if err != nil {
+		return nil, err
+	}
+	return partition(names, shards, durations)
+}
+
+func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
+	tasks := []task{}
+	add := func(pkg string, count int) error {
+		groups, err := r.discover(ctx, pkg, count)
+		if err != nil {
+			return err
+		}
+		for i, group := range groups {
+			if o.suite != "" || o.all || i == o.shard {
+				tasks = append(tasks, task{pkg, group})
+			}
+		}
+		return nil
+	}
+	if o.suite == "" {
+		if err := add(o.pkg, o.shards); err != nil {
+			return nil, err
+		}
+		return tasks, nil
+	}
+	var output bytes.Buffer
+	if code := r.execute(ctx, []string{"list", "./..."}, nil, &output); code != 0 {
+		return nil, fmt.Errorf("package discovery failed (exit %d): %s", code, output.String())
+	}
+	for _, pkg := range strings.Fields(output.String()) {
+		if strings.HasSuffix(pkg, "/pkg/prfix") || strings.HasSuffix(pkg, "/pkg/workflows") {
+			continue
+		}
+		tasks = append(tasks, task{Package: pkg})
+	}
+	if len(tasks) == 0 {
+		return nil, errors.New("no supporting Go packages discovered")
+	}
+	supportCount := len(tasks)
+	if o.suite != "support" {
+		if err := add(workflowPackage, o.workflowShards); err != nil {
+			return nil, err
+		}
+	}
+	if o.suite == "all" {
+		if err := add(prfixPackage, o.prfixShards); err != nil {
+			return nil, err
+		}
+	}
+	workflowEnd := len(tasks)
+	if o.suite == "all" {
+		workflowEnd -= o.prfixShards
+	}
+	// Admit work from each suite immediately instead of draining all supporting
+	// packages before the long workflow and PR-fix shards can start.
+	groups := [][]task{tasks[:supportCount], tasks[supportCount:workflowEnd], tasks[workflowEnd:]}
+	interleaved := make([]task, 0, len(tasks))
+	for i := 0; len(interleaved) < len(tasks); i++ {
+		for _, group := range groups {
+			if i < len(group) {
+				interleaved = append(interleaved, group[i])
+			}
+		}
+	}
+	return interleaved, nil
+}
+
+type result struct {
+	Action  string  `json:"action"`
+	Elapsed float64 `json:"elapsed"`
+}
+type timingReport struct {
+	Package    string            `json:"package"`
+	Selected   []string          `json:"selected"`
+	Results    map[string]result `json:"results"`
+	Returncode int               `json:"returncode"`
+}
+
+func (r *runner) runTask(ctx context.Context, t task, cache bool, report string) int {
+	timeout := "90m"
+	if t.Package == workflowPackage {
+		timeout = "120m"
+	} else if t.Package == prfixPackage {
+		timeout = "60m"
+	}
+	args := []string{"test", "-race", "-timeout", timeout, t.Package}
+	if len(t.Tests) != 0 {
+		args = append(args, "-run", runPattern(t.Tests))
+	}
+	if !cache {
+		args = append(args, "-count=1")
+	}
+	if report == "" {
+		return r.execute(ctx, args, nil, r.stdout)
+	}
+	args = append(args, "-json")
+	reader, writer := io.Pipe()
+	status := make(chan int, 1)
+	go func() { code := r.execute(ctx, args, nil, writer); writer.Close(); status <- code }()
+	results := map[string]result{}
+	malformed := false
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var event struct {
+			Action, Test, Output string
+			Elapsed              float64
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			malformed = true
+			fmt.Fprintln(r.stdout, scanner.Text())
+			continue
+		}
+		fmt.Fprint(r.stdout, event.Output)
+		if event.Test != "" && !strings.Contains(event.Test, "/") && slices.Contains([]string{"pass", "skip", "fail"}, event.Action) {
+			if _, exists := results[event.Test]; exists {
+				malformed = true
+			}
+			results[event.Test] = result{event.Action, event.Elapsed}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		malformed = true
+		fmt.Fprintln(r.stderr, err)
+	}
+	reader.Close()
+	code := <-status
+	if code == 0 {
+		if len(results) != len(t.Tests) {
+			malformed = true
+		}
+		for _, name := range t.Tests {
+			if v, ok := results[name]; !ok || v.Action == "fail" {
+				malformed = true
+			}
+		}
+		if malformed {
+			fmt.Fprintln(r.stderr, "race report does not account for every selected test")
+			code = 1
+		}
+	}
+	data := timingReport{t.Package, t.Tests, results, code}
+	encoded, _ := json.MarshalIndent(data, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(report), 0755); err != nil {
+		fmt.Fprintln(r.stderr, err)
+		code = 1
+	} else if err := os.WriteFile(report, append(encoded, '\n'), 0644); err != nil {
+		fmt.Fprintln(r.stderr, err)
+		code = 1
+	}
+	data.Returncode = code
+	compact, _ := json.Marshal(data)
+	fmt.Fprintln(r.stdout, "RACE_TIMING_REPORT="+string(compact))
+	return code
+}
+
+func (r *runner) run(ctx context.Context, o options) int {
+	tasks, err := r.plan(ctx, o)
+	if err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	if o.list {
+		if err := json.NewEncoder(r.stdout).Encode(tasks); err != nil {
+			fmt.Fprintln(r.stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if o.suite == "" && !o.all {
+		selection := map[string]any{"shard": o.shard, "shards": o.shards, "tests": tasks[0].Tests}
+		if err := json.NewEncoder(r.stdout).Encode(selection); err != nil {
+			fmt.Fprintln(r.stderr, err)
+			return 1
+		}
+	}
+	return runTasks(ctx, tasks, o.jobs, func(t task) int { return r.runTask(ctx, t, o.cache, o.report) })
+}
+
+func runTasks(ctx context.Context, tasks []task, jobs int, run func(task) int) int {
+	queue := make(chan int)
+	codes := make([]int, len(tasks))
+	var workers sync.WaitGroup
+	for range min(jobs, len(tasks)) {
+		workers.Go(func() {
+			for i := range queue {
+				if ctx.Err() != nil {
+					codes[i] = 1
+				} else {
+					codes[i] = run(tasks[i])
+				}
+			}
+		})
+	}
+	for i := range tasks {
+		queue <- i
+	}
+	close(queue)
+	workers.Wait()
+	for _, code := range codes {
+		if code != 0 {
+			return code
+		}
+	}
+	return 0
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	o, err := parseOptions(os.Args[1:], os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	root, err := repositoryRoot(cwd)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	r := &runner{root: root, stdout: &lockedWriter{writer: os.Stdout}, stderr: &lockedWriter{writer: os.Stderr}}
+	r.execute = r.command
+	os.Exit(r.run(ctx, o))
+}

@@ -42,15 +42,26 @@ status and the exact selected names. Each report is also printed after
 telemetry service failure cannot invalidate successful tests. Use only complete
 successful Linux amd64 reports from one source commit to refresh the timing
 inventory; skipped tests do not provide passing runtime measurements. Local
-`make test-core` runs the complete workflow package across four concurrent race
-shards and allows Go to reuse successful test results. Set
-`WORKFLOW_TEST_SHARDS=1` for one workflow process on a constrained host.
-For small temporary-filesystem quotas, set `TMPDIR` to a private directory
-with sufficient space for concurrent fixtures.
-`make test` also runs every PR-fix shard and allows successful Go test-result
-reuse for that package. Use `GOFLAGS=-count=1 make test` to force fresh execution
-of all local Go tests. Local timing comparisons can invoke the shard runner
-without `--cache` to force fresh execution. Timing reports reject `--cache` so
+`make test-core` uses `go run ./cmd/test-runner --suite core` to schedule
+supporting Go packages and four workflow race shards in one bounded worker pool.
+Set `TEST_JOBS=1 WORKFLOW_TEST_SHARDS=1` to limit concurrency on a constrained host.
+For small temporary-filesystem quotas, set `TMPDIR` to a short private directory
+with sufficient space for concurrent fixtures. Unix socket fixtures also need
+their full socket paths to fit the operating system's path limit.
+`make test` adds four PR-fix shards to the same pool. `TEST_JOBS` limits concurrent
+Go test processes across all packages and shards (default four);
+`WORKFLOW_TEST_SHARDS` and `PRFIX_TEST_SHARDS` control the two shard counts.
+The scheduler interleaves suites so they can overlap, waits for every scheduled
+test process, and reports failure if any process fails. `make test-support` runs
+supporting packages through the same Go scheduler, with fresh execution for CI.
+Python helper tests belong to `go test ./examples/pr-fix`; they run as part of
+that example package, rather than as a prerequisite for core packages.
+Local `make test` and `make test-core` allow successful Go test-result reuse.
+Use `GOFLAGS=-count=1 make test` to force fresh execution of all local Go tests.
+For example, run a fresh CI-style shard with
+`go run ./cmd/test-runner --shard 0 --shards 6 --report /tmp/race-timings.json`.
+Historical timing provenance retains the commands used to collect it, including
+the former Python scheduler. Timing reports reject `--cache` so
 CI evidence always comes from an executed test run.
 Go compiler caches prefer the current workload, then fall back to another
 workload with the same OS, architecture, runner image and Go version. Go checks

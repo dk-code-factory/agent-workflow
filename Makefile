@@ -3,18 +3,17 @@ build:
 	python3 scripts/build-guardians.py
 	go build -o bin/agent-workflow ./cmd/agent-workflow
 	go build -o bin/agent-workflow-runtime ./cmd/agent-workflow-runtime
-test: test-core
-	python3 scripts/prfix_race.py --all --shards 4 --cache
-# CI runs race shards in separate jobs; local workflows reuse successful Go results.
+# Go owns package discovery and bounds concurrent test processes across suites.
+TEST_JOBS ?= 4
 WORKFLOW_TEST_SHARDS ?= 4
-test-core: test-support
-	python3 scripts/prfix_race.py --package ./pkg/workflows --all --shards $(WORKFLOW_TEST_SHARDS) --cache
+PRFIX_TEST_SHARDS ?= 4
+test:
+	go run ./cmd/test-runner --suite all --jobs $(TEST_JOBS) --workflow-shards $(WORKFLOW_TEST_SHARDS) --prfix-shards $(PRFIX_TEST_SHARDS) --cache
+test-core:
+	go run ./cmd/test-runner --suite core --jobs $(TEST_JOBS) --workflow-shards $(WORKFLOW_TEST_SHARDS) --cache
 # PR CI distributes the workflow package separately; release/local checks retain it.
-test-support: portable-prfix-test
-	@packages=$$(go list ./...) || exit $$?; \
-	packages=$$(printf '%s\n' "$$packages" | sed '\|/pkg/prfix$$|d; \|/pkg/workflows$$|d') || exit $$?; \
-	test -n "$$packages" || { echo 'No supporting Go packages discovered' >&2; exit 1; }; \
-	go test -race -timeout 90m $$packages
+test-support:
+	go run ./cmd/test-runner --suite support --jobs $(TEST_JOBS)
 check: release-tooling-test portable-prfix-test
 	go vet ./...
 	go run ./cmd/agent-workflow validate workflows/parallel-review.yml
@@ -58,7 +57,7 @@ ui-pr-check: ui-flow-checker-test
 
 .PHONY: portable-prfix-test
 portable-prfix-test:
-	python3 -B -m unittest discover -s examples/pr-fix/tests -p 'test_*.py' -v
+	go test ./examples/pr-fix
 
 # Local fake gateways only. Require the owned source-built artifact so the
 # custom Codex arms cannot silently skip and masquerade as cross-provider proof.
