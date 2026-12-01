@@ -30,6 +30,13 @@ func (s *SQLiteStore) nativePlanFamilyHasMarkers(ctx context.Context, origin str
 		}
 		return marker, err
 	}
+	// Prepare outside the read transaction: this store has one connection.
+	// Each execution still observes the current schema, version and members.
+	for _, which := range []journalStatement{nativePlanSchemaStatement, nativePlanDataVersionStatement, nativePlanFamilyMembersStatement, nativePlanFamilyRowStatement} {
+		if _, err := s.journalStatement(ctx, which); err != nil {
+			return false, err
+		}
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return false, err
@@ -58,10 +65,7 @@ func (s *SQLiteStore) nativePlanFamilyHeadersAt(ctx context.Context, tx *sql.Tx,
 	// Reading sqlite_schema establishes the main database snapshot before its
 	// connection-local revision is observed. Do not trust writable schema_version
 	// counters or cache a view whose dependencies can belong to another database.
-	err := tx.QueryRowContext(ctx, `SELECT total_changes(), owned.rootpage, owned.sql,
-		EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='runs' COLLATE NOCASE)
-		FROM main.sqlite_schema AS owned
-		WHERE owned.name='runs' AND owned.type='table'`).Scan(&revision.changes, &revision.rootPage, &definition, &shadowed)
+	err := s.journalTxRow(ctx, tx, nativePlanSchemaStatement).Scan(&revision.changes, &revision.rootPage, &definition, &shadowed)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && shadowed {
 		marker, _, err := s.scanNativePlanFamilyHeaders(ctx, tx, origin, nil)
 		return marker, err
@@ -70,7 +74,7 @@ func (s *SQLiteStore) nativePlanFamilyHeadersAt(ctx context.Context, tx *sql.Tx,
 		return false, err
 	}
 	// Table-valued pragma names can be shadowed by ordinary tables/views.
-	if err := tx.QueryRowContext(ctx, "PRAGMA main.data_version").Scan(&revision.data); err != nil {
+	if err := s.journalTxRow(ctx, tx, nativePlanDataVersionStatement).Scan(&revision.data); err != nil {
 		return false, err
 	}
 	revision.schema = sha256.Sum256([]byte(definition))
@@ -98,7 +102,7 @@ func (s *SQLiteStore) nativePlanFamilyHeadersAt(ctx context.Context, tx *sql.Tx,
 		return s.readNativePlanFamilyHeaders(ctx, tx, origin)
 	}
 	if len(cache.entries) != 0 {
-		rows, err := tx.QueryContext(ctx, "SELECT id FROM runs WHERE id=? OR origin_id=?", origin, origin)
+		rows, err := s.journalRows(ctx, tx, nativePlanFamilyMembersStatement, origin, origin)
 		if err != nil {
 			return false, err
 		}
@@ -159,7 +163,7 @@ func nativePlanHeaderKeyColumn(ctx context.Context, tx *sql.Tx) (bool, error) {
 // The caller holds the cache lock and a single read snapshot. Membership is
 // always read; only a missing/invalidated row needs its full checkpoint blobs.
 func (s *SQLiteStore) readNativePlanFamilyHeaders(ctx context.Context, tx *sql.Tx, origin string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM runs WHERE id=? OR origin_id=?", origin, origin)
+	rows, err := s.journalRows(ctx, tx, nativePlanFamilyMembersStatement, origin, origin)
 	if err != nil {
 		return false, err
 	}
@@ -199,7 +203,7 @@ func (s *SQLiteStore) readNativePlanFamilyHeaders(ctx context.Context, tx *sql.T
 		return marker, err
 	}
 	for _, id := range missing {
-		payload, err := tx.QueryContext(ctx, "SELECT record,snapshot FROM main.runs WHERE id=?", id)
+		payload, err := s.journalRows(ctx, tx, nativePlanFamilyRowStatement, id)
 		if err != nil {
 			return false, err
 		}
@@ -236,7 +240,7 @@ const nativePlanHeaderReadThreshold = 1 << 20
 func (s *SQLiteStore) scanNativePlanFamilyHeaders(ctx context.Context, queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, origin string, retain func(string, bool)) (bool, int, error) {
-	rows, err := queryer.QueryContext(ctx, "SELECT id,record,snapshot FROM runs WHERE id=? OR origin_id=?", origin, origin)
+	rows, err := s.journalRows(ctx, queryer, nativePlanFamilyScanStatement, origin, origin)
 	if err != nil {
 		return false, 0, err
 	}

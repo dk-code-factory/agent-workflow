@@ -15,6 +15,11 @@ const (
 	nativePlanOriginStatement
 	nativePlanReferencesStatement
 	actionAttemptsStatement
+	nativePlanFamilyScanStatement
+	nativePlanFamilyMembersStatement
+	nativePlanFamilyRowStatement
+	nativePlanSchemaStatement
+	nativePlanDataVersionStatement
 )
 
 var journalQueries = [...]string{
@@ -27,6 +32,14 @@ var journalQueries = [...]string{
 			JOIN runs r ON r.id=h.run_id WHERE r.id=? OR r.origin_id=?) refs
 		JOIN helper_assets a ON refs.asset_origin=a.origin_id AND refs.asset_id=a.id`,
 	`SELECT a.record FROM action_attempts a JOIN attempts t ON t.id=a.attempt_id JOIN runs r ON r.id=t.run_id WHERE r.id=? OR r.origin_id=? ORDER BY a.rowid`,
+	`SELECT id,record,snapshot FROM runs WHERE id=? OR origin_id=?`,
+	`SELECT id FROM runs WHERE id=? OR origin_id=?`,
+	`SELECT record,snapshot FROM main.runs WHERE id=?`,
+	`SELECT total_changes(), owned.rootpage, owned.sql,
+		EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='runs' COLLATE NOCASE)
+		FROM main.sqlite_schema AS owned
+		WHERE owned.name='runs' AND owned.type='table'`,
+	`PRAGMA main.data_version`,
 }
 
 // Cache only these fixed statements, never their parameters or results.
@@ -63,4 +76,43 @@ func (s *SQLiteStore) journalStatement(ctx context.Context, which journalStateme
 	cache.statements[which] = statement
 	cache.mu.Unlock()
 	return statement, nil
+}
+
+// A transaction already owns the store's single connection. Bind statements
+// warmed before BeginTx, or use the original query when a direct caller has
+// not warmed them. Never prepare through DB while holding that connection.
+func (s *SQLiteStore) journalRows(ctx context.Context, queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, which journalStatement, args ...any) (*sql.Rows, error) {
+	if tx, ok := queryer.(*sql.Tx); ok {
+		s.journalSQL.mu.Lock()
+		statement := s.journalSQL.statements[which]
+		s.journalSQL.mu.Unlock()
+		if statement == nil {
+			return tx.QueryContext(ctx, journalQueries[which], args...)
+		}
+		bound := tx.StmtContext(ctx, statement)
+		defer bound.Close()
+		return bound.QueryContext(ctx, args...)
+	}
+	if db, ok := queryer.(*sql.DB); !ok || db != s.db {
+		return queryer.QueryContext(ctx, journalQueries[which], args...)
+	}
+	statement, err := s.journalStatement(ctx, which)
+	if err != nil {
+		return nil, err
+	}
+	return statement.QueryContext(ctx, args...)
+}
+
+func (s *SQLiteStore) journalTxRow(ctx context.Context, tx *sql.Tx, which journalStatement, args ...any) *sql.Row {
+	s.journalSQL.mu.Lock()
+	statement := s.journalSQL.statements[which]
+	s.journalSQL.mu.Unlock()
+	if statement == nil {
+		return tx.QueryRowContext(ctx, journalQueries[which], args...)
+	}
+	bound := tx.StmtContext(ctx, statement)
+	defer bound.Close()
+	return bound.QueryRowContext(ctx, args...)
 }
