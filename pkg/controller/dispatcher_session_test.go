@@ -51,7 +51,7 @@ def dispatch(context,engine):
 const dispatchSDKFixture = `import fs from 'node:fs';
 import readline from 'node:readline';
 const send=x=>console.log(JSON.stringify({version:2,...x}));
-send({type:'hello',provider_version:'claude-agent-sdk@0.3.322'});
+send({type:'hello',provider_version:'claude-agent-sdk@0.3.332'});
 const lines=readline.createInterface({input:process.stdin});
 lines.once('line',line=>{
  const q=JSON.parse(line);
@@ -208,7 +208,7 @@ func sessionWorkspace(t *testing.T) string {
 	for name, data := range map[string]string{
 		"agents.yml":        "agent-runtime: native\nagents:\n  native:\n    provider: claude-sdk\n    bridge: bridge/bridge.mjs\n    model: configured-model\n    tools: [Read, Bash]\n    authentication: {mode: native, credential-env: DISPATCH_FIXTURE_TOKEN}\n",
 		"bridge/bridge.mjs": dispatchSDKFixture,
-		"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.322"}`,
+		"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.332"}`,
 	} {
 		p := filepath.Join(workspace, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
