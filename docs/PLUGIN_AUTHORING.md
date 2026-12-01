@@ -225,6 +225,64 @@ already-admitted queued work. Inspection alone admits no new session. The
 memory-only `clirunner.InspectPlan` API and standalone `plan-admission` CLI retain
 their separate effect-free inspection guarantee.
 
+Use the separate versioned `inspect_plan_pure_v1` operation for structural
+admission before controller startup:
+
+```python
+pure = engine.inspect_plan_pure_v1(session=session)
+if not pure["bound"]:
+    raise ValueError(pure.get("diagnostics") or pure.get("occurrences"))
+session["expected_pure_identity"] = pure["identity"]
+# Apply application admission before entering the configured controller lifecycle.
+plan = engine.inspect_plan(session=session)
+session["expected_identity"] = plan["identity"]
+run = engine.start_session(session=session)
+```
+
+The pure operation validates the enclosing request scope, original and derived
+package identities and host closure, independently captures the same installed
+workflow, definitions, exact inputs and workspace configuration, and invokes the
+shared memory-only evaluator. It does not call controller `ensure`, open mutable
+controller state, resume retained queued work, inspect credentials, probe login
+or providers, execute configured commands or helpers, launch containers, claim
+tasks or contact a network. This guarantee covers the engine operation; developer
+Python remains responsible for its own application effects.
+
+Its `version: 1`, `kind: dispatcher-plan-pure-v1` response reports
+`selection_binding: captured-config-only`, `execution_authority: none`, and
+runtime/live conformance `not_checked`. It makes no comparison with an actual
+configured controller. The safe projection includes original/derived package,
+host, request and workspace digests, raw `config_sha256`, and domain-separated
+`sources_digest` and `inputs_digest`. Each occurrence retains its status, role
+identity, policy and output identity. Where available, `definition_sha256` hashes
+the raw definition bytes; `definition_digest` is the shared evaluator's distinct
+engine-domain digest. Supported occurrences also expose effective model, effort,
+native tools, broker grants, turn controls and formatting-tool requirement.
+Source bytes, prompts, input values, absolute source/configuration paths and
+credential references or values are excluded. Identity-unverified failures omit
+source/configuration identities rather than reconstructing them from rejected
+inputs.
+
+Rejected occurrences remain `unadmitted`, with a reason and no whole-plan
+identity. Pending occurrences and boundaries stay explicit: `bound: true` can
+include `pending: true`, `admitted: false`. A bound pending plan does not admit
+unknown future work or grant provider-wide authority. Unverified engine build
+metadata also prevents a bound identity. Deterministic fixtures establish these
+structural guarantees; they establish no released-engine or live-provider
+qualification.
+
+Carry `expected_pure_identity` unchanged through configured inspection and
+session start. The installed transport recaptures and compares it before
+controller startup; the controller independently repeats the comparison before
+adding its actual execution-boundary identity. Package, workflow, definition,
+input, configuration, selected runtime/role and grant drift reject before
+current-request execution. A mismatch between captured configuration and the
+actual controller also rejects explicitly. Configured inspection produces the
+separate `expected_identity` used for execution admission; the pure identity
+cannot replace it. Existing callers can omit `expected_pure_identity` and retain
+the original controller-backed flow. After an uncertain start, use the existing
+retained-session reconciliation rules below.
+
 A session retains the original enclosing request provenance. Its separate
 admission ID is derived from the enclosing request ID and `correlation_key`.
 Different assignments can therefore have independent sessions without replacing

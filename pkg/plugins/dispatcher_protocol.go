@@ -232,7 +232,7 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 	}
 	var result any
 	switch call.Operation {
-	case "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
+	case "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
 		return b.handleSession(ctx, call)
 	case "package_identity":
 		var req struct {

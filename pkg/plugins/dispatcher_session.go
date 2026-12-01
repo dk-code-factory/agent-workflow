@@ -27,6 +27,9 @@ type DispatchSessionIntent struct {
 	ResultJob        string         `json:"result_job"`
 	ResultStep       string         `json:"result_step"`
 	ExpectedIdentity string         `json:"expected_identity,omitempty"`
+	// ExpectedPureIdentity is optional structural evidence from
+	// inspect_plan_pure_v1. It never substitutes for ExpectedIdentity.
+	ExpectedPureIdentity string `json:"expected_pure_identity,omitempty"`
 }
 
 func (i DispatchSessionIntent) Provenance() workflows.DispatchProvenance {
@@ -53,6 +56,9 @@ func (i DispatchSessionIntent) Validate(requireIdentity bool) error {
 	if i.CorrelationKey == "" || requireIdentity && !dispatchDigest(i.ExpectedIdentity) || i.ExpectedIdentity != "" && !dispatchDigest(i.ExpectedIdentity) {
 		return fmt.Errorf("dispatcher session requires correlation and exact plan identity")
 	}
+	if i.ExpectedPureIdentity != "" && !dispatchDigest(i.ExpectedPureIdentity) {
+		return fmt.Errorf("dispatcher session requires exact pure plan identity")
+	}
 	return nil
 }
 
@@ -77,11 +83,16 @@ type DispatchPlanEvidence struct {
 	Occurrences        []DispatchOccurrenceEvidence   `json:"occurrences,omitempty"`
 }
 type DispatchOccurrenceEvidence struct {
-	Coordinate    string                      `json:"coordinate"`
-	Status        string                      `json:"status"`
-	RoleIdentity  string                      `json:"role_identity"`
-	RuntimePolicy *workflows.NativeTaskPolicy `json:"runtime_policy,omitempty"`
-	OutputDigest  string                      `json:"output_digest,omitempty"`
+	Reason            string                      `json:"reason,omitempty"`
+	DefinitionSHA256  string                      `json:"definition_sha256,omitempty"`
+	DefinitionDigest  string                      `json:"definition_digest,omitempty"`
+	ControlsDigest    string                      `json:"controls_digest,omitempty"`
+	EffectiveControls *DispatchOccurrenceControls `json:"effective_controls,omitempty"`
+	Coordinate        string                      `json:"coordinate"`
+	Status            string                      `json:"status"`
+	RoleIdentity      string                      `json:"role_identity"`
+	RuntimePolicy     *workflows.NativeTaskPolicy `json:"runtime_policy,omitempty"`
+	OutputDigest      string                      `json:"output_digest,omitempty"`
 }
 
 func DispatchPlanProjection(report clirunner.PlanAdmissionReport) DispatchPlanEvidence {
@@ -205,11 +216,19 @@ func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCal
 	if i.Intent.Scope != b.scope {
 		return nil, fmt.Errorf("dispatcher session scope differs")
 	}
-	if err := i.Validate(call.Operation != "inspect_plan"); err != nil {
+	if err := i.Validate(call.Operation != "inspect_plan" && call.Operation != "inspect_plan_pure_v1"); err != nil {
 		return nil, err
 	}
 	var result any
 	switch call.Operation {
+	case "inspect_plan_pure_v1":
+		// Engine-owned capture and evaluation, deliberately independent of
+		// callbacks which may ensure/recover the configured controller.
+		evidence, err := InspectDispatchPlanPure(ctx, i)
+		if err != nil {
+			return nil, err
+		}
+		result = evidence
 	case "inspect_plan":
 		if b.ops.InspectPlan == nil {
 			return nil, fmt.Errorf("dispatcher plan inspection unavailable")

@@ -51,6 +51,9 @@ type PlanRoleEvidence struct {
 }
 
 type PlanOccurrenceEvidence struct {
+	// Raw definition evidence for scoped projections. Excluded from this
+	// report's wire form and digest to preserve existing plan identities.
+	DefinitionSHA256 string                      `json:"-"`
 	Coordinate       string                      `json:"coordinate"`
 	Role             string                      `json:"role"`
 	RoleIdentity     string                      `json:"role_identity"`
@@ -258,6 +261,15 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	var roleWorkspace string
 	roleWorkspaceReady := false
+	// Materialization gives every occurrence a separate definition struct but
+	// retains the exact immutable captured source bytes/path. Reuse capture's
+	// raw SHA instead of rehashing large repeated (including rejected) sources.
+	definitionSources := make(map[string]workflows.AssetEntry, len(report.Sources))
+	for _, entry := range report.Sources {
+		if entry.Kind == "file" {
+			definitionSources[entry.Path] = entry
+		}
+	}
 	for _, task := range plan.Tasks {
 		if task.Skill != nil {
 			binding, err := plan.SkillBinding(task.SkillBinding)
@@ -269,6 +281,13 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 			task.Skill = &invocation
 		}
 		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason, CatalogSelection: task.CatalogSelection, ControlsDigest: task.ControlsDigest}
+		if task.Definition != nil {
+			source, ok := definitionSources[task.Definition.Source]
+			if !ok || source.Size != int64(len(task.Definition.Bytes)) {
+				return fail("source_identity_unverified")
+			}
+			evidence.DefinitionSHA256 = source.SHA256
+		}
 		if task.Pending && request.Envelope != nil {
 			evidence.Status = "pending"
 			report.Pending = true
