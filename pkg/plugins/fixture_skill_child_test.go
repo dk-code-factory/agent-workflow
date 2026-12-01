@@ -105,6 +105,7 @@ jobs:
 }
 
 func TestPluginFixtureChildOriginalDurableCompletion(t *testing.T) {
+	t.Parallel()
 	root := fixtureChildProject(t, fixtureChildScript())
 	r := fixtureReport(t, root)
 	if len(r.Cases[0].Skills) != 1 || !r.Cases[0].Skills[0].Complete || r.Cases[0].Skills[0].Profile != fixtureChildProfile {
@@ -166,6 +167,7 @@ func TestPluginFixtureChildOriginalDurableCompletion(t *testing.T) {
 }
 
 func TestPluginFixtureChildMissingOrChangedEvidenceRetainsOriginalHold(t *testing.T) {
+	t.Parallel()
 	variants := []string{"permit", "start", "task-start", "read-call", "read-output", "trailing-read", "final-message", "stop", "task-end", "result", "parent_terminal", "summary", "model", "effort", "parent", "session", "child", "task-run", "background", "extra-turn", "extra-tool", "read-resource", "read-call-id", "second-permit", "second-call", "second-options", "permit-parent", "permit-model", "permit-options", "permit-session", "authorization-before-skill", "credential"}
 	for _, variant := range variants {
 		t.Run(variant, func(t *testing.T) {
@@ -301,6 +303,7 @@ func editFixtureChildCase(t *testing.T, root string, edit func(*FixtureCase)) {
 }
 
 func TestPluginFixtureChildAccountingPreservesKnownCharges(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"cost", "model", "count", "floor", "conflict", "api-error"} {
 		t.Run(variant, func(t *testing.T) {
 			events := fixtureChildScript()
@@ -343,6 +346,7 @@ func TestPluginFixtureChildAccountingPreservesKnownCharges(t *testing.T) {
 }
 
 func TestPluginFixtureChildAdmissionAndSchemaRestrictions(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"codex", "model", "effort", "policy", "background", "turns", "calls", "tool", "resource", "profile"} {
 		t.Run("admission/"+variant, func(t *testing.T) {
 			root := fixtureChildProject(t, nil)
@@ -458,6 +462,7 @@ func TestPluginFixtureChildAdmissionAndSchemaRestrictions(t *testing.T) {
 }
 
 func TestPluginFixtureChildCallbackCancellationAndRetainedReadIntegrity(t *testing.T) {
+	t.Parallel()
 	events := fixtureChildScript()
 	ports := newFixturePorts([]FixtureOperation{{Uses: "agent/run", SkillChildEvents: events}})
 	runner := &fixtureNative{ports: ports, config: fixtureSkillConfig("claude-sdk", fixtureChildProfile), skillProfile: fixtureChildProfile}
@@ -504,6 +509,7 @@ func TestPluginFixtureChildCallbackCancellationAndRetainedReadIntegrity(t *testi
 }
 
 func TestPluginFixtureChildAdmissionOwnsAndPinsOriginalControls(t *testing.T) {
+	t.Parallel()
 	engine, prepared, _ := prepareSkillFixture(t, fixtureChildProject(t, fixtureChildScript()))
 	_, snap, err := engine.store.Load(t.Context(), prepared.ID)
 	if err != nil {
