@@ -97,7 +97,7 @@ test('one-sided removals fail', t => {
 });
 test('implementation, styles, examples, dependencies and browser configuration select all', t => {
   const f = fixture(t);
-  for (const file of ['ui/src/editor.tsx', 'ui/src/style.css', 'ui/playground.ts', 'workflows/example.yml', 'ui/package-lock.json', 'ui/vite.config.ts']) {
+  for (const file of ['ui/src/editor.tsx', 'ui/src/style.css', 'ui/playground.ts', 'workflows/example.yml', 'ui/package-lock.json', 'images/pins.json', 'ui/vite.config.ts']) {
     f.put(file, 'changed'); assert.deepEqual(f.check().selected, ['UF-01', 'UF-02']); rmSync(path.join(f.root, file));
   }
 });

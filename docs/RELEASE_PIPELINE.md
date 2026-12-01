@@ -215,6 +215,10 @@ new recurring release prerequisite or a substitute for existing certification.
 The source fingerprint covers all tracked bytes and modes. Builds require the
 exact pinned Go toolchain. Scans use current vulnerability databases; high or
 critical image vulnerabilities block release.
+Workflow setup reads the Go `toolchain` directive from `go.mod` and the exact
+Node version from `engines.node` in `images/pins.json`. Keep the Go toolchain
+pin and image source tags aligned with those native tool versions when updating
+them; setup action revisions and cache policies remain pinned in the workflows.
 Release scanners use official Linux binaries whose archive SHA256 values and
 versions are pinned in `scripts/release-scanners.json`. Update both architecture
 entries from the upstream release checksums when changing a scanner version.

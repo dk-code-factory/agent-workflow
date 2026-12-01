@@ -1,5 +1,8 @@
 {
   "go_toolchain": "go1.27.3",
+  "engines": {
+    "node": "26.13.0"
+  },
   "claude_sdk": "0.3.332",
   "codex_cli": "0.172.0",
   "guardian_protocol": "1",
