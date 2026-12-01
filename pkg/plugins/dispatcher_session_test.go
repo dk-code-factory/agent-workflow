@@ -96,8 +96,13 @@ func TestDispatcherSessionReadRejectsForeignResultAndGateBindings(t *testing.T) 
 		t.Fatal(err)
 	}
 	read := DispatchSessionRead{Session: i, RunID: strings.Repeat("a", 32)}
-	if _, err = b.handle(t.Context(), dispatchProtocolCall(t, "session_result", read)); err != nil {
+	raw, err := b.handle(t.Context(), dispatchProtocolCall(t, "session_result", read))
+	if err != nil {
 		t.Fatal(err)
+	}
+	var result workflows.DispatchSessionResult
+	if err = json.Unmarshal(raw, &result); err != nil || !result.Ready || !workflows.JSONValuesEqual(result.Structured, json.RawMessage(`{"verdict":"accepted"}`)) {
+		t.Fatal("protocol structured result changed", string(raw), err)
 	}
 	read.RunID = strings.Repeat("b", 32)
 	if _, err = b.handle(t.Context(), dispatchProtocolCall(t, "session_result", read)); err == nil {

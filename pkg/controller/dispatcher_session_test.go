@@ -255,6 +255,10 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 	}
 	handles := map[string]string{}
 	identities := map[string]string{}
+	expectedStructured := map[string]json.RawMessage{
+		"validation":    json.RawMessage(`{"validator":"fixture-validator","verdict":"accepted"}`),
+		"configuration": json.RawMessage(`{"configured":true,"chosen_model":"MODEL_FORGED"}`),
+	}
 	for _, purpose := range []string{"validation", "configuration", "clarification"} {
 		evidence, err := dispatch("inspect", purpose, purpose, "", "")
 		if err != nil {
@@ -334,6 +338,9 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 			if json.Unmarshal(raw, &result) != nil || !result.Ready || result.Policy == nil || result.Policy.Grant.Mode != "read-only" || result.Policy.TaskAttemptID == "" || result.Model != "configured-model" || result.DefinitionName != "fixture-validator" || len(result.DefinitionSHA256) != 64 || result.TaskAttemptID != result.Policy.TaskAttemptID || result.InvocationID != result.Policy.InvocationID {
 				t.Fatal("native result/evidence missing", string(raw))
 			}
+			if !workflows.JSONValuesEqual(result.Structured, expectedStructured[purpose]) {
+				t.Fatalf("%s structured result changed: got %s, want %s", purpose, result.Structured, expectedStructured[purpose])
+			}
 			if strings.Contains(string(raw), "PRIVATE_FULL_RUN_OUTPUT") || strings.Contains(string(raw), `"text":`) || strings.Contains(string(raw), `"outputs":`) {
 				t.Fatal("session result exposed full run/provider output", string(raw))
 			}
@@ -353,6 +360,7 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 	if json.Unmarshal(gateRaw, &gates) != nil || len(gates.Gates) != 1 || gates.Gates[0].State != "pending" || gates.Gates[0].Prompt != "Which configuration?" {
 		t.Fatal("original gate missing", string(gateRaw))
 	}
+	originalGate := gates.Gates[0]
 	answer := workflows.ExternalInputAnswer{AnswerID: "original-answer", EvidenceID: "original-question", Value: json.RawMessage(`"one"`)}
 	var accepted workflows.ExternalInputGate
 	func() {
@@ -368,6 +376,9 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 		var observed workflows.DispatchGateProjection
 		if json.Unmarshal(raw, &observed) != nil || len(observed.Gates) != 1 || observed.Gates[0].State != "accepted" || observed.Gates[0].Answer == nil || observed.Gates[0].Answer.AnswerID != "original-answer" {
 			t.Fatal("accepted gate not retained", string(raw))
+		}
+		if observed.Gates[0].ID != originalGate.ID || observed.Gates[0].OriginID != originalGate.OriginID || observed.Gates[0].RunID != originalGate.RunID || observed.Gates[0].EvidenceID != answer.EvidenceID || !workflows.JSONValuesEqual(observed.Gates[0].Answer, answer) {
+			t.Fatal("accepted gate identity or submitted answer changed", string(raw))
 		}
 	}()
 	awaitDispatcherSessionStatus(t, client, handles["clarification"], workflows.RunStatusSucceeded)
@@ -391,6 +402,9 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 	}
 	if json.Unmarshal(gateRaw, &gates) != nil || len(gates.Gates) != 1 || gates.Gates[0].State != "consumed" || gates.Gates[0].Answer == nil || gates.Gates[0].Answer.AnswerID != "original-answer" {
 		t.Fatal("retained consumed gate changed", string(gateRaw))
+	}
+	if gates.Gates[0].ID != originalGate.ID || gates.Gates[0].OriginID != originalGate.OriginID || gates.Gates[0].RunID != originalGate.RunID || gates.Gates[0].EvidenceID != answer.EvidenceID || !workflows.JSONValuesEqual(gates.Gates[0].Answer, answer) {
+		t.Fatal("consumed gate identity or submitted answer changed after restart", string(gateRaw))
 	}
 	effects, _ := os.ReadFile(filepath.Join(workspace, "provider-effects"))
 	if string(effects) != "effect\neffect\n" {
@@ -716,6 +730,10 @@ func TestDispatcherInstalledHelperEnvelopeUsesActualController(t *testing.T) {
 	if json.Unmarshal(raw, &result) != nil || !result.Ready || result.Policy == nil || result.Model != "configured-model" {
 		t.Fatal("helper composition lost native evidence", string(raw))
 	}
+	expectedStructured := json.RawMessage(`{"configured":true,"chosen_model":"MODEL_FORGED"}`)
+	if !workflows.JSONValuesEqual(result.Structured, expectedStructured) {
+		t.Fatalf("helper structured result changed: got %s, want %s", result.Structured, expectedStructured)
+	}
 	if strings.Contains(string(raw), "fixture-private-helper-token") || strings.Contains(string(raw), "DISPATCH_HELPER_FIXTURE_REFERENCE") {
 		t.Fatal("helper secret/reference escaped result projection", string(raw))
 	}
@@ -744,8 +762,12 @@ func TestDispatcherInstalledHelperEnvelopeUsesActualController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	result = workflows.DispatchSessionResult{}
 	if json.Unmarshal(raw, &result) != nil || !result.Ready || result.Policy == nil {
 		t.Fatal("helper retained result missing", string(raw))
+	}
+	if !workflows.JSONValuesEqual(result.Structured, expectedStructured) {
+		t.Fatalf("helper structured result changed after restart: got %s, want %s", result.Structured, expectedStructured)
 	}
 	changed := session
 	changed.Intent.SecretRefs = map[string]string{"github_token": "DIFFERENT_HELPER_REFERENCE"}
