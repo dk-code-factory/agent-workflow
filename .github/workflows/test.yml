@@ -34,16 +34,7 @@ jobs:
       - run: test "$(go env GOOS)/$(go env GOARCH)" = 'linux/amd64'
       - name: Check complete Go dependency locks before tests and packaging
         run: make go-locks-check
-      - name: Test remaining Go packages, check and build
-        run: make test-native check build
-      - run: npm ci --prefix bridge/claude --ignore-scripts
-      - run: npm ci --prefix images/codex --ignore-scripts
-      - run: node --check bridge/claude/bridge.mjs
-      - run: node --test bridge/claude/isolation.test.mjs bridge/claude/broker-stream.test.mjs
-      - run: go test ./pkg/clirunner ./internal/engine -run 'TestSDK(Bridge|Broker|Conversation|Native)AgainstFakeGateway|TestSDKBrokerNativeStreamBoundaries|TestSDKManaged|TestManagedConversationNative|TestManagedPublicAgentTaskNativeContinuation|TestCodexAgainstFakeGateway|TestCodexSkillAgainstFakeGateway|TestSkill(SDK|ChildBridge)AgainstFakeGateway' -count=1
-        env:
-          AGENT_WORKFLOW_SDK_TEST: '1'
-          AGENT_WORKFLOW_CODEX_TEST: '1'
+      - uses: ./.github/actions/native-checks
   prfix-race:
     name: PR-fix race ${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -168,38 +159,8 @@ jobs:
           command -v gcc
       - name: Check complete Go dependency locks before namespace tests
         run: make go-locks-check
-      - name: Verify both generated routes on a private read-only package mount
+      - uses: ./.github/actions/dispatcher-readonly
         timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 022
-          fixture_home=$(mktemp -d "$RUNNER_TEMP/dispatcher-readonly-home.XXXXXX")
-          sudo env -i "PATH=$PATH" "HOME=$fixture_home" \
-            "GOMODCACHE=$(go env GOMODCACHE)" "GOCACHE=$(go env GOCACHE)" \
-            "TMPDIR=$RUNNER_TEMP" GOENV=off GOTOOLCHAIN=local GOWORK=off \
-            GOPROXY=off GOSUMDB=off GOFLAGS=-mod=readonly CGO_ENABLED=1 CC=gcc \
-            AGENT_WORKFLOW_TEST_READONLY_DISPATCH=1 \
-            timeout --signal=TERM --kill-after=10s 240s \
-            go test -race -json -count=1 -timeout=3m ./pkg/plugins \
-            -run '^TestGeneratedDispatcherRoutesOnReadOnlyBind$' \
-            | tee "$RUNNER_TEMP/dispatcher-readonly.json"
-          python3 -I -S -B - "$RUNNER_TEMP/dispatcher-readonly.json" <<'PYTHON'
-          import json, sys
-          events = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
-          expected = ['TestGeneratedDispatcherRoutesOnReadOnlyBind',
-                      'TestGeneratedDispatcherRoutesOnReadOnlyBind/codex',
-                      'TestGeneratedDispatcherRoutesOnReadOnlyBind/claude']
-          for action in ('run', 'pass'):
-              actual = [event['Test'] for event in events
-                        if event['Action'] == action and 'Test' in event]
-              assert sorted(actual) == sorted(expected), (action, actual)
-          assert not any(event['Action'] in ('skip', 'fail') for event in events), events
-          passed = [event['Package'] for event in events
-                    if event['Action'] == 'pass' and 'Test' not in event]
-          assert passed == ['github.com/dk-code-factory/agent-workflow/pkg/plugins'], passed
-          PYTHON
-          git diff --exit-code -- go.mod go.sum ui/package.json ui/package-lock.json
   workflow-validation:
     name: Workflow validation
     runs-on: ubuntu-24.04
@@ -224,36 +185,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/ui-checks
         with:
-          node-version: '26.13.0'
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - run: npm ci --prefix ui --ignore-scripts
-      - name: Check flow checker and UF documentation synchronization
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          node --test ui/scripts/flows-check.test.mjs
-          node ui/scripts/flows-check.mjs --ci
-      - name: Check types and unit tests
-        run: |
-          npm run check --prefix ui
-          npm test --prefix ui
-      - name: Build and test packed consumers
-        run: |
-          npm run build --prefix ui
-          npm run test:consumers --prefix ui
-      - name: Run browser tests
-        run: npm run test:browser --prefix ui -- --project=chromium --workers=4
-      - name: Upload UI browser failure reports
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: workflow-ui-chromium-failure
-          path: |
-            ui/playwright-report/
-            ui/test-results/
-          if-no-files-found: ignore
+          browser: chromium
+          workers: 4
   required:
     name: Required
     if: always()

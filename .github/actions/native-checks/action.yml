@@ -1,0 +1,20 @@
+name: Native deterministic checks
+description: Run native tests, tooling, builds and locked local fake gateways.
+runs:
+  using: composite
+  steps:
+    - run: make test-native check build
+      shell: bash
+    - run: npm ci --prefix bridge/claude --ignore-scripts
+      shell: bash
+    - run: npm ci --prefix images/codex --ignore-scripts
+      shell: bash
+    - run: node --check bridge/claude/bridge.mjs
+      shell: bash
+    - run: node --test bridge/claude/isolation.test.mjs bridge/claude/broker-stream.test.mjs
+      shell: bash
+    - run: go test ./pkg/clirunner ./internal/engine -run 'TestSDK(Bridge|Broker|Conversation|Native)AgainstFakeGateway|TestSDKBrokerNativeStreamBoundaries|TestSDKManaged|TestManagedConversationNative|TestManagedPublicAgentTaskNativeContinuation|TestCodexAgainstFakeGateway|TestCodexSkillAgainstFakeGateway|TestSkill(SDK|ChildBridge)AgainstFakeGateway' -count=1
+      shell: bash
+      env:
+        AGENT_WORKFLOW_SDK_TEST: '1'
+        AGENT_WORKFLOW_CODEX_TEST: '1'

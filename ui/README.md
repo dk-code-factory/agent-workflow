@@ -313,7 +313,8 @@ Browser selection is conservative:
 - UF/spec changes select those flows; shared helper or fixture changes select
   their affected flows.
 - UI source, styles, playground, examples, dependencies, and browser/build/gate
-  configuration (including both CI and pre-release workflows) select all flows.
+  configuration (including both CI and pre-release workflows and their shared
+  `.github/actions/ui-checks` action) select all flows.
 - Unrelated changes still check all mappings but start no browser.
 
 The local run uses Chromium, two workers, no retries, and automatic waiting.
