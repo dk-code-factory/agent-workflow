@@ -13,7 +13,7 @@ import (
 
 func (s *SQLiteStore) AdmitInvocation(ctx context.Context, record runtimeexec.Record) error {
 	// Prepare before acquiring the transaction: this store has one connection.
-	statement, err := s.invocationStatement(ctx, admitInvocationStatement)
+	statement, err := s.journalStatement(ctx, admitInvocationStatement)
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func (s *SQLiteStore) UpdateInvocation(ctx context.Context, record runtimeexec.R
 	if err != nil {
 		return err
 	}
-	statement, err := s.invocationStatement(ctx, updateInvocationStatement)
+	statement, err := s.journalStatement(ctx, updateInvocationStatement)
 	if err != nil {
 		return err
 	}

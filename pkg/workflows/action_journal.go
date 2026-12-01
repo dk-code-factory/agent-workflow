@@ -52,7 +52,11 @@ func actionJournal(store RunStore) ActionJournal {
 }
 
 func (s *SQLiteStore) ActionAttempts(ctx context.Context, run string) ([]ActionAttempt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.record FROM action_attempts a JOIN attempts t ON t.id=a.attempt_id JOIN runs r ON r.id=t.run_id WHERE r.id=? OR r.origin_id=? ORDER BY a.rowid`, run, run)
+	statement, err := s.journalStatement(ctx, actionAttemptsStatement)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := statement.QueryContext(ctx, run, run)
 	if err != nil {
 		return nil, err
 	}
