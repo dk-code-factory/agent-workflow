@@ -308,9 +308,6 @@ func portableFixtureAssignment(input any) map[string]any {
 }
 
 func TestPortablePRFixStockEngineRetainsSessionsAndInputSensitiveCoverage(t *testing.T) {
-	// Fake container guardians are subprocesses of this instrumented binary.
-	// Keep race detection enabled without paying its exit sleep for every hook.
-	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_COUNT", "0")
@@ -679,7 +676,6 @@ func TestPortablePRFixAuthoredMergeAuthorized(t *testing.T) {
 
 func testPortablePRFixAuthoredSelection(t *testing.T, scenario string) {
 	t.Helper()
-	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_COUNT", "0")
