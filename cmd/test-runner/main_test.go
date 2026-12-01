@@ -132,7 +132,46 @@ func fixtureRunner(t *testing.T) *runner {
 	if err := os.WriteFile(filepath.Join(root, "scripts", "race-test-durations.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "package-test-durations.json"), []byte(`{"packages":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	return &runner{root: root, stdout: io.Discard, stderr: io.Discard}
+}
+
+func TestSupportingPackagesStartLongestFirstWithoutChangingCoverage(t *testing.T) {
+	r := fixtureRunner(t)
+	data := `{"packages":{"example/a":1,"example/z":9,"example/stale":100}}`
+	if err := os.WriteFile(filepath.Join(r.root, "scripts", "package-test-durations.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+		if slices.Equal(args, []string{"list", "./..."}) {
+			fmt.Fprintln(out, "example/a\nexample/new\nexample/z")
+		} else {
+			t.Fatalf("unexpected execution: %v", args)
+		}
+		return 0
+	}
+	tasks, err := r.plan(t.Context(), options{suite: "native"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []task{{Package: "example/z"}, {Package: "example/a"}, {Package: "example/new"}}
+	if !reflect.DeepEqual(tasks, want) {
+		t.Fatalf("plan %v, want %v", tasks, want)
+	}
+}
+
+func TestPackageTimingInventoryRejectsInvalidCosts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timings.json")
+	for _, data := range []string{`{}`, `{"packages":null}`, `{"packages":{"a":0}}`, `{"packages":{"a":-1}}`, `{"packages":{"a":true}}`, `{"packages":{"a":1e999}}`} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadPackageDurations(path); err == nil {
+			t.Fatalf("accepted inventory %s", data)
+		}
+	}
 }
 
 func TestDiscoveryWarmsRaceBuildAndExecutionPreservesEnvironment(t *testing.T) {

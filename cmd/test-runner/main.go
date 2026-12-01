@@ -131,6 +131,28 @@ func loadDurations(path, pkg string) (map[string]float64, error) {
 	return durations, nil
 }
 
+func loadPackageDurations(path string) (map[string]float64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var inventory struct {
+		Packages map[string]float64 `json:"packages"`
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		return nil, err
+	}
+	if inventory.Packages == nil {
+		return nil, errors.New("package timing inventory must contain packages")
+	}
+	for name, seconds := range inventory.Packages {
+		if seconds <= 0 || math.IsInf(seconds, 0) || math.IsNaN(seconds) {
+			return nil, fmt.Errorf("package timing for %s must be finite positive seconds", name)
+		}
+	}
+	return inventory.Packages, nil
+}
+
 func partition(names []string, shards int, durations map[string]float64) ([][]string, error) {
 	if shards < 1 || shards > len(names) {
 		return nil, errors.New("every shard must contain at least one test")
@@ -271,6 +293,27 @@ func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 	if len(tasks) == 0 {
 		return nil, errors.New("no supporting Go packages discovered")
 	}
+	durations, err := loadPackageDurations(filepath.Join(r.root, "scripts", "package-test-durations.json"))
+	if err != nil {
+		return nil, err
+	}
+	// Start slow supporting packages while other suites are admitted below.
+	// Discovery owns coverage; an unmeasured package still runs with weight 1.
+	cost := func(pkg string) float64 {
+		if seconds, ok := durations[pkg]; ok {
+			return seconds
+		}
+		return 1
+	}
+	slices.SortFunc(tasks, func(a, b task) int {
+		if cost(a.Package) > cost(b.Package) {
+			return -1
+		}
+		if cost(a.Package) < cost(b.Package) {
+			return 1
+		}
+		return strings.Compare(a.Package, b.Package)
+	})
 	supportCount := len(tasks)
 	if o.suite != "native" {
 		if err := add(clirunnerPackage, o.clirunnerShards); err != nil {

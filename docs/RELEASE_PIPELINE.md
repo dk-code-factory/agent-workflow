@@ -14,14 +14,15 @@ A stable version-tag push follows this order:
 1. Validate the signed annotated tag, version, clean source identity, main ancestry
    and successful exact-commit main CI. Candidate validation needs no evidence.
 2. Run the reusable credential-free `pre-release.yml`: native race/tests/vet on
-   four platforms, filesystem fixtures, Docker/Podman checks, locked SDK fake
+   Linux amd64/arm64, filesystem fixtures, Docker/Podman checks, locked SDK fake
    gateway, three browser projects and the `Pre-release Required` aggregate.
-   Each platform runs six PR-fix shards, four workflow shards and two CLI runner
-   shards in separate jobs. The 62-job matrix keeps the long race suites out of
-   native jobs. Native jobs run `make test-native check build`; all shards remain
-   required. PR and pre-release race jobs share `.github/actions/race-shard`
-   while retaining their platform matrices, cache workloads and timing names.
-3. Build archives reproducibly and build, test and scan both worker images.
+   Each architecture runs six PR-fix, four workflow and two CLI runner shards in
+   separate jobs. Native jobs run `make test-native check build`; all shards
+   remain required. CI/CD does not execute macOS jobs.
+   PR and pre-release race jobs share `.github/actions/race-shard` while
+   retaining their platform matrices, cache workloads and timing names.
+3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
+   build, test and scan both worker images.
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
 5. Upload an unsigned sanitized aggregate, then open `release-certification` for
@@ -56,6 +57,10 @@ Go test processes across all packages and shards (default four);
 The scheduler interleaves suites so they can overlap, waits for every scheduled
 test process, and reports failure if any process fails. `make test-support` runs
 supporting packages through the same Go scheduler, with fresh execution for CI.
+Supporting packages start longest first using measured package runtimes in
+`scripts/package-test-durations.json`. Go discovery still determines coverage;
+new packages run with a one-second weight and obsolete timings select no work.
+The source commit and CI job in that inventory identify its measurements.
 Python helper tests belong to `go test ./examples/pr-fix`; they run as part of
 that example package, rather than as a prerequisite for core packages.
 Local `make test` and `make test-core` allow successful Go test-result reuse.
