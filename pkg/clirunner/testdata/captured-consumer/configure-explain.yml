@@ -1,0 +1,54 @@
+# Static configuration explain session; public presets/configure.yml remain for retained runs.
+name: cf-workflows:configuration explain
+'on':
+  workflow_call:
+    inputs:
+      prompt:
+        type: string
+        required: true
+      model:
+        type: string
+        default: ''
+      input:
+        type: object
+        required: true
+      turns:
+        type: number
+        default: 8
+    outputs:
+      explain:
+        value: ${{ jobs.explain.outputs.session }}
+schemas:
+  explain:
+    type: object
+    required:
+    - explanation
+    - citations
+    properties:
+      explanation:
+        type: string
+      citations:
+        type: array
+        items:
+          type: string
+    additionalProperties: false
+jobs:
+  explain:
+    steps:
+    - id: session
+      uses: agent/run
+      with:
+        agent:
+          select: leaf
+          definitions:
+            leaf: agents/configuration.yaml
+        model: ${{ inputs.model }}
+        turns: ${{ inputs.turns }}
+        prompt: ${{ inputs.prompt }}
+        input: ${{ inputs.input }}
+        output:
+          format: json
+          repair-attempts: 0
+          schema: explain
+    outputs:
+      session: ${{ steps.session.outputs }}

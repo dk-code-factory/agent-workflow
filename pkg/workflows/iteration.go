@@ -418,7 +418,7 @@ func (e *Executor) executeIterationItem(ctx context.Context, id string, job Job,
 				if secretErr != nil {
 					return fail(secretErr)
 				}
-				child, loadErr = e.execute(ctx, child.WorkflowRef, RunRequest{credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: child.WorkflowRef, runID: child.ID, Inputs: childSnap.Inputs, Secrets: childSecrets, SecretRefs: req.SecretRefs, Metadata: childSnap.Metadata, Event: req.Event, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, ordered: true}, all, slots, depth+1, child)
+				child, loadErr = e.execute(ctx, child.WorkflowRef, RunRequest{NativePlan: req.NativePlan, nativePlanBinding: childSnap.NativePlan, credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: child.WorkflowRef, runID: child.ID, Inputs: childSnap.Inputs, Secrets: childSecrets, SecretRefs: req.SecretRefs, Metadata: childSnap.Metadata, Event: req.Event, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, ordered: true}, all, slots, depth+1, child)
 			}
 		}
 		if loadErr == nil && child.Status == RunStatusSucceeded && !iterationRetry(child) {
@@ -480,7 +480,14 @@ func (e *Executor) executeIterationItem(ctx context.Context, id string, job Job,
 		logical = req.runID
 	}
 	metadata["iteration_logical_run_id"] = actionHash([]any{logical, id, item.Key})
-	childReq := RunRequest{credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: ref, Inputs: item.Inputs, Secrets: secrets, SecretRefs: req.SecretRefs, Event: req.Event, Metadata: metadata, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, runID: r.ChildID, ordered: true}
+	childReq := RunRequest{NativePlan: req.NativePlan, nativePlanBinding: nativePlanChildBinding(req.nativePlanBinding), credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: ref, Inputs: item.Inputs, Secrets: secrets, SecretRefs: req.SecretRefs, Event: req.Event, Metadata: metadata, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, runID: r.ChildID, ordered: true}
+	if waitingChild != nil {
+		_, retained, err := journal.Load(ctx, waitingChild.ID)
+		if err != nil {
+			return fail(err)
+		}
+		childReq.nativePlanBinding = retained.NativePlan
+	}
 	child, childErr := e.execute(ctx, ref, childReq, all, slots, depth+1, waitingChild)
 	r.Status = "completed"
 
@@ -764,9 +771,19 @@ func (e *Executor) validateIterationRecovery(ctx context.Context, run *Run, snap
 			return nil
 		}
 		seen[r.ID] = true
-		for ref, w := range s.Definitions {
-			if actionHash(w) != s.Hashes[ref] {
-				return fmt.Errorf("%w: snapshot hash mismatch for %s", ErrActionIntegrity, ref)
+		if s.NativePlan != nil {
+			hashes, err := nativeSnapshotHashes(s.Definitions)
+			if s.Package != nil && s.Package.Dispatch != nil {
+				hashes[DispatchSnapshotHashKey] = actionHash(s.Package)
+			}
+			if err != nil || !JSONValuesEqual(hashes, s.Hashes) {
+				return fmt.Errorf("%w: native snapshot hash mismatch", ErrActionIntegrity)
+			}
+		} else {
+			for ref, w := range s.Definitions {
+				if actionHash(w) != s.Hashes[ref] {
+					return fmt.Errorf("%w: snapshot hash mismatch for %s", ErrActionIntegrity, ref)
+				}
 			}
 		}
 		w := s.Definitions[r.WorkflowRef]

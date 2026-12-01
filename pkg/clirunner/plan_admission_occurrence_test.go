@@ -213,7 +213,7 @@ func TestInspectPlanReusableUnsupportedAndMissingInputsStayUnadmitted(t *testing
 			case "ambiguous-skill":
 				request.Inputs["alternate"] = request.Inputs["selected"]
 			case "dynamic-model":
-				edit("workflows/sub/child.yml", "prompt: Work", "prompt: Work\n          model: '${{ inputs.subject }}'")
+				edit("workflows/sub/child.yml", "prompt: Work", "prompt: Work\n          model: '${{ steps.previous.outputs.model }}'")
 			case "malformed-unselected":
 				replacePlanSource(&request, "workflows/sub/alternate.yaml", func(string) string { return "invalid: definition" })
 			case "unsupported-unselected":

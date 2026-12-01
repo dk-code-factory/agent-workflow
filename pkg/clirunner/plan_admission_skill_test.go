@@ -241,7 +241,7 @@ func TestInspectPlanSelectedSkillConcreteDenials(t *testing.T) {
 			case "missing-sdk":
 				replacePlanSource(&request, "bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json", func(string) string { return "{}" })
 			case "dynamic-model":
-				editWorkflow("prompt: Review,", "prompt: Review, model: '${{ inputs.subject }}',")
+				editWorkflow("prompt: Review,", "prompt: Review, model: '${{ steps.previous.outputs.model }}',")
 			case "empty-model":
 				editWorkflow("prompt: Review,", "prompt: Review, model: '',")
 			}

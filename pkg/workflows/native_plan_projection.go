@@ -10,9 +10,10 @@ import (
 // checks. They must not discover credentials, pin runtimes or perform preflight.
 // Supplying callbacks confers no authority to execute or restore a workflow.
 type NativePlanStructuralControls struct {
-	Task   func(*AgentDefinition) (*AgentDefinition, error)
-	Output func(*AgentOutputContract) error
-	Skill  func(*SkillInvocation) (*SkillInvocation, error)
+	Occurrence func(AgentRequest) (AgentRequest, error)
+	Task       func(*AgentDefinition) (*AgentDefinition, error)
+	Output     func(*AgentOutputContract) error
+	Skill      func(*SkillInvocation) (*SkillInvocation, error)
 }
 
 // VerifySnapshot compares only source-derived workflow definitions/hashes,
@@ -141,7 +142,7 @@ func (c *NativePlanCapture) executionInspection(ctx context.Context, entry strin
 		return nil, nil, err
 	}
 	for _, task := range plan.Tasks {
-		if task.Reason != "" {
+		if task.Reason != "" && !(c.selection.Envelope != nil && task.Pending) {
 			return nil, nil, nativePlanInvalid()
 		}
 	}
@@ -217,4 +218,12 @@ func (c *NativePlanCapture) executionProjectionWithInputs(ctx context.Context, e
 		return nil, nil, nativePlanInvalid()
 	}
 	return all, sources, nil
+}
+
+// ValidateStructuralControls checks all captured definition/catalog/output/skill
+// controls with the actual engine's pure admission rules, including those behind
+// pending branches. It does not admit a runtime occurrence or create state.
+func (c *NativePlanCapture) ValidateStructuralControls(ctx context.Context, entry string, controls NativePlanStructuralControls) error {
+	_, _, err := c.executionProjection(ctx, entry, "00000000000000000000000000000000", controls)
+	return err
 }

@@ -616,7 +616,25 @@ func (e *Executor) pinHelperBundles(ctx context.Context, all map[string]*Workflo
 			if err != nil {
 				return err
 			}
-			bundle, err := store.CaptureHelperBundle(ctx, e.bundleOrigin, filepath.Dir(resolved.Path), declarations)
+			base := filepath.Dir(resolved.Path)
+			if e.nativePlan != nil {
+				// Captured-plan helpers are read from owned captured bytes, never
+				// from mutable caller/workspace paths during runtime admission.
+				inputs := make([]AssetInput, len(e.nativePlan.Capture.sources))
+				for i, s := range e.nativePlan.Capture.sources {
+					inputs[i] = s.Input
+				}
+				captured, err := store.CaptureAssetBundle(ctx, e.bundleOrigin, inputs)
+				if err != nil {
+					return err
+				}
+				root, err := store.AssetBundlePath(captured)
+				if err != nil {
+					return err
+				}
+				base = filepath.Join(root, filepath.Dir(filepath.FromSlash(ref)))
+			}
+			bundle, err := store.CaptureHelperBundle(ctx, e.bundleOrigin, base, declarations)
 			if err != nil {
 				return err
 			}

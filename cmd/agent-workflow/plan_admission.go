@@ -82,7 +82,7 @@ func planAdmissionCommand(ctx context.Context, args []string, stdin io.Reader, s
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !report.Admitted {
+	if !report.Bound {
 		return errPlanUnadmitted
 	}
 	return nil

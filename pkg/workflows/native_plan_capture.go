@@ -68,8 +68,25 @@ func (c *NativePlanCapture) Record() NativePlanRecord {
 	for i := range sources {
 		sources[i].Input.Data = append([]byte(nil), sources[i].Input.Data...)
 	}
+	return NativePlanRecord{Version: 1, Identity: c.Identity(), Sources: sources, Selection: c.Selection()}
+}
+
+// Identity describes immutable captured bytes and selection without exporting
+// or copying source buffers. It is comparison data, never admission authority.
+func (c *NativePlanCapture) Identity() string {
+	if c == nil || c.bundle == nil {
+		return ""
+	}
+	return actionHash([]any{c.bundle.ID, c.selection})
+}
+
+// Selection returns an independent view; callers cannot mutate the capture.
+func (c *NativePlanCapture) Selection() NativePlanSelection {
+	if c == nil {
+		return NativePlanSelection{}
+	}
 	selection, _ := nativePlanSelection([]NativePlanSelection{c.selection})
-	return NativePlanRecord{Version: 1, Identity: actionHash([]any{c.bundle.ID, c.selection}), Sources: sources, Selection: selection}
+	return selection
 }
 
 func RestoreNativePlan(ctx context.Context, record NativePlanRecord) (*NativePlanCapture, error) {
@@ -109,6 +126,7 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 		return nil, nil, fmt.Errorf("invalid_sources")
 	}
 	selection := c.selection
+	materialization.inputValues.allowSecretRefs = selection.Envelope != nil
 	canonical, err := CanonicalLocalRef(ref)
 	if err != nil || canonical != ref {
 		return nil, nil, fmt.Errorf("invalid_workflow_reference")
@@ -116,6 +134,9 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 	validation := newNativePlanValidation(ctx)
 	closure, err := nativePlanClosure(ctx, files, ref, validation)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.validateEnvelope(ctx, ref, closure); err != nil {
 		return nil, nil, err
 	}
 	w := closure[ref]
@@ -135,7 +156,7 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 		return nil, nil, err
 	}
 	materialization.validation = validation
-	plan, err := nativePlanOccurrences(ctx, closure, files, ref, resolved, selection.Inputs, skills, selection.Workspace, bundle, materialization)
+	plan, err := nativePlanOccurrences(ctx, closure, files, ref, resolved, selection.Inputs, skills, selection.Workspace, bundle, materialization, selection.Envelope != nil)
 	return plan, resolved, err
 }
 
@@ -216,4 +237,15 @@ func (e *Executor) loadCaptured(ctx context.Context, capture *NativePlanCapture,
 		return nil, err
 	}
 	return all, nil
+}
+
+// SourceManifest returns a detached nonsecret asset manifest without parsing a
+// workflow, probing the host or creating controller/workspace state.
+func (c *NativePlanCapture) SourceManifest() *AssetBundle {
+	if c == nil {
+		return nil
+	}
+	copy := *c.bundle
+	copy.Entries = append([]AssetEntry(nil), c.bundle.Entries...)
+	return &copy
 }

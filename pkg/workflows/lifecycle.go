@@ -193,6 +193,12 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 	if err := e.checkEffectAdmission(ctx, ec.RunID); err != nil {
 		return result, err
 	}
+	if child && e.nativePlan != nil {
+		ec.nativePlanInputs = newNativePlanInputMaterialization(ctx)
+		if err := e.VerifyNativePlan(ctx, ec.RunID); err != nil {
+			return result, err
+		}
+	}
 	allowed, err := evalIf(step.If, ec)
 	if err == nil && !allowed {
 		result.Status = RunStatusSkipped

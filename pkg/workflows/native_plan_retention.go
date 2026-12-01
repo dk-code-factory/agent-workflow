@@ -24,10 +24,11 @@ const maxNativePlanRecordBytes = 2 << 20
 // NativePlanBinding is untrusted storage data, never an admission assertion.
 // Source and Record are separate owned bundles with independent manifests.
 type NativePlanBinding struct {
-	Version int          `json:"version"`
-	SHA256  string       `json:"sha256"`
-	Source  *AssetBundle `json:"source"`
-	Record  *AssetBundle `json:"record"`
+	Occurrence *AssetBundle `json:"occurrence,omitempty"`
+	Version    int          `json:"version"`
+	SHA256     string       `json:"sha256"`
+	Source     *AssetBundle `json:"source"`
+	Record     *AssetBundle `json:"record"`
 }
 
 // NativePlanVerifier is a trusted engine integration, obtained from the actual
@@ -70,6 +71,9 @@ func nativePlanMarkers(run *Run, snap Snapshot) error {
 	}
 	origin := originID(run, snap)
 	if len(origin) != 32 || !hexID(origin) || b.Source.OriginID != origin || b.Record.OriginID != origin || b.Source.ID == b.Record.ID {
+		return nativePlanInvalid()
+	}
+	if b.Occurrence != nil && b.Occurrence.OriginID != origin {
 		return nativePlanInvalid()
 	}
 	return nil
@@ -197,7 +201,7 @@ func (s *SQLiteStore) linkNativePlan(ctx context.Context, tx *sql.Tx, run *Run, 
 	if snap.NativePlan == nil {
 		return nil
 	}
-	for _, bundle := range []*AssetBundle{snap.NativePlan.Source, snap.NativePlan.Record} {
+	for _, bundle := range nativePlanBundles(snap.NativePlan) {
 		if err := s.VerifyAssetBundle(bundle); err != nil {
 			return err
 		}
@@ -491,6 +495,9 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	capture, record, err := s.restoreNativePlan(ctx, rootSnap.NativePlan)
 	if err != nil {
 		return err
+	}
+	if capture.selection.Envelope != nil {
+		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier)
 	}
 	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
 	if err != nil || root.WorkflowRef != record.Entry {

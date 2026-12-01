@@ -546,6 +546,18 @@ func (e *Executor) validateCompletedContainerActions(ctx context.Context, origin
 	validation := &Run{ID: randomID(), OriginID: original.ID, Owner: randomID(), Generation: 1, Version: 1, WorkflowRef: original.WorkflowRef, Status: RunStatusRunning, StartedAt: time.Now().UTC(), Jobs: map[string]JobExecution{}}
 	validationSnapshot := snap
 	validationSnapshot.RequestID = ""
+	if e.nativePlan != nil && e.nativePlan.Capture.selection.Envelope != nil {
+		validation.NativePlanSHA = original.NativePlanSHA
+		validationSnapshot.NativePlan = nativePlanChildBinding(snap.NativePlan)
+		validationSnapshot.Metadata, _ = cloneJSONValue(snap.Metadata).(map[string]any)
+		validationSnapshot.Metadata["native_plan_validation_of"] = original.ID
+		if err := e.stageNativePlanOccurrence(ctx, *validation, &validationSnapshot); err != nil {
+			return err
+		}
+		if err := e.verifyExecutionNativePlan(ctx, validation, validationSnapshot, RunRequest{NativePlan: e.nativePlan}); err != nil {
+			return err
+		}
+	}
 	admission := context.WithValue(ctx, taskGroupValidationKey{}, original.ID)
 	if err := journal.Admit(admission, validation, validationSnapshot); err != nil {
 		return err

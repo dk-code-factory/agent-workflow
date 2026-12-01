@@ -125,11 +125,22 @@ func executeNativePlanCLI(ctx context.Context, verb string, args []string, stdin
 	joined := make(chan struct{})
 	go func() { defer close(joined); workers.Serve(workerCtx) }()
 	defer func() { cancel(); <-joined }()
+	selection := bound.Capture.Record().Selection
+	var refs map[string]string
+	var requestID string
+	if selection.Envelope != nil {
+		refs = selection.Envelope.SecretRefs
+		requestID = selection.Envelope.RequestID
+	}
+	secrets, err := controller.ResolveSecrets(refs)
+	if err != nil {
+		return err
+	}
 	var run *workflows.Run
 	if verb == "resume-plan" {
-		run, err = executor.Resume(ctx, flags.Arg(0), nil, *retry)
+		run, err = executor.Resume(ctx, flags.Arg(0), secrets, *retry)
 	} else {
-		run, err = executor.Run(ctx, workflows.RunRequest{Ref: bound.Entry, Inputs: bound.Capture.Record().Selection.Inputs, NativePlan: bound})
+		run, err = executor.Run(ctx, workflows.RunRequest{Ref: bound.Entry, Inputs: selection.Inputs, RequestID: requestID, SecretRefs: refs, Secrets: secrets, NativePlan: bound})
 	}
 	if run != nil {
 		if encodeErr := json.NewEncoder(stdout).Encode(run); encodeErr != nil {

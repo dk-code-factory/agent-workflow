@@ -547,9 +547,19 @@ func (e *Executor) validateInputRecovery(ctx context.Context, origin string) err
 		if err != nil {
 			return err
 		}
-		for ref, w := range snap.Definitions {
-			if actionHash(w) != snap.Hashes[ref] {
-				return fmt.Errorf("%w: input workflow snapshot changed", ErrActionIntegrity)
+		if snap.NativePlan != nil {
+			hashes, err := nativeSnapshotHashes(snap.Definitions)
+			if snap.Package != nil && snap.Package.Dispatch != nil {
+				hashes[DispatchSnapshotHashKey] = actionHash(snap.Package)
+			}
+			if err != nil || !JSONValuesEqual(hashes, snap.Hashes) {
+				return fmt.Errorf("%w: input native workflow snapshot changed", ErrActionIntegrity)
+			}
+		} else {
+			for ref, w := range snap.Definitions {
+				if actionHash(w) != snap.Hashes[ref] {
+					return fmt.Errorf("%w: input workflow snapshot changed", ErrActionIntegrity)
+				}
 			}
 		}
 	}

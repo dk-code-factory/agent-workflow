@@ -28,11 +28,14 @@ type NativePlanTask struct {
 	SkillDefaultModel bool
 	CatalogSelection  string
 	CatalogMembers    []*AgentDefinition
+	Pending           bool
+	ControlsDigest    string
 }
 
 // NativePlan is a bounded description of supplied bytes. It has no runtime,
 // store, resolver or callback and cannot grant execution authority.
 type NativePlan struct {
+	Boundaries       []NativePlanBoundary
 	Sources          *AssetBundle
 	Tasks            []NativePlanTask
 	skillProjections *nativePlanSkillProjections
@@ -62,6 +65,11 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization) NativePlanTask {
 	unresolved := func(reason string) NativePlanTask { return NativePlanTask{Reason: reason} }
+	// Unsupported orchestration controls are independent of supported values
+	// that may require runtime results. A pending model cannot admit a checklist.
+	if hasChecklist(step) {
+		return unresolved("unresolved_execution_controls")
+	}
 	choices, err := agentDefinitionChoices(step.With["agent"])
 	if err != nil {
 		return unresolved("invalid_definition_selection")
@@ -97,13 +105,38 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	if strings.Contains(name, "${{") {
 		return unresolved("unresolved_definition_selection")
 	}
-	// Inspect values in place: copying With would duplicate unbounded output data
-	// before the request-wide output preflight. Agent and skill have input rules.
-	for key, value := range step.With {
-		if key != "agent" && key != "skill" && containsExpression(value) {
-			return unresolved("unresolved_parameters")
+	// Resolve supported controls with the same bounded production renderer used
+	// by reusable inputs. Definition/skill selection have their own admission
+	// rules; output contracts remain static and independently budgeted.
+	rendered := make(map[string]any, len(step.With))
+	pending := false
+	pendingKeys := map[string]bool{}
+	for _, key := range nativePlanKeys(step.With) {
+		value := step.With[key]
+		if key == "agent" || key == "skill" || key == "output" {
+			rendered[key] = value
+			continue
 		}
+		if containsExpression(value) {
+			value, err = renderNativePlanValue(value, inputs, materialization.inputValues)
+			if err != nil {
+				if err == errNativePlanInputMaterializationLimit {
+					return unresolved(err.Error())
+				}
+				// An unknown runtime value cannot hide unsafe or over-budget
+				// sibling construction. Keep charging this request's shared
+				// allowance in stable key order before returning pending evidence.
+				pending = true
+				pendingKeys[key] = true
+				continue
+			}
+			if nativePlanCredentialMaterial(value) {
+				return unresolved("input_identity_unverified")
+			}
+		}
+		rendered[key] = value
 	}
+	step.With = rendered
 	if definition == nil {
 		var reason string
 		definition, reason = nativePlanDefinition(files, ref, name, materialization)
@@ -112,7 +145,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		}
 	}
 	prompt, err := agentTaskMessage(step.With)
-	if err != nil {
+	if err != nil && !pendingKeys["prompt"] && !pendingKeys["message"] {
 		return unresolved("invalid_prompt_controls")
 	}
 	if _, err := AgentTaskPrompt(prompt, step.With["input"]); err != nil {
@@ -147,7 +180,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	if _, err := AgentTaskPrompt(agentTaskOutputPrompt(prompt, contract), step.With["input"]); err != nil {
 		return unresolved("invalid_prompt_controls")
 	}
-	task := NativePlanTask{Definition: definition, Output: contract, CatalogSelection: selected, CatalogMembers: members}
+	task := NativePlanTask{Definition: definition, Output: contract, CatalogSelection: selected, CatalogMembers: members, ControlsDigest: actionHash(rendered)}
 	if value := step.With["model"]; value != nil {
 		model, ok := value.(string)
 		if !ok || strings.Contains(model, "${{") {
@@ -155,13 +188,18 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		}
 		task.Model = model
 	}
-	if containsExpression(step.With["workspace"]) || containsExpression(step.With["turns"]) || step.With["checklist"] != nil {
+	if containsExpression(step.With["workspace"]) || containsExpression(step.With["turns"]) {
 		return unresolved("unresolved_execution_controls")
 	}
 	task.Workspace, _ = step.With["workspace"].(string)
 	task.Turns, err = agentTaskTurns(step.With["turns"])
 	if err != nil {
 		return unresolved("invalid_turn_controls")
+	}
+	// Unknown supported values grant only pending evidence after every known
+	// sibling has passed its ordinary semantic validation and shared budgets.
+	if pending {
+		return NativePlanTask{Reason: "unresolved_parameters", Pending: true}
 	}
 	return task
 }
