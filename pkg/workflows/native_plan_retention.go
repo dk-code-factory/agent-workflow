@@ -656,7 +656,12 @@ func (s *SQLiteStore) nativePlanVerifier() NativePlanVerifier {
 }
 
 func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.manifest FROM helper_assets a JOIN run_helper_assets h ON h.asset_origin=a.origin_id AND h.asset_id=a.id JOIN runs r ON r.id=h.run_id WHERE r.id=? OR r.origin_id=?`, origin, origin)
+	// Deduplicate small asset keys before joining the manifests shared by many
+	// descendants. Keep the final manifest DISTINCT and read current links.
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.manifest
+		FROM (SELECT DISTINCT h.asset_origin,h.asset_id FROM run_helper_assets h
+			JOIN runs r ON r.id=h.run_id WHERE r.id=? OR r.origin_id=?) refs
+		JOIN helper_assets a ON refs.asset_origin=a.origin_id AND refs.asset_id=a.id`, origin, origin)
 	if err != nil {
 		return false, err
 	}
