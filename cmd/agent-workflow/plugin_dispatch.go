@@ -70,25 +70,27 @@ func pluginDispatch(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 		return store.DispatchRun(ctx, id)
 	}
-	ops := plugins.DispatcherOperations{
-		Lookup: func(ctx context.Context, id string) (*workflows.DispatchProjection, error) {
-			return inspect(ctx, id, true)
-		},
-		Inspect: func(ctx context.Context, id string) (*workflows.DispatchProjection, error) {
-			return inspect(ctx, id, false)
-		},
-		Start: func(ctx context.Context, intent plugins.DispatchIntent) (*workflows.DispatchProjection, error) {
-			client := controller.NewClient(dir)
-			if err := ensureController(ctx, client, *workspace, filepath.Join(*workspace, "agents.yml"), 4, stderr); err != nil {
-				return nil, err
-			}
-			var run workflows.Run
-			if err := client.Call(ctx, "POST", "/runs", controller.StartRequest{Dispatcher: &intent}, &run); err != nil {
-				return nil, err
-			}
-			return inspect(ctx, intent.Scope.RequestID, true)
-		},
+	ops := controller.DispatcherSessionOperations(dir, *workspace, func(ctx context.Context) error {
+		return ensureController(ctx, controller.NewClient(dir), *workspace, filepath.Join(*workspace, "agents.yml"), 4, stderr)
+	})
+	ops.Lookup = func(ctx context.Context, id string) (*workflows.DispatchProjection, error) {
+		return inspect(ctx, id, true)
 	}
+	ops.Inspect = func(ctx context.Context, id string) (*workflows.DispatchProjection, error) {
+		return inspect(ctx, id, false)
+	}
+	ops.Start = func(ctx context.Context, intent plugins.DispatchIntent) (*workflows.DispatchProjection, error) {
+		client := controller.NewClient(dir)
+		if err := ensureController(ctx, client, *workspace, filepath.Join(*workspace, "agents.yml"), 4, stderr); err != nil {
+			return nil, err
+		}
+		var run workflows.Run
+		if err := client.Call(ctx, "POST", "/runs", controller.StartRequest{Dispatcher: &intent}, &run); err != nil {
+			return nil, err
+		}
+		return inspect(ctx, intent.Scope.RequestID, true)
+	}
+
 	result, err := plugins.Dispatch(ctx, os.Getenv("AGENT_WORKFLOW_DISPATCH_PYTHON"), *root, *workspace, *requestID, f.Arg(0), request, stderr, ops)
 	if err != nil {
 		return err

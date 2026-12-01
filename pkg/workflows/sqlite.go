@@ -162,7 +162,7 @@ func newID() string { // crypto/rand is shared with the executor's admission hel
 	return randomID()
 }
 func snapshotFor(all map[string]*Workflow, req RunRequest, roles json.RawMessage, parallel int) (Snapshot, error) {
-	if req.Package != nil && req.packageBinding != nil && req.packageBinding.Dispatch != nil && req.RequestID != req.packageBinding.Dispatch.RequestID {
+	if req.Package != nil && req.packageBinding != nil && req.packageBinding.Dispatch != nil && req.RequestID != req.packageBinding.Dispatch.AdmissionRequestID() {
 		return Snapshot{}, fmt.Errorf("dispatcher intent differs from admission request ID")
 	}
 	s := Snapshot{ReusableInvocation: req.reusable, SkillInputs: req.skillInputs, Package: req.packageBinding, CredentialAliases: req.credentialAliases, RequestID: req.RequestID, Metadata: req.Metadata, Version: 1, Definitions: all, Hashes: map[string]string{}, Inputs: req.Inputs, Event: req.Event, SecretRefs: req.SecretRefs, Roles: roles, Parallel: parallel}

@@ -159,7 +159,7 @@ func (s *SQLiteStore) linkPackageAssets(ctx context.Context, tx *sql.Tx, run *Ru
 		if err := p.Validate(snap.Package.Skill); err != nil {
 			return err
 		}
-		if snap.RequestID != "" && snap.RequestID != p.RequestID {
+		if snap.RequestID != "" && snap.RequestID != p.AdmissionRequestID() {
 			return fmt.Errorf("dispatcher journal request identity differs")
 		}
 	}

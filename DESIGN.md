@@ -410,3 +410,28 @@ identities; durable answers continue the same occurrence. Ambient unrelated
 controller callbacks remain unused; opaque controller action authority is not
 inferred from an envelope. See `docs/PLAN_ADMISSION.md` for the bounded contract
 and deterministic evidence.
+
+## Scoped dispatcher sessions
+
+The installed Python dispatcher calls a closed typed engine port. Session
+admission binds an enclosing request and subsidiary correlation key to exact
+captured package/host/source, workspace, workflow, inputs, result coordinate and
+native-plan identity. The controller independently recaptures bytes and compares
+its actual configured runtime before returning capability evidence or admitting
+work. A configured embedding boundary contributes its own identity; no dispatcher
+payload can grant one. Ordinary package and dispatcher routes retain their
+existing authority boundaries.
+
+Private durable one-shot receipts precede transport send and controller
+preparation. Missing lookup never permits replay of an unresolved start. The
+existing admission journal reconciles the original run, preserving deadlines,
+workers, turns and helper effects across host/controller restart. Standard
+retained reads bootstrap the actual engine from owned captures; boundary-bound
+reads require the original configured controller.
+
+Purpose-specific results expose one validated native structured value plus
+controller-owned policy and admitted-model evidence. They cannot project full
+runs, provider settings, arbitrary outputs or model-claimed policy. Scoped gate
+reads preserve original/physical identities, evidence/question payload, lifecycle
+and retained answers without adding answer authority. See
+`docs/PLUGIN_AUTHORING.md` and `docs/ISSUE_227_EVIDENCE.md`.

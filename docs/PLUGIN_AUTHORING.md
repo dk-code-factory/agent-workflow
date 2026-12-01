@@ -137,8 +137,8 @@ The loader separates developer stdout diagnostics from bounded JSON protocol
 frames. Its initial capture read uses the exact encoded length supplied by the
 engine, including repeated metadata, base64 padding and JSON escaping expansion.
 Captured bytes, path counts and request limits still apply before serialization.
-Its internal transport recognizes only package identity, original
-request lookup, start and retained-run inspection operation names. A private
+Its internal transport recognizes only the typed package/request operations and
+the scoped native-session operations described below. A private
 version-1 bridge validates typed scopes/intents, rejects unknown or duplicate JSON
 fields and binds exact original request bytes, request ID, skill, workspace and
 source/host/derived identities. It accepts named secret environment references;
@@ -172,6 +172,112 @@ package identity and original request/content/workspace/source/host identities.
 It omits source bytes, asset paths, inputs, outputs, secrets, roles and provider
 settings, and verifies retained package assets without consulting the old
 installation or running host code. Ordinary status behavior is unchanged.
+
+
+### Captured native sessions, results and questions
+
+The installed dispatcher also exposes `inspect_plan`, `lookup_session`,
+`start_session`, `session_result` and `read_gates`. These operations use the
+shared controller and actual selected runtime. They accept a session intent:
+
+```python
+session = {
+    "intent": {
+        "scope": context["scope"],
+        "derived_root": derived_root,
+        "derived_digest": engine.package_identity(root=derived_root)["digest"],
+        "inputs": {"proposal": "classified nonsecret input"},
+    },
+    "correlation_key": "assignment-17",
+    "purpose": "validation",  # configuration or clarification are also supported
+    "result_workflow": "workflows/main.yml",
+    "result_job": "validate",
+    "result_step": "verdict",
+}
+plan = engine.inspect_plan(session=session)
+if not plan["bound"]:
+    raise ValueError(plan.get("diagnostics"))
+session["expected_identity"] = plan["identity"]
+found = engine.lookup_session(session=session)
+# Application admission decides whether a fresh start is appropriate. A missing
+# lookup alone does not authorize replay after an uncertain start.
+run = found["retained"] if found["found"] else engine.start_session(session=session)
+result = engine.session_result(session=session, run_id=run["run_id"])
+gates = engine.read_gates(session=session, run_id=run["run_id"])
+```
+
+`inspect_plan` independently captures the selected installed workflow and package
+closure, workspace `agents.yml`, its declared instruction/bridge files and
+available SDK dependency metadata. Configuration assets must have canonical
+workspace-relative paths and cannot overlap package paths. The controller
+recaptures these bytes and compares its configured engine before returning
+selected-role/runtime, `selection_binding: actual-configured-runner`, occurrence
+status, declared boundary identity, output-contract identity and admitted
+native-policy evidence. Provider configuration, credentials and source bytes
+are excluded. A bound identity can contain explicitly pending runtime-dependent
+occurrences; it does not assert that an unknown branch was admitted or that a
+provider was contacted. Actual effects still pass the shared engine's imminent
+admission, preflight, runtime and recovery gates.
+
+The installed `inspect_plan` operation ensures the configured shared controller.
+A cold call may create controller state, start its process, recover and resume
+already-admitted queued work. Inspection alone admits no new session. The
+memory-only `clirunner.InspectPlan` API and standalone `plan-admission` CLI retain
+their separate effect-free inspection guarantee.
+
+A session retains the original enclosing request provenance. Its separate
+admission ID is derived from the enclosing request ID and `correlation_key`.
+Different assignments can therefore have independent sessions without replacing
+the top-level key. The captured identity binds package/host/source, workspace,
+workflow, inputs, secret references, correlation, purpose and result coordinate.
+A first start in a fresh dispatcher invocation recaptures and compares before
+reconciling the original run. A repeated call for an already-attempted key in the
+same invocation is lookup-only: it validates the retained binding without
+recapturing installed files or sending another start. Changed bound intent
+content rejects; neither reconciliation nor controller restart creates another
+run or replenishes the original worker's turns.
+
+Before a start can be sent, the verified engine durably records a private
+one-shot transport receipt. The controller also records its admission decision
+before preparation. An unknown outcome remains reconciliation-only across host
+reopen and controller restart. `lookup_session` returns `{"found": false}` for
+absence and performs no start. A retained receipt with no admitted run is a hold,
+including after a partial receipt write; another start is rejected. There is no
+automatic receipt deletion or retry operation. Preserve `.agent-workflow` while
+reconciling these decisions.
+
+`session_result` returns `ready: false` until the selected native occurrence
+has a successful retained dispatch and original message. When ready it returns
+only that message's validated `structured` value, physical run identity, agent,
+admitted definition name/SHA-256, task-attempt/invocation IDs, chosen model and
+independent controller-owned native-policy receipt. It does
+not expose free text or other workflow outputs. Validation sessions require the
+policy receipt. Model-generated `tool_policy` or chosen-model fields inside
+`structured` remain application data and cannot supply the independent receipt
+or chosen-model evidence. Ambiguous repeated physical occurrences reject;
+select a distinct workflow/job/step for the desired result.
+
+`read_gates` returns only the verified session's original run family. Each
+record preserves physical/original run IDs, gate/evidence IDs, prompt, payload,
+state, history and retained answer. States distinguish `pending`, `accepted`,
+`consumed`, `canceled` and `replaced`. Reads neither start clarification work nor
+answer a gate. Answer through the existing controller/UI input interface.
+Result and gate reads use owned captured bytes and work without the original
+source/configuration files; unrelated session/run/request bindings reject.
+Standard sessions can be read without a running controller. A session admitted
+through an explicitly configured embedding execution boundary requires the same
+configured controller for retained reads. Only that controller derives the
+boundary identity; Python cannot supply it or recreate boundary authority.
+Completed helper checkpoints retain their action contracts and receipts, and
+recovery validates them without another helper execute phase.
+
+The existing `DispatchProjection` remains restricted. Ordinary plugin routing
+and the original four dispatcher operations retain their behavior. Bound session
+task-group overrides and arbitrary controller-action callbacks remain closed;
+registered application actions and container/helper boundaries require the
+captured-plan engine's corresponding explicit envelope. No operation accepts
+provider/session capability claims from Python or grants provider login,
+publication or live qualification.
 The typed lookup/inspection operations require the journal's expected derived
 digest. Missing lookup returns missing and never starts work; a failed or
 mismatched start acknowledgement is uncertain and the bridge does not repeat

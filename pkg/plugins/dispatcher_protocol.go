@@ -182,9 +182,14 @@ func CaptureDispatchAdmission(intent DispatchIntent) (*workflows.PackageSource, 
 // Internal engine operations. Callbacks select no shell, controller
 // path or provider. Missing lookup never calls Start; no failed start is retried.
 type dispatcherOperations struct {
-	Lookup  func(context.Context, string) (*workflows.DispatchProjection, error)
-	Start   func(context.Context, DispatchIntent) (*workflows.DispatchProjection, error)
-	Inspect func(context.Context, string) (*workflows.DispatchProjection, error)
+	InspectPlan   func(context.Context, DispatchSessionIntent) (*DispatchPlanEvidence, error)
+	LookupSession func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
+	StartSession  func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
+	SessionResult func(context.Context, DispatchSessionRead) (*workflows.DispatchSessionResult, error)
+	ReadGates     func(context.Context, DispatchSessionRead) (*workflows.DispatchGateProjection, error)
+	Lookup        func(context.Context, string) (*workflows.DispatchProjection, error)
+	Start         func(context.Context, DispatchIntent) (*workflows.DispatchProjection, error)
+	Inspect       func(context.Context, string) (*workflows.DispatchProjection, error)
 }
 
 type dispatcherBridge struct {
@@ -192,6 +197,7 @@ type dispatcherBridge struct {
 	ops       dispatcherOperations
 	mu        sync.Mutex
 	attempted bool
+	sessions  map[string]bool
 }
 
 func newDispatcherBridge(scope DispatchScope, request json.RawMessage, ops dispatcherOperations) (*dispatcherBridge, error) {
@@ -202,7 +208,7 @@ func newDispatcherBridge(scope DispatchScope, request json.RawMessage, ops dispa
 	if len(request) > dispatcherFrameLimit || !json.Valid(request) || hex.EncodeToString(hash[:]) != scope.RequestDigest {
 		return nil, fmt.Errorf("original dispatcher request content differs")
 	}
-	return &dispatcherBridge{scope: scope, ops: ops}, nil
+	return &dispatcherBridge{scope: scope, ops: ops, sessions: map[string]bool{}}, nil
 }
 
 var errDispatchUncertain = errors.New("dispatcher start uncertain; reconcile the original request before any effect decision")
@@ -226,6 +232,8 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 	}
 	var result any
 	switch call.Operation {
+	case "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
+		return b.handleSession(ctx, call)
 	case "package_identity":
 		var req struct {
 			Root string `json:"root"`
