@@ -1,0 +1,27 @@
+{
+  "packages": {
+    "github.com/dk-code-factory/agent-workflow/cmd/agent-workflow": 39.299,
+    "github.com/dk-code-factory/agent-workflow/cmd/agent-workflow-runtime": 27.474,
+    "github.com/dk-code-factory/agent-workflow/cmd/test-runner": 1.108,
+    "github.com/dk-code-factory/agent-workflow/cmd/workflow-conformance": 11.759,
+    "github.com/dk-code-factory/agent-workflow/examples/pr-fix": 25.637,
+    "github.com/dk-code-factory/agent-workflow/examples/receipt-recovery": 4.011,
+    "github.com/dk-code-factory/agent-workflow/internal/engine": 28.982,
+    "github.com/dk-code-factory/agent-workflow/internal/socketfence": 1.73,
+    "github.com/dk-code-factory/agent-workflow/pkg/containerapi": 2.004,
+    "github.com/dk-code-factory/agent-workflow/pkg/controller": 43.926,
+    "github.com/dk-code-factory/agent-workflow/pkg/development": 16.868,
+    "github.com/dk-code-factory/agent-workflow/pkg/operational": 1.015,
+    "github.com/dk-code-factory/agent-workflow/pkg/plugins": 150.219,
+    "github.com/dk-code-factory/agent-workflow/pkg/process": 2.412,
+    "github.com/dk-code-factory/agent-workflow/pkg/runtimeexec": 12.117,
+    "github.com/dk-code-factory/agent-workflow/pkg/runtimeexec/network": 53.314
+  },
+  "source": {
+    "source_tree": "0dc6b6da204538641de1cf7c0e167891d872842d",
+    "run_url": "https://github.com/dk-code-factory/agent-workflow/actions/runs/46747455414",
+    "job_id": 143001210370,
+    "platform": "linux/amd64",
+    "command": "make test-native check build"
+  }
+}

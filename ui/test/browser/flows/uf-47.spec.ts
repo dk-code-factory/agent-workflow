@@ -462,7 +462,10 @@ test('custom discard failure preserves rejected fields and Keep local clears onl
 for (const narrow of [false, true]) {
   test(`a fresh raw buffer from discard notification survives at ${narrow ? 'narrow' : 'desktop'} width`, async ({ page }) => {
     const ui = await rawInspector(page, false, false);
-    if (narrow) await ui.evaluate(element => { element.style.width = '620px'; });
+    if (narrow) {
+      await ui.evaluate(element => { element.style.width = '620px'; });
+      await expect(ui.locator('.aw-inspector h2')).toBeFocused();
+    }
     const raw = ui.getByLabel('Raw prompt', { exact: true });
     await raw.fill('Original raw draft');
     const before = await snapshot(page);
