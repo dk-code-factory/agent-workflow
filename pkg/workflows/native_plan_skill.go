@@ -42,6 +42,13 @@ func nativePlanCredentialMaterial(value any) bool {
 		case nil, bool, float64, float32, int, int64, int32, uint, uint64, uint32, json.Number:
 			return false
 		case string:
+			// Every ASCII match starts with one of these letters or a dash.
+			// Keep Unicode case folding and invalid UTF-8 on the regexp path.
+			if strings.IndexFunc(value, func(r rune) bool {
+				return r >= 128 || r == 's' || r == 'S' || r == 'g' || r == 'G' || r == '-' || r == 'b' || r == 'B'
+			}) < 0 {
+				return false
+			}
 			return nativePlanCredential.MatchString(value)
 		case []string:
 			for _, item := range value {
