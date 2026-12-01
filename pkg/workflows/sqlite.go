@@ -101,7 +101,7 @@ type SQLiteStore struct {
 	nativePlanHeaders nativePlanHeaderCache
 	nativePlanReads   nativePlanHeaderReadCache
 	taskGroupCache    *checkpointTaskGroupCache
-	invocationSQL     *invocationStatementCache
+	journalSQL        *journalStatementCache
 	db                *sql.DB
 	Dir               string
 }
@@ -126,7 +126,7 @@ func OpenSQLite(dir string) (*SQLiteStore, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &SQLiteStore{db: db, Dir: dir, taskGroupCache: &checkpointTaskGroupCache{}, invocationSQL: &invocationStatementCache{}}
+	s := &SQLiteStore{db: db, Dir: dir, taskGroupCache: &checkpointTaskGroupCache{}, journalSQL: &journalStatementCache{}}
 	var version int
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		_ = db.Close()

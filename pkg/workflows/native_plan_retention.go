@@ -411,8 +411,12 @@ func nativePlanSnapshotHasMarkers(snapshot []byte) (bool, error) {
 // verifyNativePlan performs only owned reads and the configured engine's pure
 // verification. It never queues, restores, claims, invokes a factory or writes.
 func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier NativePlanVerifier) error {
+	statement, err := s.journalStatement(ctx, nativePlanOriginStatement)
+	if err != nil {
+		return err
+	}
 	var familyOrigin string
-	if err := s.db.QueryRowContext(ctx, "SELECT origin_id FROM runs WHERE id=?", id).Scan(&familyOrigin); err != nil {
+	if err := statement.QueryRowContext(ctx, id).Scan(&familyOrigin); err != nil {
 		return err
 	}
 	if familyOrigin == "" {
@@ -665,10 +669,11 @@ func (s *SQLiteStore) nativePlanVerifier() NativePlanVerifier {
 func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string) (bool, error) {
 	// Deduplicate small asset keys before joining the manifests shared by many
 	// descendants. Keep the final manifest DISTINCT and read current links.
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT a.manifest
-		FROM (SELECT DISTINCT h.asset_origin,h.asset_id FROM run_helper_assets h
-			JOIN runs r ON r.id=h.run_id WHERE r.id=? OR r.origin_id=?) refs
-		JOIN helper_assets a ON refs.asset_origin=a.origin_id AND refs.asset_id=a.id`, origin, origin)
+	statement, err := s.journalStatement(ctx, nativePlanReferencesStatement)
+	if err != nil {
+		return false, err
+	}
+	rows, err := statement.QueryContext(ctx, origin, origin)
 	if err != nil {
 		return false, err
 	}
