@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -7,14 +8,63 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from prfix_race import load_durations, main, parse_tests, run_pattern, select_tests
+from prfix_race import load_durations, main, parse_tests, run_pattern, run_selected, select_tests
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class PRFixRaceTests(unittest.TestCase):
+    def test_report_streams_output_and_records_top_level_passes_and_skips(self):
+        events = [
+            {'Action': 'output', 'Output': 'fixture output\n'},
+            {'Action': 'pass', 'Test': 'TestA/child', 'Elapsed': 1.0},
+            {'Action': 'pass', 'Test': 'TestA', 'Elapsed': 2.0},
+            {'Action': 'skip', 'Test': 'TestB', 'Elapsed': 0},
+        ]
+        status, report, output, command = self.run_report(events, 0)
+        self.assertEqual(status, 0)
+        streamed, logged_report = output.split('RACE_TIMING_REPORT=', 1)
+        self.assertEqual(streamed, 'fixture output\n')
+        self.assertEqual(json.loads(logged_report), report)
+        self.assertEqual(report['package'], './pkg/workflows')
+        self.assertEqual(report['selected'], ['TestA', 'TestB'])
+        self.assertEqual(report['results'], {
+            'TestA': {'action': 'pass', 'elapsed': 2.0},
+            'TestB': {'action': 'skip', 'elapsed': 0},
+        })
+        self.assertIn('-json', command)
+        self.assertIn('-race', command)
+        self.assertIn('-count=1', command)
+        self.assertIn('120m', command)
+
+    def test_report_preserves_failure_and_rejects_missing_or_failed_success_events(self):
+        cases = [
+            ([{'Action': 'pass', 'Test': 'TestA', 'Elapsed': 1}], 1),
+            ([{'Action': 'pass', 'Test': 'TestA', 'Elapsed': 1}], 0),
+            ([{'Action': 'pass', 'Test': 'TestA', 'Elapsed': 1},
+              {'Action': 'fail', 'Test': 'TestB', 'Elapsed': 1}], 0),
+        ]
+        for events, code in cases:
+            with self.subTest(events=events, code=code):
+                status, report, output, _ = self.run_report(events, code)
+                self.assertNotEqual(status, 0)
+                self.assertEqual(report['returncode'], status)
+                self.assertEqual(json.loads(output.split('RACE_TIMING_REPORT=', 1)[1]), report)
+
+    def run_report(self, events, code):
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = iter(json.dumps(event) + '\n' for event in events)
+        process.wait.return_value = code
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('prfix_race.subprocess.Popen', return_value=process) as run, \
+                redirect_stdout(StringIO()) as output:
+            path = Path(directory) / 'reports' / 'shard.json'
+            status = run_selected(['TestA', 'TestB'], './pkg/workflows', path)
+            return status, json.loads(path.read_text()), output.getvalue(), run.call_args.args[0]
+
     def test_every_discovered_case_runs_in_exactly_one_shard(self):
         names = parse_tests('TestZ\nExampleOutput\nFuzzInput\nTestA\nTestAA\nTestB\nTestC\nTestD\nTestE\nok  package 0.1s\n')
         for shards in [1, 4, 8]:

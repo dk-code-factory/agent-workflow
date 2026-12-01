@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -907,6 +908,12 @@ jobs:
 	if scenario == "defaults" {
 		// The full sequential authored workflow includes coverage after its stages.
 		budget = 60 * time.Minute
+		if runtime.GOOS == "darwin" && runtime.GOARCH == "amd64" {
+			// Race-instrumented SQLite on hosted Intel macOS exceeds one hour,
+			// including in the release baseline. Keep the complete workflow and
+			// its assertions within the package runner's two-hour timeout.
+			budget = 90 * time.Minute
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()

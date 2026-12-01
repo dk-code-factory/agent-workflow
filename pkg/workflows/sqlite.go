@@ -99,6 +99,7 @@ type SQLiteStore struct {
 	nativePlanMu      sync.RWMutex
 	nativePlanEngine  NativePlanVerifier
 	nativePlanHeaders nativePlanHeaderCache
+	nativePlanReads   nativePlanHeaderReadCache
 	taskGroupCache    *checkpointTaskGroupCache
 	invocationSQL     *invocationStatementCache
 	db                *sql.DB

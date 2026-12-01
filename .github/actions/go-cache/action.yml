@@ -33,6 +33,8 @@ runs:
         key: go-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
     # Compilation covers the entire package even when -run selects one shard.
     # One writer per workload prevents identical per-shard cache uploads.
+    # A compatible workload can seed a cold cache; Go validates compiler flags
+    # and source/dependency hashes before reusing individual build outputs.
     - if: inputs.save-build == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -40,6 +42,7 @@ runs:
         key: go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-${{ github.sha }}
         restore-keys: |
           go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-
+          go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-
     - if: inputs.save-build != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -47,3 +50,4 @@ runs:
         key: go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-${{ github.sha }}
         restore-keys: |
           go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-
+          go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-

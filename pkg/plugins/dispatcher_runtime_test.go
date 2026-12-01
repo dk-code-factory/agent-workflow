@@ -431,7 +431,13 @@ func TestDispatcherRuntimeCaptureEnvelope(t *testing.T) {
 			if err != nil || control != "oversized envelope" && len(payload) <= 48<<20 {
 				t.Fatalf("capture did not exercise the former envelope cutoff: %d %v", len(payload), err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			timeout := 20 * time.Second
+			if control == "path metadata" {
+				// This control serializes 32 MiB and 4,000 long paths twice.
+				// Allow slow race-instrumented hosts to complete the valid envelope.
+				timeout = time.Minute
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			var diagnostic bytes.Buffer
 			if control == "oversized envelope" {

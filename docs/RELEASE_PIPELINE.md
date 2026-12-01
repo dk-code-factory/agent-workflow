@@ -3,7 +3,7 @@
 `.github/workflows/release.yml` is the **sole supported publication mechanism**
 for public `dk-code-factory/agent-workflow`. Do not invoke the publisher locally
 or introduce another workflow that publishes. The current policy version is
-`v0.2.4`; production support remains Linux amd64, subject to complete evidence.
+`v0.2.5`; production support remains Linux amd64, subject to complete evidence.
 Linux arm64 and macOS live certification, API-key/gateway certification and
 Codex managed policy are outside this change.
 
@@ -16,10 +16,10 @@ A stable version-tag push follows this order:
 2. Run the reusable credential-free `pre-release.yml`: native race/tests/vet on
    four platforms, filesystem fixtures, Docker/Podman checks, locked SDK fake
    gateway, three browser projects and the `Pre-release Required` aggregate.
-   Each platform's eight PR-fix race shards run in separate jobs to avoid
-   contention and keep database-heavy suites within the package deadline.
-   Native jobs run
-   `make test-core check build`; `make test` still includes every race shard.
+   Each platform runs four PR-fix shards and four workflow shards in separate
+   jobs. Reassigning half the former PR-fix jobs to workflow tests keeps the
+   matrix at 46 jobs and moves the long workflow suite out of native jobs.
+   Native jobs run `make test-support check build`; all shards remain required.
 3. Build archives reproducibly and build, test and scan both worker images.
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
@@ -37,8 +37,17 @@ inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`; the recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
-Local and pre-release `make test-core` still run the complete
-workflow package; `make test` also runs every PR-fix shard.
+PR and pre-release shards upload top-level timing reports, including pass/skip
+status and the exact selected names. Each report is also printed after
+`RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
+telemetry service failure cannot invalidate successful tests. Use only complete
+successful Linux amd64 reports from one source commit to refresh the timing
+inventory; skipped tests do not provide passing runtime measurements. Local `make test-core` still runs
+the complete workflow package; `make test` also runs every PR-fix shard.
+Go compiler caches prefer the current workload, then fall back to another
+workload with the same OS, architecture, runner image and Go version. Go checks
+source and compiler inputs before reusing outputs; race shards still execute
+with `-count=1`.
 Deterministic validation does not certify a provider.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.
@@ -127,7 +136,7 @@ Create and verify the maintainer-signed annotated version tag, then intentionall
 push it. Do not move an existing tag. Read-only candidate inspection is:
 
 ```sh
-python3 scripts/validate-release.py v0.2.4 --phase candidate
+python3 scripts/validate-release.py v0.2.5 --phase candidate
 ```
 
 `--offline` validates only local gates and never authorizes publication. Complete
@@ -205,13 +214,13 @@ Consumers should verify the signed tag, SHA256SUMS, manifest/provenance and immu
 release membership before extraction. For example:
 
 ```sh
-git verify-tag v0.2.4
-gh attestation verify agent-workflow-0.2.4-linux-amd64.tar.gz \
+git verify-tag v0.2.5
+gh attestation verify agent-workflow-0.2.5-linux-amd64.tar.gz \
   --repo dk-code-factory/agent-workflow \
   --signer-workflow dk-code-factory/agent-workflow/.github/workflows/release.yml \
-  --source-digest "$COMMIT" --signer-digest "$COMMIT" --source-ref refs/tags/v0.2.4 \
+  --source-digest "$COMMIT" --signer-digest "$COMMIT" --source-ref refs/tags/v0.2.5 \
   --bundle archive-provenance.jsonl
-gh release verify v0.2.4 --repo dk-code-factory/agent-workflow
+gh release verify v0.2.5 --repo dk-code-factory/agent-workflow
 ```
 
 Obtain `$COMMIT` from the verified tag. Verify `release-manifest.json` and images
