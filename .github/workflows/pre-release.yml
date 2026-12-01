@@ -293,7 +293,7 @@ jobs:
           python3 scripts/verify-worker-image.py --runtime "$AGENT_WORKFLOW_CONTAINER_RUNTIME" --image "$AGENT_WORKFLOW_CONTAINER_IMAGE"
   workflow-ui:
     name: Workflow UI (${{ matrix.browser }})
-    needs: workflow-validation
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
