@@ -369,12 +369,23 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 			return nativePlanInvalid()
 		}
 		for _, bundle := range nativePlanBundles(snap.NativePlan) {
+			if ctx.Err() != nil {
+				return nativePlanInvalid()
+			}
 			var raw []byte
 			if err := s.db.QueryRowContext(ctx, `SELECT a.manifest FROM helper_assets a JOIN run_helper_assets r ON r.asset_origin=a.origin_id AND r.asset_id=a.id WHERE r.run_id=? AND a.origin_id=? AND a.id=?`, member, origin, bundle.ID).Scan(&raw); err != nil {
 				return nativePlanInvalid()
 			}
 			expected, _ := json.Marshal(bundle)
-			if string(raw) != string(expected) || s.VerifyAssetBundle(bundle) != nil {
+			if string(raw) != string(expected) {
+				return nativePlanInvalid()
+			}
+			// restoreNativePlan freshly verified and read the shared Source and
+			// Record trees before entering this family comparison. Exact descriptor
+			// equality above and each member's independent journal link still apply;
+			// only the physical occurrence has distinct bytes to verify here. No
+			// verification result survives this Load.
+			if bundle == snap.NativePlan.Occurrence && s.VerifyAssetBundle(bundle) != nil {
 				return nativePlanInvalid()
 			}
 		}
@@ -385,6 +396,29 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 	}
 	if _, ok := members[id]; !ok {
 		return nativePlanInvalid()
+	}
+	ordered := map[string]bool{}
+	for member, h := range members {
+		if member != origin && h.edge == nil && h.validation == "" {
+			ordered[member] = true
+		}
+	}
+	// Read each pertinent parent/job journal once, using its primary-key prefix.
+	// Child identities never justify a scan of unrelated retained families.
+	admissions := map[string]nativePlanOrderedAdmission{}
+	if len(ordered) != 0 {
+		for parentID, parent := range members {
+			if closure[parent.ref] == nil {
+				return nativePlanInvalid()
+			}
+			for jobID, job := range closure[parent.ref].Jobs {
+				if job.ForEach != nil {
+					if err := s.nativePlanOrderedAdmissions(ctx, parentID, jobID, ordered, admissions); err != nil {
+						return nativePlanInvalid()
+					}
+				}
+			}
+		}
 	}
 	parents := map[string]string{}
 	for member, h := range members {
@@ -421,32 +455,21 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 		// Ordered item admission commits before a physical child is created.
 		// Require its exact independent journal record and immutable plan input;
 		// an unknown item/attempt can never be inferred from a source envelope.
-		var parentID, jobID, key string
-		var attempt int
-		var raw []byte
-		err := s.db.QueryRowContext(ctx, `SELECT run_id,job_id,item_key,number,record FROM iteration_attempts WHERE phase='admitted' AND json_extract(CAST(record AS TEXT),'$.child_id')=?`, member).Scan(&parentID, &jobID, &key, &attempt, &raw)
-		if err != nil {
+		admission, ok := admissions[member]
+		if !ok {
 			return nativePlanInvalid()
 		}
+		parentID, jobID := admission.parent, admission.job
 		parent, ok := members[parentID]
 		if !ok || closure[parent.ref] == nil {
 			return nativePlanInvalid()
 		}
 		job, ok := closure[parent.ref].Jobs[jobID]
 		ref, err := CanonicalLocalRef(job.Uses)
-		if !ok || err != nil || job.ForEach == nil || ref != h.ref || iterationChildID(parentID, jobID, key, attempt) != member {
+		if !ok || err != nil || job.ForEach == nil || ref != h.ref {
 			return nativePlanInvalid()
 		}
-		var admitted IterationItemResult
-		if decodeJSONWithNumbers(raw, &admitted) != nil || admitted.Fingerprint != iterationResultHash(admitted) || admitted.Key != key || admitted.Attempt != attempt || admitted.ChildID != member {
-			return nativePlanInvalid()
-		}
-		plan, err := s.IterationPlan(ctx, parentID, jobID)
-		if err != nil || plan.Fingerprint != admitted.PlanFingerprint || admitted.Number < 1 || admitted.Number > len(plan.Items) {
-			return nativePlanInvalid()
-		}
-		item := plan.Items[admitted.Number-1]
-		if item.Key != key || !JSONValuesEqual(item.Inputs, h.inputs) {
+		if !JSONValuesEqual(admission.inputs, h.inputs) {
 			return nativePlanInvalid()
 		}
 		parents[member] = parentID
@@ -461,6 +484,76 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 		}
 	}
 
+	return nil
+}
+
+type nativePlanOrderedAdmission struct {
+	parent, job string
+	inputs      map[string]any
+}
+
+const nativePlanOrderedAdmissionsQuery = `SELECT item_key,number,record FROM iteration_attempts WHERE run_id=? AND job_id=? AND phase='admitted'`
+
+func (s *SQLiteStore) nativePlanOrderedAdmissions(ctx context.Context, parent, job string, needed map[string]bool, admitted map[string]nativePlanOrderedAdmission) error {
+	rows, err := s.db.QueryContext(ctx, nativePlanOrderedAdmissionsQuery, parent, job)
+	if err != nil {
+		return err
+	}
+	// Keep only current physical members; admitted-but-uncreated attempts and
+	// historical retries do not enlarge the family verification's retained map.
+	type itemCoordinate struct {
+		key, plan string
+		number    int
+	}
+	relevant := map[string]itemCoordinate{}
+	for rows.Next() {
+		var key string
+		var attempt int
+		var raw []byte
+		if err := rows.Scan(&key, &attempt, &raw); err != nil || ctx.Err() != nil {
+			rows.Close()
+			return nativePlanInvalid()
+		}
+		var item IterationItemResult
+		if decodeJSONWithNumbers(raw, &item) != nil {
+			rows.Close()
+			return nativePlanInvalid()
+		}
+		if !needed[item.ChildID] {
+			continue
+		}
+		if item.Fingerprint != iterationResultHash(item) || item.Key != key || item.Attempt != attempt || iterationChildID(parent, job, key, attempt) != item.ChildID {
+			rows.Close()
+			return nativePlanInvalid()
+		}
+		if _, duplicate := relevant[item.ChildID]; duplicate {
+			rows.Close()
+			return nativePlanInvalid()
+		}
+		relevant[item.ChildID] = itemCoordinate{key: item.Key, plan: item.PlanFingerprint, number: item.Number}
+	}
+	err = rows.Err()
+	closeErr := rows.Close()
+	if err != nil || closeErr != nil || ctx.Err() != nil {
+		return nativePlanInvalid()
+	}
+	if len(relevant) == 0 {
+		return nil
+	}
+	plan, err := s.IterationPlan(ctx, parent, job)
+	if err != nil || plan.RunID != parent || plan.JobID != job {
+		return nativePlanInvalid()
+	}
+	for child, item := range relevant {
+		if _, duplicate := admitted[child]; duplicate || plan.Fingerprint != item.plan || item.number < 1 || item.number > len(plan.Items) {
+			return nativePlanInvalid()
+		}
+		input := plan.Items[item.number-1]
+		if input.Key != item.key {
+			return nativePlanInvalid()
+		}
+		admitted[child] = nativePlanOrderedAdmission{parent: parent, job: job, inputs: input.Inputs}
+	}
 	return nil
 }
 

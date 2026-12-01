@@ -310,7 +310,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: coordinate, Kind: "shared-container", Identity: actionHash(job.Container), Status: "pending_execution_admission"})
 			}
 			if envelope && job.Secrets != nil {
-				result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: coordinate, Kind: "secret-reference-mapping", Identity: actionHash(job.Secrets), Status: "unresolved"})
+				result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: coordinate, Kind: "secret-reference-mapping", Identity: actionHash(job.Secrets), Status: "pending_execution_admission"})
 			}
 			if job.Uses != "" {
 				// The actual renderMap producer treats omitted arguments as an empty

@@ -101,6 +101,29 @@ func TestInspectPlanEnvelopePendingDoesNotAdmitRuntimeBranches(t *testing.T) {
 	}
 }
 
+func TestInspectPlanSecretMappingsRemainPendingExecutionAdmission(t *testing.T) {
+	for _, mapping := range []string{"inherit", "{github_token: '${{ secrets.github_token }}'}"} {
+		t.Run(mapping, func(t *testing.T) {
+			request := nativePlanFixture()
+			request.InputsClassification = "nonsecret"
+			request.Envelope = &workflows.NativePlanEnvelope{Version: 1, SecretRefs: map[string]string{"github_token": "FIXTURE_TOKEN_REFERENCE"}}
+			t.Setenv("FIXTURE_TOKEN_REFERENCE", "PRIVATE_MAPPING_VALUE_CANARY")
+			replacePlanSource(&request, request.Workflow, func(string) string {
+				return "on: {workflow_call: {secrets: {github_token: {required: true}}}}\njobs:\n  call:\n    uses: workflows/child.yml\n    secrets: " + mapping + "\n"
+			})
+			addPlanSource(&request, "workflows/child.yml", "on: {workflow_call: {secrets: {github_token: {required: true}}}}\njobs: {work: {steps: [{id: review, uses: agent/run, with: {agent: reviewer.yaml, prompt: Inspect}}]}}\n")
+			report := inspectTestPlan(t, request)
+			if !report.Bound || !report.Pending || report.Admitted || report.ExecutionAuthority != "none" || len(report.Boundaries) != 1 || report.Boundaries[0].Kind != "secret-reference-mapping" || report.Boundaries[0].Status != "pending_execution_admission" {
+				t.Fatal(report)
+			}
+			raw, _ := json.Marshal(report)
+			if strings.Contains(string(raw), "PRIVATE_MAPPING_VALUE_CANARY") {
+				t.Fatal("inspection resolved the secret mapping")
+			}
+		})
+	}
+}
+
 func TestInspectPlanParameterizedClaudeEffortRejected(t *testing.T) {
 	request := consumerPlanFixture(t, "configure-explain.yml")
 	replacePlanSource(&request, "workflows/agents/configuration.yaml", func(s string) string { return s + "reasoning-effort: high\n" })

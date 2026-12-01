@@ -76,7 +76,8 @@ configured roles retain independent exact grants and never combine authority.
 `bound` means the captured source/configuration envelope has an identity.
 `admitted` means every described native occurrence is already resolved and
 structurally admitted. Runtime-dependent occurrences have `status: pending`;
-declared non-native boundaries have `status: pending_execution_admission`.
+declared non-native boundaries, including supported secret-reference mappings,
+have `status: pending_execution_admission`.
 `pending` records either case. An envelope identity never admits an unknown
 branch or invokes a helper. The actual imminent occurrence must pass ordinary
 engine execution admission against the same captured source and configured role.
@@ -362,6 +363,13 @@ links as well as the captured source projection. Runtime-derived implementation
 fields are compared through this witness and their existing runtime/helper
 recovery checks, rather than being accepted as authored source.
 
+Each family verification freshly restores the shared source and comparison
+record once, then checks every member's owned journal links, independent witness
+bytes and actual engine comparison. This reuse ends with that verification;
+later Loads recheck the shared bytes. Ordered-child recovery reads each pertinent
+family parent/job admission journal once through its primary-key prefix, without
+scanning unrelated families or jobs.
+
 Reusable children must match a captured source edge and original physical
 coordinate. Ordered items additionally require the exact committed iteration
 admission and immutable plan input. Unknown items/branches cannot be inferred by
@@ -390,6 +398,8 @@ engine, provider/login, network containment or publication conformance claim.
 | Durable answer continuation preserves occurrence and completed producer | `TestNativeEnvelopeDurableInputContinuationPreservesOccurrence` |
 | Successful and rejected inspection have no command/provider/network/state effects; prompt/secret material is not echoed | `TestInspectPlanParameterizedEnvelopeHasNoRuntimeEffects`, `TestInspectPlanUnchangedConsumerLeavesResolveEffectiveControls`, existing decoded credential and process/network regression tests |
 | Prompt expansion remains bounded and existing static-native storage/recovery stays supported | `TestInspectPlanParameterizedPromptConstructionBudget`, existing `TestNativePlan*` and `TestNativeExecution*` regressions |
+| Shared source reads stay constant within a family read; every witness/link/engine comparison and fresh corruption check remains mandatory | `TestNativeEnvelopeSharedSourceReadsDoNotScaleWithFamily` (Linux file-open observation), `TestNativeEnvelopeFreshLoadsVerifyEveryWitnessAndOwnedLink`, `TestNativeEnvelopeFamilyVerificationRemainsCancellable` |
+| Ordered recovery uses the pertinent indexed journal and preserves exact admission/plan/input checks | `TestNativeEnvelopeOrderedLookupScopesHistoryAndUsesPrimaryKey`, `TestNativeEnvelopeOrderedLookupRetainsExactAdmissionChecks` |
 
 Installed dispatcher composition and its controller result/gate fixtures are a
 separate consumer of this contract; see the dispatcher bridge documentation.
