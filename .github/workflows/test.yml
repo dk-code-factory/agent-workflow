@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +67,7 @@ jobs:
       - name: Check complete Go dependency locks before tests
         run: make go-locks-check
       - name: Run selected PR-fix race tests
-        run: python3 scripts/prfix_race.py --shard ${{ matrix.shard }} --shards 4 --report "$RUNNER_TEMP/race-timings.json"
+        run: python3 scripts/prfix_race.py --shard ${{ matrix.shard }} --shards 6 --report "$RUNNER_TEMP/race-timings.json"
       - name: Upload race test timings
         if: always()
         # Reports also remain in the job log; telemetry cannot invalidate tests.
