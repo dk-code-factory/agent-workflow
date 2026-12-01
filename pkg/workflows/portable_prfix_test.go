@@ -314,6 +314,7 @@ func TestPortablePRFixStockEngineRetainsSessionsAndInputSensitiveCoverage(t *tes
 	t.Setenv("GIT_CONFIG_PARAMETERS", "")
 	t.Setenv("GIT_TEMPLATE_DIR", t.TempDir())
 	e, store, docker := containerExecutor(t)
+	portableFixtureHelperWorkers(t, docker)
 	docker.commandTimeout = 15 * time.Second
 	root := e.WorkspaceDir
 	if err := os.CopyFS(filepath.Join(root, "examples", "pr-fix"), os.DirFS(filepath.Join("..", "..", "examples", "pr-fix"))); err != nil {
@@ -682,6 +683,10 @@ func testPortablePRFixAuthoredSelection(t *testing.T, scenario string) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "")
 	t.Setenv("GIT_TEMPLATE_DIR", t.TempDir())
 	e, store, docker := containerExecutor(t)
+	// Keep one complete stock-engine scenario on the ordinary CLI path.
+	if scenario != "empty" {
+		portableFixtureHelperWorkers(t, docker)
+	}
 	docker.commandTimeout = 15 * time.Second
 	root := e.WorkspaceDir
 	if err := os.CopyFS(filepath.Join(root, "examples", "pr-fix"), os.DirFS(filepath.Join("..", "..", "examples", "pr-fix"))); err != nil {

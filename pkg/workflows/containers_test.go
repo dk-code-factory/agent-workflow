@@ -137,6 +137,7 @@ type workflowDocker struct {
 	imageReferences       []string
 	persistentMounts      []map[string]string
 	helper                func(context.Context, []string, []byte, []string) ([]byte, []byte, int, bool)
+	hostCommand           func(context.Context, []string, []byte, string, []string) ([]byte, []byte, int, bool)
 	t                     *testing.T
 	mu                    sync.Mutex
 	containers            map[string]*fakeContainer
@@ -209,15 +210,20 @@ func (d *workflowDocker) command(c *fakeContainer, argv []string, input []byte, 
 	if len(args) == 0 {
 		return nil, []byte("no command"), 127
 	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	process.Configure(cmd)
-	cmd.WaitDelay = time.Second
 	if dir == "" {
 		dir = "/workspace"
 	}
 	if dir == "/workspace" || strings.HasPrefix(dir, "/workspace/") {
 		dir = d.workspace + strings.TrimPrefix(dir, "/workspace")
 	}
+	if d.hostCommand != nil {
+		if out, logs, code, handled := d.hostCommand(ctx, args, input, dir, env); handled {
+			return out, logs, code
+		}
+	}
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	process.Configure(cmd)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = strings.NewReader(string(input))
