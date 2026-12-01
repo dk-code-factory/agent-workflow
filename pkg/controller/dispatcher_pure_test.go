@@ -217,6 +217,7 @@ func TestDispatcherPureInspectionLeavesRetainedQueueCold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 	cfg, err := clirunner.LoadConfig(filepath.Join(workspace, "agents.yml"))
 	if err != nil {
 		t.Fatal(err)
