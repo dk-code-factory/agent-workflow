@@ -35,7 +35,7 @@ jobs:
       - name: Check complete Go dependency locks before tests and packaging
         run: make go-locks-check
       - name: Test remaining Go packages, check and build
-        run: make test-native check build
+        run: make ci-native-check
       - run: npm ci --prefix bridge/claude --ignore-scripts
       - run: npm ci --prefix images/codex --ignore-scripts
       - run: node --check bridge/claude/bridge.mjs

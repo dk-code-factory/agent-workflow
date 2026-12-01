@@ -49,7 +49,7 @@ jobs:
       - run: test "$(go env GOOS)/$(go env GOARCH)" = '${{ matrix.platform }}'
       - name: Check complete Go dependency locks before tests and packaging
         run: make go-locks-check
-      - run: make test-native check build
+      - run: make ci-native-check
       - run: npm ci --prefix bridge/claude --ignore-scripts
       - run: npm ci --prefix images/codex --ignore-scripts
       - run: node --check bridge/claude/bridge.mjs
