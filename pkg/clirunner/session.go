@@ -279,7 +279,7 @@ func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit
 			err = errors.Join(err, fmt.Errorf("native task read-only initialization evidence is missing"))
 			return
 		}
-		result.TaskPolicy = &workflows.NativeTaskPolicyEvidence{Grant: *taskPolicy, Agent: req.ParentWorkerID, InvocationID: req.InvocationID, SessionFingerprint: workflows.NativeTaskSessionFingerprint(result.SessionID), FormattingTool: schema != nil}
+		result.TaskPolicy = &workflows.NativeTaskPolicyEvidence{NativeRole: req.AgentID, Grant: *taskPolicy, Agent: req.ParentWorkerID, InvocationID: req.InvocationID, SessionFingerprint: workflows.NativeTaskSessionFingerprint(result.SessionID), FormattingTool: schema != nil}
 	}()
 	policyEmit := emit
 	emit = func(event workflows.ProviderEvent) {

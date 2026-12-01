@@ -20,6 +20,8 @@ import (
 // and one purpose-specific native result coordinate. ExpectedIdentity is the
 // actual inspect_plan result; it is compared by the controller before admission.
 type DispatchSessionIntent struct {
+	// NativeRole names an existing workspace role, independently of definition selection.
+	NativeRole       string         `json:"native_role,omitempty"`
 	Intent           DispatchIntent `json:"intent"`
 	CorrelationKey   string         `json:"correlation_key"`
 	Purpose          string         `json:"purpose"`
@@ -37,6 +39,7 @@ func (i DispatchSessionIntent) Provenance() workflows.DispatchProvenance {
 	p.CorrelationKey = i.CorrelationKey
 	p.AdmissionID = workflows.DispatchSessionRequestID(p.RequestID, i.CorrelationKey)
 	p.Purpose = i.Purpose
+	p.NativeRole = i.NativeRole
 	p.ResultWorkflow = i.ResultWorkflow
 	p.ResultJob = i.ResultJob
 	p.ResultStep = i.ResultStep
@@ -118,7 +121,7 @@ func CaptureDispatchPlan(ctx context.Context, i DispatchSessionIntent) (clirunne
 	}
 	p := i.Provenance()
 	source.Binding.Dispatch = &p
-	request = clirunner.PlanAdmissionRequest{SchemaVersion: 1, Config: "agents.yml", WorkspaceClassification: "nonsecret", Workspace: i.Intent.Scope.Workspace, Workflow: source.Binding.Workflow, InputsClassification: "nonsecret", Inputs: i.Intent.Inputs}
+	request = clirunner.PlanAdmissionRequest{SchemaVersion: 1, NativeRole: i.NativeRole, Config: "agents.yml", WorkspaceClassification: "nonsecret", Workspace: i.Intent.Scope.Workspace, Workflow: source.Binding.Workflow, InputsClassification: "nonsecret", Inputs: i.Intent.Inputs}
 	paths := make([]string, 0, len(source.Entries))
 	seen := map[string]bool{}
 	for _, entry := range source.Entries {

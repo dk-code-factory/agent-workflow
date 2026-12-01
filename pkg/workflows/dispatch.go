@@ -37,6 +37,7 @@ func validateDispatchSnapshot(snap Snapshot) error {
 // neither evidence that developer code ran nor execution/provider authority.
 // Installation paths and caller payloads are deliberately absent.
 type DispatchProvenance struct {
+	NativeRole      string `json:"native_role,omitempty"`
 	CorrelationKey  string `json:"correlation_key,omitempty"`
 	AdmissionID     string `json:"admission_id,omitempty"`
 	Purpose         string `json:"purpose,omitempty"`
@@ -70,6 +71,9 @@ func (p DispatchProvenance) AdmissionRequestID() string {
 
 func (p DispatchProvenance) Validate(skill string) error {
 	if p.CorrelationKey != "" {
+		if p.NativeRole != "" && (len(p.NativeRole) > 128 || !nativeRoleNamePattern.MatchString(p.NativeRole)) {
+			return fmt.Errorf("invalid dispatcher native role selection")
+		}
 		if len(p.CorrelationKey) > 128 || !utf8.ValidString(p.CorrelationKey) || strings.TrimSpace(p.CorrelationKey) == "" || strings.ContainsAny(p.CorrelationKey, "\x00\r\n") || p.AdmissionID != DispatchSessionRequestID(p.RequestID, p.CorrelationKey) {
 			return fmt.Errorf("invalid dispatcher session correlation")
 		}
@@ -80,7 +84,7 @@ func (p DispatchProvenance) Validate(skill string) error {
 		if err != nil || canonical != p.ResultWorkflow || p.ResultJob == "" || p.ResultStep == "" {
 			return fmt.Errorf("invalid dispatcher result selection")
 		}
-	} else if p.AdmissionID != "" || p.Purpose != "" || p.ResultWorkflow != "" || p.ResultJob != "" || p.ResultStep != "" {
+	} else if p.NativeRole != "" || p.AdmissionID != "" || p.Purpose != "" || p.ResultWorkflow != "" || p.ResultJob != "" || p.ResultStep != "" {
 		return fmt.Errorf("dispatcher session binding requires correlation")
 	}
 

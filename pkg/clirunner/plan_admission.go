@@ -19,6 +19,8 @@ import (
 type PlanSource = workflows.NativePlanSource
 
 type PlanAdmissionRequest struct {
+	// NativeRole selects one configured native runtime for this capture only.
+	NativeRole              string                        `json:"native_role,omitempty"`
 	Envelope                *workflows.NativePlanEnvelope `json:"envelope,omitempty"`
 	SchemaVersion           int                           `json:"schema_version"`
 	Config                  string                        `json:"config"`
@@ -194,7 +196,7 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 		}
 		total += int64(len(source.Input.Data))
 	}
-	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope})
+	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -203,6 +205,9 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 		return fail(code)
 	}
 	report.SelectedRole, report.RoleSelection = cfg.NativeRole(), "configured-default-for-all-occurrences"
+	if request.NativeRole != "" {
+		report.RoleSelection = "explicit-configured-role-for-all-occurrences"
+	}
 	report.SelectionBinding = "captured-config-only"
 	if request.Envelope != nil {
 		report.EnvelopeDigest = planDigest(request.Envelope)
@@ -568,12 +573,12 @@ func (r *Runner) InspectPlanRuntime(ctx context.Context, request PlanAdmissionRe
 	if r == nil || r.Workspace != request.Workspace || report.SelectedRole == "" {
 		return reject()
 	}
-	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope})
+	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
 	if err != nil {
 		return reject()
 	}
 	captured := &capturedPlan{request: request, sources: sources}
-	original, err := captured.executionConfig()
+	original, err := captured.workspaceConfig()
 	if err != nil {
 		return reject()
 	}

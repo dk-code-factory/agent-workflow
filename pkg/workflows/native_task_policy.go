@@ -52,7 +52,7 @@ func retainNativeTaskPolicy(worker Worker, message WorkerMessage, result *Sessio
 	if evidence == nil && !success {
 		return nil
 	}
-	if evidence == nil || message.RepairOnly || result.SessionID == "" || actionHash(evidence.Grant) != actionHash(policy) || evidence.Agent != worker.ID || evidence.InvocationID != message.ID || evidence.SessionFingerprint != NativeTaskSessionFingerprint(result.SessionID) || evidence.FormattingTool != (message.Output != nil && message.Output.Schema != nil) {
+	if evidence == nil || evidence.NativeRole != "" && evidence.NativeRole != worker.Role || message.RepairOnly || result.SessionID == "" || actionHash(evidence.Grant) != actionHash(policy) || evidence.Agent != worker.ID || evidence.InvocationID != message.ID || evidence.SessionFingerprint != NativeTaskSessionFingerprint(result.SessionID) || evidence.FormattingTool != (message.Output != nil && message.Output.Schema != nil) {
 		result.TaskPolicy = nil
 		return fmt.Errorf("%w: native task grant evidence is missing or changed", ErrActionIntegrity)
 	}
@@ -101,6 +101,7 @@ func validateRetainedNativeTaskPolicy(worker Worker, message WorkerMessage) erro
 // NativeTaskPolicyEvidence binds an enforced grant to the original native turn.
 // The controller adds the durable task-attempt identity before storing outputs.
 type NativeTaskPolicyEvidence struct {
+	NativeRole         string           `json:"native_role,omitempty"`
 	Grant              NativeTaskPolicy `json:"grant"`
 	Agent              string           `json:"agent"`
 	InvocationID       string           `json:"invocation_id"`

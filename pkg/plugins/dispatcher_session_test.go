@@ -68,6 +68,7 @@ func TestDispatcherSessionClosedScopeAndIndependentCorrelations(t *testing.T) {
 		func(i *DispatchSessionIntent) { i.ExpectedIdentity = "" },
 		func(i *DispatchSessionIntent) { i.CorrelationKey = "\n" },
 		func(i *DispatchSessionIntent) { i.Purpose = "provider-admin" },
+		func(i *DispatchSessionIntent) { i.NativeRole = "reader/../writer" },
 		func(i *DispatchSessionIntent) { i.ResultWorkflow = "../foreign.yml" },
 	} {
 		changed := i
@@ -165,5 +166,43 @@ func TestDispatcherSessionUncertainSendPersistsAcrossReopen(t *testing.T) {
 	}
 	if err := ReserveDispatchSessionStart(dir, "transport", i); err == nil {
 		t.Fatal("partial receipt authorized retry")
+	}
+}
+
+func TestDispatcherSessionNativeRoleRetainedAndReceiptBinding(t *testing.T) {
+	i, _ := dispatchSessionFixture(t)
+	raw, err := json.Marshal(i)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "native_role") {
+		t.Fatal("omitted selector changed legacy intent", string(raw))
+	}
+	i.NativeRole = "configured_reader"
+	if err = i.Validate(true); err != nil {
+		t.Fatal(err)
+	}
+	p := sessionFixtureProjection(i)
+	b := &dispatcherBridge{scope: i.Intent.Scope}
+	if err = b.retainedSession(p, i); err != nil {
+		t.Fatal(err)
+	}
+	changed := i
+	changed.NativeRole = "configured_writer"
+	if err = b.retainedSession(p, changed); err == nil {
+		t.Fatal("different role accepted original projection")
+	}
+	dir := t.TempDir()
+	if err = os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = ReserveDispatchSessionStart(dir, "transport", i); err != nil {
+		t.Fatal(err)
+	}
+	if err = ReserveDispatchSessionStart(dir, "transport", changed); err == nil || errors.Is(err, errDispatchUncertain) {
+		t.Fatal("changed role did not conflict with original one-shot receipt", err)
+	}
+	if err = ReserveDispatchSessionStart(dir, "transport", i); !errors.Is(err, errDispatchUncertain) {
+		t.Fatal("original role lost uncertain hold", err)
 	}
 }

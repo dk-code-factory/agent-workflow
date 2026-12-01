@@ -57,6 +57,12 @@ func loadCapturedConfig(ctx context.Context, request PlanAdmissionRequest, sourc
 	if err := cfg.Validate(); err != nil {
 		return cfg, nil, "invalid_config"
 	}
+	if request.NativeRole != "" {
+		if _, _, err := checkNativeTaskRole(cfg, request.NativeRole); err != nil {
+			return cfg, nil, "unsupported_selected_native_role"
+		}
+		cfg.AgentRuntime = request.NativeRole
+	}
 	return cfg, ids, ""
 }
 
@@ -85,7 +91,7 @@ func capturePlan(ctx context.Context, request PlanAdmissionRequest) (*capturedPl
 	if !report.Bound {
 		return nil, fmt.Errorf("plan_unadmitted")
 	}
-	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope})
+	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
 	if err != nil {
 		return nil, fmt.Errorf("invalid_plan_capture")
 	}
@@ -120,6 +126,14 @@ func restorePlanCapture(ctx context.Context, record planCaptureRecord) (*capture
 		return nil, fmt.Errorf("plan_capture_identity_changed")
 	}
 	return capture, nil
+}
+
+// workspaceConfig preserves the original default for comparison with the actual
+// controller. The source bytes are never rewritten to express a scoped selector.
+func (c *capturedPlan) workspaceConfig() (Config, error) {
+	copy := *c
+	copy.request.NativeRole = ""
+	return copy.executionConfig()
 }
 
 func (c *capturedPlan) executionConfig() (Config, error) {

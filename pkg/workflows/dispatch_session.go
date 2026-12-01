@@ -12,6 +12,7 @@ import (
 // controller-owned evidence. It excludes text, prompts, snapshots and arbitrary
 // workflow outputs. Model output cannot supply Policy or the chosen model.
 type DispatchSessionResult struct {
+	SelectedRole     string                    `json:"selected_role,omitempty"`
 	DefinitionName   string                    `json:"definition_name,omitempty"`
 	DefinitionSHA256 string                    `json:"definition_sha256,omitempty"`
 	TaskAttemptID    string                    `json:"task_attempt_id,omitempty"`
@@ -155,7 +156,14 @@ func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected
 	out.Ready = true
 	out.PhysicalRunID = selected.RunID
 	out.Agent = worker.ID
+	out.SelectedRole = worker.Role
+	if provenance.NativeRole != "" && worker.Role != provenance.NativeRole {
+		return nil, fmt.Errorf("dispatcher native result role differs")
+	}
 	out.Policy = message.Result.TaskPolicy
+	if provenance.NativeRole != "" && out.Policy != nil && out.Policy.NativeRole != provenance.NativeRole {
+		return nil, fmt.Errorf("dispatcher native policy role differs")
+	}
 	// The admitted dispatch records the effective chosen model before provider
 	// effects. Provider/model outputs and usage observations cannot replace it.
 	out.Model = selected.AgentTask.Input.Model

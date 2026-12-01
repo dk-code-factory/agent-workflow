@@ -391,9 +391,9 @@ func TestNativeTaskReadOnlyPreclaimAndRetainedPolicyRejection(t *testing.T) {
 
 func TestNativeTaskReadOnlyEvidenceCannotBeForged(t *testing.T) {
 	policy := &NativeTaskPolicy{Mode: "read-only", Provider: "fixture", Profile: "native-read-only-fixture-v1", NativeTools: []string{"Read"}}
-	w := Worker{ID: "agent-original", Definition: &AgentDefinition{ToolPolicy: "read-only", NativePolicy: policy}}
+	w := Worker{ID: "agent-original", Role: "configured-original", Definition: &AgentDefinition{ToolPolicy: "read-only", NativePolicy: policy}}
 	m := WorkerMessage{ID: "original-message", TaskAttemptID: "original-attempt"}
-	for _, variant := range []string{"missing", "agent", "invocation", "session", "grant", "formatting", "attempt"} {
+	for _, variant := range []string{"missing", "agent", "role", "invocation", "session", "grant", "formatting", "attempt"} {
 		t.Run(variant, func(t *testing.T) {
 			e := &NativeTaskPolicyEvidence{Grant: *policy, Agent: w.ID, InvocationID: m.ID, SessionFingerprint: NativeTaskSessionFingerprint("session-original")}
 			result := SessionResult{SessionID: "session-original", TaskPolicy: e, Outputs: map[string]any{"tool_policy": map[string]any{"grant": map[string]any{"mode": "read-only"}}}}
@@ -402,6 +402,8 @@ func TestNativeTaskReadOnlyEvidenceCannotBeForged(t *testing.T) {
 				result.TaskPolicy = nil
 			case "agent":
 				e.Agent = "foreign"
+			case "role":
+				e.NativeRole = "configured-foreign"
 			case "invocation":
 				e.InvocationID = "foreign"
 			case "session":

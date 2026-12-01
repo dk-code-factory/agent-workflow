@@ -34,7 +34,13 @@ structural profile. Execution retains its ordinary SDK, executable and credentia
 checks. Configuration declarations and unsupported role controls still fail
 structural validation. Configured roles are independent candidates; each
 actual native occurrence follows the configuration's existing `agent-runtime`
-selector, defaulting to `codex`. A selected read-only task reports its exact
+selector, defaulting to `codex`, unless the request supplies `native_role`. This
+optional bounded configured name selects exactly one existing native role for
+every occurrence in that capture. It does not select an agent definition,
+rewrite captured configuration, accept provider settings, or combine candidates'
+grants. Unknown and non-native roles reject with
+`unsupported_selected_native_role`; incompatible literal controls remain
+unadmitted. Availability stays an ordinary execution prerequisite. A selected read-only task reports its exact
 native-tool intersection and empty broker grant. Development/unrecorded or dirty engine builds have unverified engine identity
 and cannot receive role/occurrence/whole-plan bindings. The public API only uses
 engine-owned injected build metadata; it accepts no client build overrides.
@@ -65,7 +71,10 @@ ordinary semantic checks before pending evidence is returned: a runtime model
 cannot conceal an already-resolved fractional, zero or overflowing turns value.
 
 `selected_role`, `selected_runtime` and `role_selection` explicitly identify the
-configured default serving every occurrence. `InspectPlanRuntime` exposes that
+configured role serving every occurrence. Omitted selection reports
+`configured-default-for-all-occurrences`; an explicit `native_role` reports
+`explicit-configured-role-for-all-occurrences`. Both the raw configuration and
+exact selection are retained and bound. `InspectPlanRuntime` exposes that
 selection before workflow/catalog admission. The runner method of the same name
 also compares the exact captured config with the actual configured runner;
 `selection_binding: actual-configured-runner` records that comparison. A config
