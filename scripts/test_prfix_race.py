@@ -196,7 +196,7 @@ class MakeTestTargetTests(unittest.TestCase):
 
     def run_target(self, packages, discovery_exit=0, test_exit=0,
                    portable_exit=0, shard_exit=0, workflow_exit=0, target='test',
-                   workflow_shards=None):
+                   workflow_shards=4):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             go = root / 'go'
@@ -234,9 +234,8 @@ exit 1
                                SHARD_EXIT=str(shard_exit), WORKFLOW_TEST_EXIT=str(workflow_exit),
                                DISCOVERED_PACKAGES=packages, DISCOVERY_EXIT=str(discovery_exit),
                                TEST_EXIT=str(test_exit))
-            command = ['make', '--no-print-directory', '-s', '-f', str(ROOT / 'Makefile'), target]
-            if workflow_shards is not None:
-                command.append(f'WORKFLOW_TEST_SHARDS={workflow_shards}')
+            command = ['make', '--no-print-directory', '-s', '-f', str(ROOT / 'Makefile'),
+                       target, f'WORKFLOW_TEST_SHARDS={workflow_shards}']
             result = subprocess.run(command,
                                     cwd=root, env=environment, capture_output=True, text=True, timeout=10)
             return (result.returncode,
@@ -310,6 +309,13 @@ exit 1
         self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root'])
         self.assertEqual(python, [self.portable_command,
                                  self.workflow_command.replace('--shards 4', '--shards 1')])
+
+    def test_make_fixture_default_does_not_inherit_local_concurrency(self):
+        with patch.dict(os.environ, {'WORKFLOW_TEST_SHARDS': '1'}):
+            status, calls, python, sequence = self.run_target(
+                'example/root\n', target='test-core')
+        self.assertEqual(status, 0)
+        self.assertEqual(python, [self.portable_command, self.workflow_command])
 
     def test_ci_support_excludes_both_independently_sharded_packages(self):
         status, calls, python, sequence = self.run_target(
