@@ -231,6 +231,59 @@ func TestInspectPlanParameterizedPromptConstructionBudget(t *testing.T) {
 	}
 }
 
+func TestInspectPlanPendingControlsCannotHideResolvableSiblingBudgets(t *testing.T) {
+	for _, pending := range []string{"model", "prompt"} {
+		t.Run(pending, func(t *testing.T) {
+			request := consumerPlanFixture(t, "configure-explain.yml")
+			request.Envelope = &workflows.NativePlanEnvelope{Version: 1}
+			request.Inputs["prompt"] = strings.Repeat("x", 512<<10)
+			replacePlanSource(&request, request.Workflow, func(s string) string {
+				if pending == "model" {
+					s = strings.Replace(s, "model: ${{ inputs.model }}", "model: ${{ steps.previous.outputs.model }}", 1)
+					return strings.Replace(s, "prompt: ${{ inputs.prompt }}", "prompt: "+strings.Repeat("${{ inputs.prompt }}", 80), 1)
+				}
+				s = strings.Replace(s, "prompt: ${{ inputs.prompt }}", "prompt: ${{ steps.previous.outputs.prompt }}", 1)
+				return strings.Replace(s, "input: ${{ inputs.input }}", "input: {expanded: '"+strings.Repeat("${{ inputs.prompt }}", 80)+"'}", 1)
+			})
+			for inspection := 0; inspection < 12; inspection++ {
+				report := inspectTestPlan(t, request)
+				if report.Bound || report.Admitted || report.Pending || report.Identity != "" || len(report.Occurrences) != 1 || report.Occurrences[0].Reason != "input_materialization_limit" {
+					t.Fatal("pending control hid an over-budget resolvable sibling", inspection, report)
+				}
+			}
+			// The same unresolved control stays explicitly pending when the
+			// independently resolvable sibling fits the shared request allowance.
+			request.Inputs["prompt"] = "small supplied input"
+			first := inspectTestPlan(t, request)
+			if !first.Bound || !first.Pending || first.Admitted {
+				t.Fatal(first)
+			}
+			for inspection := 0; inspection < 4; inspection++ {
+				report := inspectTestPlan(t, request)
+				if report.Identity != first.Identity || !report.Bound || !report.Pending || report.Admitted {
+					t.Fatal("unchanged pending evidence was unstable", report)
+				}
+			}
+		})
+	}
+}
+
+func TestInspectPlanPendingControlsRetainRequestWideBudget(t *testing.T) {
+	request := consumerPlanFixture(t, "configure-explain.yml")
+	request.Envelope = &workflows.NativePlanEnvelope{Version: 1}
+	request.Inputs["prompt"] = strings.Repeat("x", 512<<10)
+	replacePlanSource(&request, request.Workflow, func(s string) string {
+		step := "\n      uses: agent/run\n      with:\n        agent: agents/configuration.yaml\n        model: ${{ steps.previous.outputs.model }}\n        prompt: " + strings.Repeat("${{ inputs.prompt }}", 16) + "\n"
+		return strings.Split(s, "\njobs:")[0] + "\njobs:\n  work:\n    steps:\n    - id: first" + step + "    - id: second" + step
+	})
+	for inspection := 0; inspection < 4; inspection++ {
+		report := inspectTestPlan(t, request)
+		if report.Bound || report.Identity != "" || len(report.Occurrences) != 2 || report.Occurrences[0].Status != "pending" || report.Occurrences[1].Reason != "input_materialization_limit" {
+			t.Fatal("pending occurrence reset or bypassed the shared construction allowance", inspection, report)
+		}
+	}
+}
+
 func TestInspectPlanParameterizedEnvelopeHasNoRuntimeEffects(t *testing.T) {
 	root := t.TempDir()
 	marker := filepath.Join(root, "started")

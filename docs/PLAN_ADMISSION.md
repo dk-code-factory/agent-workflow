@@ -54,6 +54,10 @@ contracts stay static. Turn evidence uses the same integer/default/ceiling rules
 as actual worker admission. Definition, catalog and selected-skill policy checks
 still use the configured provider; unsupported Claude reasoning effort and
 incompatible skill/profile controls reject before target dispatch.
+Control construction uses lexical key order and one request-wide allowance.
+An unresolved runtime control stays pending while independently resolvable
+siblings are still checked and charged; it cannot hide an over-budget sibling
+or reset the allowance for later occurrences.
 
 `selected_role`, `selected_runtime` and `role_selection` explicitly identify the
 configured default serving every occurrence. `InspectPlanRuntime` exposes that
@@ -272,6 +276,9 @@ input and selected-skill identities. Successful cached children and continuing
 children pass the same family verification before reuse. Recovery validates the
 entire retained family before queue mutation, secret resolution, factories,
 claims or provider work, and repeats verification at execution boundaries.
+The current executor's effect workspace must equal the captured workspace before
+Resume or retry, even when the store verifier was installed by an earlier
+executor copy and the runner still has its original separate workspace.
 Missing root or child markers, orphaned ownership/call coordinates, changed
 controls and corrupted source/reference bundles fail closed. A family is treated
 as historical only when its descendants and owned reference evidence also have
@@ -364,9 +371,11 @@ fields are compared through this witness and their existing runtime/helper
 recovery checks, rather than being accepted as authored source.
 
 Each family verification freshly restores the shared source and comparison
-record once, then checks every member's owned journal links, independent witness
-bytes and actual engine comparison. This reuse ends with that verification;
-later Loads recheck the shared bytes. Ordered-child recovery reads each pertinent
+record, then prepares one source-derived envelope projection, including helper
+manifests, for that pass. Every member still has independent owned journal links,
+witness bytes, actual role/control comparisons and snapshot checks. This reuse
+ends with that verification; later Loads recheck the shared bytes and prepare a
+fresh projection. Ordered-child recovery reads each pertinent
 family parent/job admission journal once through its primary-key prefix, without
 scanning unrelated families or jobs.
 
@@ -400,6 +409,9 @@ engine, provider/login, network containment or publication conformance claim.
 | Prompt expansion remains bounded and existing static-native storage/recovery stays supported | `TestInspectPlanParameterizedPromptConstructionBudget`, existing `TestNativePlan*` and `TestNativeExecution*` regressions |
 | Shared source reads stay constant within a family read; every witness/link/engine comparison and fresh corruption check remains mandatory | `TestNativeEnvelopeSharedSourceReadsDoNotScaleWithFamily` (Linux file-open observation), `TestNativeEnvelopeFreshLoadsVerifyEveryWitnessAndOwnedLink`, `TestNativeEnvelopeFamilyVerificationRemainsCancellable` |
 | Ordered recovery uses the pertinent indexed journal and preserves exact admission/plan/input checks | `TestNativeEnvelopeOrderedLookupScopesHistoryAndUsesPrimaryKey`, `TestNativeEnvelopeOrderedLookupRetainsExactAdmissionChecks` |
+| Current executor workspace binds Resume/retry before factories or effects, retaining completed/uncertain identities in both static and envelope paths | `TestNativeBoundChangedExecutorWorkspaceRejectsResumeAndRetryBeforeEffects`, `TestNativeExecutionActualEnvelopeRejectsChangedExecutorWorkspaceBeforeFactory` |
+| Pending controls cannot bypass resolvable sibling or request-wide construction limits; repeated inspection is stable | `TestInspectPlanPendingControlsCannotHideResolvableSiblingBudgets`, `TestInspectPlanPendingControlsRetainRequestWideBudget` |
+| Actual clirunner prepares shared source projection once per pass while independently checking physical members | `TestNativeExecutionActualEnvelopePreparedProjectionDoesNotCopySourcesPerMember` (allocation bound), `TestNativeExecutionActualEnvelopePreparedProjectionPreservesIndependentChecks` |
 
 Installed dispatcher composition and its controller result/gate fixtures are a
 separate consumer of this contract; see the dispatcher bridge documentation.

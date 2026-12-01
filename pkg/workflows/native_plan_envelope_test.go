@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 )
@@ -72,7 +73,14 @@ func envelopeBoundFixture(t *testing.T, source, child string) (*Executor, *SQLit
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); workers.Serve(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("worker fixture did not stop within 5 seconds after cancellation")
+		}
+	})
 	executor := &Executor{WorkspaceDir: root, Store: store, Agents: engine, Workers: workers, Boundary: boundary, Slots: slots, MaxParallel: 4, BeforeFinalize: workers.StopRun}
 	bound := &NativePlanExecution{ExpectedIdentity: engine.source, Entry: "workflows/main.yml", Capture: capture, Engine: json.RawMessage(`{"fixture":"actual-boundary"}`)}
 	return executor, store, engine, boundary, RunRequest{NativePlan: bound, Ref: bound.Entry, Inputs: selection.Inputs}
@@ -178,6 +186,68 @@ func TestNativeEnvelopeRejectsBoundarySubstitutionBeforeEffects(t *testing.T) {
 	e.WorkspaceDir = filepath.Join(e.WorkspaceDir, "different")
 	if run, err := e.Run(t.Context(), req); err == nil || run != nil || boundary.calls != 0 {
 		t.Fatal(run, err, boundary.calls)
+	}
+}
+
+func TestNativeBoundChangedExecutorWorkspaceRejectsResumeAndRetryBeforeEffects(t *testing.T) {
+	for _, envelope := range []bool{false, true} {
+		for _, state := range []string{"queued", "completed", "uncertain"} {
+			for _, retry := range []bool{false, true} {
+				t.Run(fmt.Sprintf("envelope=%t/%s/retry=%t", envelope, state, retry), func(t *testing.T) {
+					if envelope {
+						e, store, envelopeEngine, boundaryFixture, envelopeReq := envelopeBoundFixture(t, "jobs: {work: {steps: [{id: command, run: forbidden-live-command, shell: sh}]}}", "")
+						testChangedExecutorWorkspaceRecovery(t, e, store, &envelopeEngine.boundExecutionEngine, boundaryFixture, envelopeReq, state, retry)
+						return
+					}
+					e, store, engine, boundary, req := boundExecutionFixture(t)
+					testChangedExecutorWorkspaceRecovery(t, e, store, engine, boundary, req, state, retry)
+				})
+			}
+		}
+	}
+}
+
+func testChangedExecutorWorkspaceRecovery(t *testing.T, e *Executor, store *SQLiteStore, engine *boundExecutionEngine, boundary *boundCommandBoundary, req RunRequest, state string, retry bool) {
+	t.Helper()
+	var run *Run
+	var err error
+	if state == "queued" {
+		run, err = e.Prepare(t.Context(), req)
+	} else {
+		boundary.deny = state == "uncertain"
+		run, err = e.Run(t.Context(), req)
+	}
+	if run == nil || (err != nil) != (state == "uncertain") {
+		t.Fatal(run, err)
+	}
+	retained := func() string {
+		t.Helper()
+		var record, snapshot []byte
+		var generation int64
+		var owner string
+		if err := store.db.QueryRowContext(t.Context(), "SELECT record,snapshot,generation,owner FROM runs WHERE id=?", run.ID).Scan(&record, &snapshot, &generation, &owner); err != nil {
+			t.Fatal(err)
+		}
+		return string(record) + string(snapshot) + fmt.Sprint(generation) + owner
+	}
+	before := retained()
+	preflights, secrets, effects := engine.preflights.Load(), engine.secretReads.Load(), boundary.calls
+	factories := 0
+	e.RoleRunner = func(json.RawMessage) (AgentRunner, error) {
+		factories++
+		return nil, errors.New("role factory must not run")
+	}
+	workspace := e.WorkspaceDir
+	e.WorkspaceDir = filepath.Join(workspace, "changed")
+	if resumed, err := e.Resume(t.Context(), run.ID, nil, retry); err == nil || resumed != nil {
+		t.Fatal("changed executor workspace resumed", resumed, err)
+	}
+	if retained() != before || factories != 0 || engine.preflights.Load() != preflights || engine.secretReads.Load() != secrets || boundary.calls != effects {
+		t.Fatal("rejected workspace change mutated retained identities or crossed a factory/provider/effect boundary", factories, boundary.calls)
+	}
+	e.WorkspaceDir = workspace
+	if _, _, err := store.Load(t.Context(), run.ID); err != nil || retained() != before {
+		t.Fatal("original completed/uncertain occurrence was not preserved", err)
 	}
 }
 

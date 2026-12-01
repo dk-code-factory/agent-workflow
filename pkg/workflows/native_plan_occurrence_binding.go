@@ -90,10 +90,86 @@ func (e *Executor) stageNativePlanOccurrence(ctx context.Context, run Run, snap 
 // occurrence witness. This is one comparison for the actual engine verifier;
 // it neither initializes runtime state nor grants execution authority.
 func (c *NativePlanCapture) VerifyEnvelopeSnapshot(ctx context.Context, entry string, run Run, snap Snapshot, controls NativePlanStructuralControls) error {
+	verifier, err := c.PrepareEnvelopeSnapshotVerification(ctx, entry, run.OriginID, controls)
+	if err != nil {
+		return err
+	}
+	return verifier.Verify(ctx, run, snap)
+}
+
+// NativePlanEnvelopeSnapshotVerifier retains one immutable source projection
+// for one actual engine verification pass. It grants no effect authority and
+// never retains successful member results across independent store reads.
+type NativePlanEnvelopeSnapshotVerifier struct {
+	capture       *NativePlanCapture
+	entry, origin string
+	expected      map[string]*Workflow
+	definitions   any
+	helperFiles   map[string][]HelperFile
+}
+
+// PrepareEnvelopeSnapshotVerification derives shared source comparison state
+// once. The actual engine still checks its own identity, roles and execution
+// policy for every member; owned asset/journal verification remains separate.
+func (c *NativePlanCapture) PrepareEnvelopeSnapshotVerification(ctx context.Context, entry, origin string, controls NativePlanStructuralControls) (*NativePlanEnvelopeSnapshotVerifier, error) {
+	if c == nil || c.selection.Envelope == nil || ctx.Err() != nil || len(origin) != 32 || !hexID(origin) {
+		return nil, nativePlanInvalid()
+	}
+	_, inputs, err := c.executionInspection(ctx, entry)
+	if err != nil {
+		return nil, err
+	}
+	expected, _, err := c.executionProjectionWithInputs(ctx, entry, origin, controls, inputs)
+	if err != nil {
+		return nil, err
+	}
+	definitions, err := normalizeEnvelopeDefinitions(ctx, expected)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]HelperFile{}
+	for ref, w := range expected {
+		capture := func(declarations []string) error {
+			if len(declarations) == 0 {
+				return nil
+			}
+			key := actionHash([]any{ref, declarations})
+			if _, ok := files[key]; ok {
+				return nil
+			}
+			entries, err := c.capturedHelperFiles(ref, declarations)
+			if err != nil {
+				return err
+			}
+			files[key] = entries
+			return ctx.Err()
+		}
+		for _, job := range w.Jobs {
+			if job.Container != nil {
+				if err := capture(job.Container.Files); err != nil {
+					return nil, err
+				}
+			}
+			for _, step := range lifecycleSteps(job.Steps) {
+				if isDockerStep(step) {
+					if err := capture(step.Files); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+	return &NativePlanEnvelopeSnapshotVerifier{capture: c, entry: entry, origin: origin, expected: expected, definitions: definitions, helperFiles: files}, nil
+}
+
+func (v *NativePlanEnvelopeSnapshotVerifier) Verify(ctx context.Context, run Run, snap Snapshot) error {
+	if v == nil || ctx.Err() != nil {
+		return nativePlanInvalid()
+	}
 	if err := verifyNativePlanOccurrenceWitness(run, snap); err != nil {
 		return err
 	}
-	return c.verifyEnvelopeSources(ctx, entry, run, snap, controls)
+	return v.verifySources(ctx, run, snap)
 }
 
 // normalizeEnvelopeDefinitions removes only fields produced by ordinary
@@ -126,26 +202,20 @@ func normalizeEnvelopeDefinitions(ctx context.Context, all map[string]*Workflow)
 }
 
 func (c *NativePlanCapture) verifyEnvelopeSources(ctx context.Context, entry string, run Run, snap Snapshot, controls NativePlanStructuralControls) error {
-	if c == nil || c.selection.Envelope == nil || ctx.Err() != nil || nativeString(snap.Metadata, "origin_run_id") != run.OriginID {
+	verifier, err := c.PrepareEnvelopeSnapshotVerification(ctx, entry, run.OriginID, controls)
+	if err != nil {
+		return err
+	}
+	return verifier.verifySources(ctx, run, snap)
+}
+
+func (v *NativePlanEnvelopeSnapshotVerifier) verifySources(ctx context.Context, run Run, snap Snapshot) error {
+	if v == nil || ctx.Err() != nil || run.OriginID != v.origin || nativeString(snap.Metadata, "origin_run_id") != v.origin || v.expected[run.WorkflowRef] == nil {
 		return nativePlanInvalid()
 	}
-	_, inputs, err := c.executionInspection(ctx, entry)
-	if err != nil {
-		return err
-	}
-	expected, _, err := c.executionProjectionWithInputs(ctx, entry, run.OriginID, controls, inputs)
-	if err != nil {
-		return err
-	}
-	if expected[run.WorkflowRef] == nil {
-		return nativePlanInvalid()
-	}
-	a, err := normalizeEnvelopeDefinitions(ctx, expected)
-	if err != nil {
-		return err
-	}
+	c, entry, expected := v.capture, v.entry, v.expected
 	b, err := normalizeEnvelopeDefinitions(ctx, snap.Definitions)
-	if err != nil || !JSONValuesEqual(a, b) {
+	if err != nil || !JSONValuesEqual(v.definitions, b) {
 		return nativePlanInvalid()
 	}
 	hashes, err := nativeSnapshotHashes(snap.Definitions)
@@ -246,7 +316,7 @@ func (c *NativePlanCapture) verifyEnvelopeSources(ctx context.Context, entry str
 	if err != nil || nativePlanCredentialMaterial(resolved) {
 		return nativePlanInvalid()
 	}
-	return c.verifyEnvelopeHelpers(ctx, snap.Definitions, run.OriginID)
+	return v.verifyHelpers(ctx, snap.Definitions)
 }
 
 func (c *NativePlanCapture) capturedHelperFiles(ref string, declarations []string) ([]HelperFile, error) {
@@ -294,7 +364,7 @@ func (c *NativePlanCapture) capturedHelperFiles(ref string, declarations []strin
 	return out, nil
 }
 
-func (c *NativePlanCapture) verifyEnvelopeHelpers(ctx context.Context, all map[string]*Workflow, origin string) error {
+func (v *NativePlanEnvelopeSnapshotVerifier) verifyHelpers(ctx context.Context, all map[string]*Workflow) error {
 	for ref, w := range all {
 		for _, j := range w.Jobs {
 			check := func(p *ContainerImplementation, declarations []string) error {
@@ -305,8 +375,8 @@ func (c *NativePlanCapture) verifyEnvelopeHelpers(ctx context.Context, all map[s
 					return nativePlanInvalid()
 				}
 				if len(declarations) > 0 {
-					files, err := c.capturedHelperFiles(ref, declarations)
-					if err != nil || p.Bundle == nil || p.Bundle.OriginID != origin || p.Bundle.ID != actionHash(files) {
+					files, ok := v.helperFiles[actionHash([]any{ref, declarations})]
+					if !ok || p.Bundle == nil || p.Bundle.OriginID != v.origin || p.Bundle.ID != actionHash(files) {
 						return nativePlanInvalid()
 					}
 					actual := append([]HelperFile(nil), p.Bundle.Files...)

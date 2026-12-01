@@ -144,7 +144,18 @@ func (e *Executor) VerifyNativePlan(ctx context.Context, id string) error {
 		return err
 	}
 	if snap.NativePlan != nil {
-		return e.standardNativePlanEnvelope()
+		// The store's process-owned verifier may have been installed by an
+		// earlier executor copy. Compare this executor's effect workspace and
+		// boundaries too, before Resume can queue or invoke any role factory.
+		store := invocationStore(e.Store)
+		if store == nil {
+			return nativePlanInvalid()
+		}
+		capture, _, err := store.restoreNativePlan(ctx, snap.NativePlan)
+		if err != nil {
+			return err
+		}
+		return e.checkCapturedNativePlanEnvelope(capture)
 	}
 	return nil
 }
@@ -319,7 +330,7 @@ func (s *SQLiteStore) ReadNativePlanExecution(ctx context.Context, id, expected 
 }
 
 func (e *Executor) checkCapturedNativePlanEnvelope(c *NativePlanCapture) error {
-	if c == nil || e.standardNativePlanEnvelope() != nil {
+	if c == nil || e.WorkspaceDir != c.selection.Workspace || e.standardNativePlanEnvelope() != nil {
 		return nativePlanInvalid()
 	}
 	env := c.selection.Envelope

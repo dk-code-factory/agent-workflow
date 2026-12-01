@@ -104,7 +104,9 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	// by reusable inputs. Definition/skill selection have their own admission
 	// rules; output contracts remain static and independently budgeted.
 	rendered := make(map[string]any, len(step.With))
-	for key, value := range step.With {
+	pending := false
+	for _, key := range nativePlanKeys(step.With) {
+		value := step.With[key]
 		if key == "agent" || key == "skill" || key == "output" {
 			rendered[key] = value
 			continue
@@ -115,13 +117,20 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 				if err == errNativePlanInputMaterializationLimit {
 					return unresolved(err.Error())
 				}
-				return NativePlanTask{Reason: "unresolved_parameters", Pending: true}
+				// An unknown runtime value cannot hide unsafe or over-budget
+				// sibling construction. Keep charging this request's shared
+				// allowance in stable key order before returning pending evidence.
+				pending = true
+				continue
 			}
 			if nativePlanCredentialMaterial(value) {
 				return unresolved("input_identity_unverified")
 			}
 		}
 		rendered[key] = value
+	}
+	if pending {
+		return NativePlanTask{Reason: "unresolved_parameters", Pending: true}
 	}
 	step.With = rendered
 	if definition == nil {
