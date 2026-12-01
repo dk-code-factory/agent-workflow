@@ -224,9 +224,12 @@ admission ID is derived from the enclosing request ID and `correlation_key`.
 Different assignments can therefore have independent sessions without replacing
 the top-level key. The captured identity binds package/host/source, workspace,
 workflow, inputs, secret references, correlation, purpose and result coordinate.
-Repeated starts recapture and compare before reconciling the original run.
-Changed bound content rejects; neither reconciliation nor controller restart
-creates another run or replenishes the original worker's turns.
+A first start in a fresh dispatcher invocation recaptures and compares before
+reconciling the original run. A repeated call for an already-attempted key in the
+same invocation is lookup-only: it validates the retained binding without
+recapturing installed files or sending another start. Changed bound intent
+content rejects; neither reconciliation nor controller restart creates another
+run or replenishes the original worker's turns.
 
 Before a start can be sent, the verified engine durably records a private
 one-shot transport receipt. The controller also records its admission decision
