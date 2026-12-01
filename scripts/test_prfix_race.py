@@ -130,6 +130,44 @@ class PRFixRaceTests(unittest.TestCase):
             self.assertEqual(sum(bool(pattern.search(name)) for pattern in patterns), 1)
         self.assertTrue(all('-race' in command and '-count=1' in command for command in turns))
 
+    def test_local_cache_allows_reuse_without_changing_selection_or_race_checks(self):
+        names = ['TestA', 'TestB', 'TestC', 'TestD']
+        for selection in [['--shard', '1'], ['--all']]:
+            with self.subTest(selection=selection):
+                def run(command, **kwargs):
+                    if '-list' in command:
+                        return SimpleNamespace(stdout='\n'.join(names) + '\n')
+                    pattern = command[command.index('-run') + 1]
+                    return SimpleNamespace(returncode=7 if 'TestB' in pattern else 0)
+
+                with patch('sys.argv', ['prfix_race.py', '--package', './pkg/workflows',
+                                        '--shards', '4', '--cache', *selection]), \
+                        patch('prfix_race.subprocess.run', side_effect=run) as process, \
+                        redirect_stdout(StringIO()):
+                    self.assertEqual(main(), 7)
+                commands = [call.args[0] for call in process.call_args_list]
+                executions = [command for command in commands if '-run' in command]
+                self.assertEqual(len(executions), 4 if selection == ['--all'] else 1)
+                self.assertTrue(all('-race' in command and '-count=1' not in command
+                                    and '120m' in command for command in executions))
+                patterns = [re.compile(command[command.index('-run') + 1])
+                            for command in executions]
+                selected = names if selection == ['--all'] else ['TestB']
+                for name in names:
+                    self.assertEqual(sum(bool(pattern.search(name)) for pattern in patterns),
+                                     int(name in selected))
+
+    def test_cached_timing_reports_are_rejected_before_discovery(self):
+        with patch('sys.argv', ['prfix_race.py', '--shard', '0', '--shards', '4',
+                                '--cache', '--report', 'report.json']), \
+                patch('prfix_race.subprocess.run') as process, \
+                self.assertRaises(SystemExit) as error:
+            main()
+        self.assertEqual(error.exception.code, 2)
+        process.assert_not_called()
+        with self.assertRaises(ValueError):
+            run_selected(['TestA'], report='report.json', cache=True)
+
     def test_workflow_package_selection_reaches_discovery_and_every_execution(self):
         for selection in [['--shard', '1'], ['--all']]:
             with self.subTest(selection=selection):
@@ -153,11 +191,12 @@ class PRFixRaceTests(unittest.TestCase):
 
 class MakeTestTargetTests(unittest.TestCase):
     portable_command = '-B -m unittest discover -s examples/pr-fix/tests -p test_*.py -v'
-    workflow_command = 'test -race -timeout 120m ./pkg/workflows'
+    workflow_command = 'scripts/prfix_race.py --package ./pkg/workflows --all --shards 4 --cache'
     shard_command = 'scripts/prfix_race.py --all --shards 4'
 
     def run_target(self, packages, discovery_exit=0, test_exit=0,
-                   portable_exit=0, shard_exit=0, workflow_exit=0, target='test'):
+                   portable_exit=0, shard_exit=0, workflow_exit=0, target='test',
+                   workflow_shards=4):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             go = root / 'go'
@@ -166,9 +205,7 @@ printf '%s\\n' "$*" >> "$GO_CALLS"
 printf 'go %s\\n' "$*" >> "$RUN_CALLS"
 case "$1" in
     list) printf '%s' "$DISCOVERED_PACKAGES"; exit "$DISCOVERY_EXIT" ;;
-    test)
-        if [ "$*" = "test -race -timeout 120m ./pkg/workflows" ]; then exit "$WORKFLOW_TEST_EXIT"; fi
-        exit "$TEST_EXIT" ;;
+    test) exit "$TEST_EXIT" ;;
 esac
 exit 1
 ''')
@@ -179,7 +216,11 @@ printf '%s\\n' "$*" >> "$PYTHON_CALLS"
 printf 'python3 %s\\n' "$*" >> "$RUN_CALLS"
 case "$1" in
     -B) exit "$PORTABLE_EXIT" ;;
-    scripts/prfix_race.py) exit "$SHARD_EXIT" ;;
+    scripts/prfix_race.py)
+        case "$*" in
+            *--package*) exit "$WORKFLOW_TEST_EXIT" ;;
+            *) exit "$SHARD_EXIT" ;;
+        esac ;;
 esac
 exit 1
 ''')
@@ -193,7 +234,9 @@ exit 1
                                SHARD_EXIT=str(shard_exit), WORKFLOW_TEST_EXIT=str(workflow_exit),
                                DISCOVERED_PACKAGES=packages, DISCOVERY_EXIT=str(discovery_exit),
                                TEST_EXIT=str(test_exit))
-            result = subprocess.run(['make', '--no-print-directory', '-s', '-f', str(ROOT / 'Makefile'), target],
+            command = ['make', '--no-print-directory', '-s', '-f', str(ROOT / 'Makefile'),
+                       target, f'WORKFLOW_TEST_SHARDS={workflow_shards}']
+            result = subprocess.run(command,
                                     cwd=root, env=environment, capture_output=True, text=True, timeout=10)
             return (result.returncode,
                     go_calls.read_text().splitlines() if go_calls.exists() else [],
@@ -222,12 +265,12 @@ exit 1
     def test_success_runs_portable_then_non_prfix_packages_then_all_shards(self):
         status, calls, python, sequence = self.run_target('example/root\nexample/root/pkg/prfix\nexample/root/pkg/workflows\nexample/root/pkg/other\n')
         self.assertEqual(status, 0)
-        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root example/root/pkg/other', self.workflow_command])
-        self.assertEqual(python, [self.portable_command, self.shard_command])
+        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root example/root/pkg/other'])
+        self.assertEqual(python, [self.portable_command, self.workflow_command, self.shard_command])
         self.assertEqual(sequence, [
             'python3 ' + self.portable_command, 'go list ./...',
             'go test -race -timeout 90m example/root example/root/pkg/other',
-            'go ' + self.workflow_command,
+            'python3 ' + self.workflow_command,
             'python3 ' + self.shard_command,
         ])
 
@@ -245,20 +288,34 @@ exit 1
         status, calls, python, sequence = self.run_target(
             'example/root\nexample/root/pkg/prfix\nexample/root/pkg/workflows\nexample/root/pkg/other\n', target='test-core')
         self.assertEqual(status, 0)
-        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root example/root/pkg/other', self.workflow_command])
-        self.assertEqual(python, [self.portable_command])
+        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root example/root/pkg/other'])
+        self.assertEqual(python, [self.portable_command, self.workflow_command])
         self.assertEqual(sequence, [
             'python3 ' + self.portable_command, 'go list ./...',
             'go test -race -timeout 90m example/root example/root/pkg/other',
-            'go ' + self.workflow_command,
+            'python3 ' + self.workflow_command,
         ])
 
     def test_workflow_failure_stops_before_prfix_shards(self):
         status, calls, python, sequence = self.run_target('example/root\n', workflow_exit=1)
         self.assertNotEqual(status, 0)
-        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root',
-                                 self.workflow_command])
-        self.assertEqual(python, [self.portable_command])
+        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root'])
+        self.assertEqual(python, [self.portable_command, self.workflow_command])
+
+    def test_local_workflow_concurrency_can_be_reduced(self):
+        status, calls, python, sequence = self.run_target(
+            'example/root\n', target='test-core', workflow_shards=1)
+        self.assertEqual(status, 0)
+        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root'])
+        self.assertEqual(python, [self.portable_command,
+                                 self.workflow_command.replace('--shards 4', '--shards 1')])
+
+    def test_make_fixture_default_does_not_inherit_local_concurrency(self):
+        with patch.dict(os.environ, {'WORKFLOW_TEST_SHARDS': '1'}):
+            status, calls, python, sequence = self.run_target(
+                'example/root\n', target='test-core')
+        self.assertEqual(status, 0)
+        self.assertEqual(python, [self.portable_command, self.workflow_command])
 
     def test_ci_support_excludes_both_independently_sharded_packages(self):
         status, calls, python, sequence = self.run_target(
@@ -277,11 +334,11 @@ exit 1
     def test_shard_failure_is_preserved_after_successful_prerequisites(self):
         status, calls, python, sequence = self.run_target('example/root\n', shard_exit=1)
         self.assertNotEqual(status, 0)
-        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root', self.workflow_command])
-        self.assertEqual(python, [self.portable_command, self.shard_command])
+        self.assertEqual(calls, ['list ./...', 'test -race -timeout 90m example/root'])
+        self.assertEqual(python, [self.portable_command, self.workflow_command, self.shard_command])
         self.assertEqual(sequence, [
             'python3 ' + self.portable_command, 'go list ./...',
-            'go test -race -timeout 90m example/root', 'go ' + self.workflow_command,
+            'go test -race -timeout 90m example/root', 'python3 ' + self.workflow_command,
             'python3 ' + self.shard_command,
         ])
 

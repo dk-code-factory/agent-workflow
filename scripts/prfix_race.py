@@ -61,10 +61,14 @@ def run_pattern(names):
     return '^(' + '|'.join(re.escape(name) for name in names) + ')$'
 
 
-def run_selected(names, package=PACKAGE, report=None):
+def run_selected(names, package=PACKAGE, report=None, cache=False):
+    if cache and report is not None:
+        raise ValueError('Timing reports require fresh test execution')
     timeout = '120m' if package == './pkg/workflows' else '60m'
     command = ['go', 'test', '-race', '-timeout', timeout, package,
-               '-run', run_pattern(names), '-count=1']
+               '-run', run_pattern(names)]
+    if not cache:
+        command.append('-count=1')
     if report is None:
         return subprocess.run(command, cwd=ROOT).returncode
     results = {}
@@ -106,9 +110,13 @@ def main():
     parser.add_argument('--shards', type=int, required=True)
     parser.add_argument('--list', action='store_true', help='Print selection without running it')
     parser.add_argument('--report', type=Path, help='Write top-level timings for one shard')
+    parser.add_argument('--cache', action='store_true',
+                        help='Allow Go to reuse successful local test results')
     args = parser.parse_args()
     if args.report is not None and (args.all or args.list):
         parser.error('--report requires an executing --shard selection')
+    if args.report is not None and args.cache:
+        parser.error('--report requires fresh test execution; omit --cache')
     discovered = subprocess.run(
         ['go', 'test', args.package, '-list', '^(Test|Example|Fuzz)'],
         cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
@@ -122,7 +130,8 @@ def main():
             print(json.dumps({'shards': groups, 'total': len(names)}), flush=True)
             return 0
         with ThreadPoolExecutor(max_workers=args.shards) as executor:
-            results = list(executor.map(lambda group: run_selected(group, args.package), groups))
+            results = list(executor.map(
+                lambda group: run_selected(group, args.package, cache=args.cache), groups))
         return next((result for result in results if result != 0), 0)
     selected = select_tests(names, args.shard, args.shards, durations)
     print(json.dumps({'shard': args.shard, 'shards': args.shards,
@@ -131,7 +140,7 @@ def main():
         return 0
     if args.report is not None:
         return run_selected(selected, args.package, args.report)
-    return run_selected(selected, args.package)
+    return run_selected(selected, args.package, cache=args.cache)
 
 
 if __name__ == '__main__':
