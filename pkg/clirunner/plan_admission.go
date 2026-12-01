@@ -51,6 +51,9 @@ type PlanRoleEvidence struct {
 }
 
 type PlanOccurrenceEvidence struct {
+	// Raw definition evidence for scoped projections. Excluded from this
+	// report's wire form and digest to preserve existing plan identities.
+	DefinitionSHA256 string                      `json:"-"`
 	Coordinate       string                      `json:"coordinate"`
 	Role             string                      `json:"role"`
 	RoleIdentity     string                      `json:"role_identity"`
@@ -269,6 +272,10 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 			task.Skill = &invocation
 		}
 		evidence := PlanOccurrenceEvidence{Coordinate: task.Coordinate, Role: cfg.NativeRole(), RoleIdentity: selected.Identity, Status: "unadmitted", Skill: "none", Reason: task.Reason, CatalogSelection: task.CatalogSelection, ControlsDigest: task.ControlsDigest}
+		if task.Definition != nil {
+			sum := sha256.Sum256([]byte(task.Definition.Bytes))
+			evidence.DefinitionSHA256 = hex.EncodeToString(sum[:])
+		}
 		if task.Pending && request.Envelope != nil {
 			evidence.Status = "pending"
 			report.Pending = true

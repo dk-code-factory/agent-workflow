@@ -36,7 +36,9 @@ def dispatch(context,engine):
     identity=engine.package_identity(root=scope['original_root'])
     session={'intent':{'scope':scope,'derived_root':scope['original_root'],'derived_digest':identity['digest'],'inputs':phase.get('inputs',{'mode':phase['purpose']})},'correlation_key':phase['correlation_key'],'purpose':phase['purpose'],'result_workflow':'workflows/main.yml','result_job':phase.get('result_job','work'),'result_step':'result','expected_identity':phase.get('identity','')}
     if phase.get('secret_refs'):session['intent']['secret_refs']=phase['secret_refs']
+    if phase.get('pure_identity'):session['expected_pure_identity']=phase['pure_identity']
     operation=phase['operation']
+    if operation=='pure':return engine.inspect_plan_pure_v1(session=session)
     if operation=='inspect':return engine.inspect_plan(session=session)
     if operation=='start':return engine.start_session(session=session)
     if operation=='lookup':return engine.lookup_session(session=session)
@@ -245,8 +247,13 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 		return inspectPlan(ctx, i)
 	}
 	phase := map[string]any{}
+	pureIdentities := map[string]string{}
 	dispatch := func(operation, purpose, key, identity, run string) (json.RawMessage, error) {
-		phase = map[string]any{"operation": operation, "purpose": purpose, "correlation_key": key, "identity": identity, "run_id": run}
+		pureIdentity := ""
+		if key == purpose {
+			pureIdentity = pureIdentities[purpose]
+		}
+		phase = map[string]any{"operation": operation, "purpose": purpose, "correlation_key": key, "identity": identity, "run_id": run, "pure_identity": pureIdentity}
 		raw, _ := json.Marshal(phase)
 		if err := os.WriteFile(filepath.Join(workspace, "phase.json"), raw, 0600); err != nil {
 			t.Fatal(err)
@@ -260,6 +267,12 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 		"configuration": json.RawMessage(`{"configured":true,"chosen_model":"MODEL_FORGED"}`),
 	}
 	for _, purpose := range []string{"validation", "configuration", "clarification"} {
+		pureRaw, err := dispatch("pure", purpose, purpose, "", "")
+		var pure plugins.DispatchPurePlanEvidence
+		if err != nil || json.Unmarshal(pureRaw, &pure) != nil || !pure.Bound || pure.SelectionBinding != "captured-config-only" {
+			t.Fatal("pure session binding missing", string(pureRaw), err)
+		}
+		pureIdentities[purpose] = pure.Identity
 		evidence, err := dispatch("inspect", purpose, purpose, "", "")
 		if err != nil {
 			t.Fatal(purpose, err)
@@ -486,6 +499,7 @@ func TestDispatcherInstalledBoundSessionsResultsAndGates(t *testing.T) {
 		held := sessions["clarification"]
 		held.CorrelationKey = "uncertain-" + phase
 		held.ExpectedIdentity = ""
+		held.ExpectedPureIdentity = ""
 		evidence, err := ops.InspectPlan(t.Context(), held)
 		if err != nil || !evidence.Bound {
 			t.Fatal("hold plan", evidence, err)

@@ -154,6 +154,9 @@ class Engine:
     def inspect_plan(self, *, session):
         return self._call("inspect_plan", session)
 
+    def inspect_plan_pure_v1(self, *, session):
+        return self._call("inspect_plan_pure_v1", session)
+
     def lookup_session(self, *, session):
         return self._call("lookup_session", session)
 

@@ -56,6 +56,16 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 		return &Server{Dir: dir, Store: store, Executor: e}, func() { store.Close() }, nil
 	}
 	inspect := func(ctx context.Context, i plugins.DispatchSessionIntent) (*plugins.DispatchPlanEvidence, error) {
+		if i.ExpectedPureIdentity != "" {
+			if i.Intent.Scope.Workspace != filepath.Clean(workspace) {
+				return nil, fmt.Errorf("dispatcher workspace differs")
+			}
+			// Reject structural drift before even ensuring the controller. The
+			// controller independently repeats this comparison at admission.
+			if _, err := plugins.InspectDispatchPlanPure(ctx, i); err != nil {
+				return nil, err
+			}
+		}
 		if ensure == nil {
 			return nil, fmt.Errorf("controller bootstrap unavailable")
 		}

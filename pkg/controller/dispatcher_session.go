@@ -37,6 +37,11 @@ func (s *Server) captureDispatcherPlan(ctx context.Context, i plugins.DispatchSe
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if i.ExpectedPureIdentity != "" {
+		if err := plugins.CompareDispatchPureIdentity(i, clirunner.InspectPlan(ctx, request)); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	if s.Executor.Boundary != nil {
 		boundary, ok := s.Executor.Boundary.(interface{ NativePlanBoundaryIdentity() string })
 		if !ok || boundary.NativePlanBoundaryIdentity() == "" {
