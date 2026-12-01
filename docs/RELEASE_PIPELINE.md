@@ -46,6 +46,8 @@ inventory; skipped tests do not provide passing runtime measurements. Local
 `make test-core` runs the complete workflow package across four concurrent race
 shards and allows Go to reuse successful test results. Set
 `WORKFLOW_TEST_SHARDS=1` for one workflow process on a constrained host.
+For small temporary-filesystem quotas, set `TMPDIR` to a private directory
+with sufficient space for concurrent fixtures.
 `make test` also runs every PR-fix shard. Local timing comparisons can invoke the
 workflow shard runner without `--cache` to force fresh execution. Timing reports
 reject `--cache` so CI evidence always comes from an executed test run.
