@@ -219,6 +219,12 @@ occurrences; it does not assert that an unknown branch was admitted or that a
 provider was contacted. Actual effects still pass the shared engine's imminent
 admission, preflight, runtime and recovery gates.
 
+The installed `inspect_plan` operation ensures the configured shared controller.
+A cold call may create controller state, start its process, recover and resume
+already-admitted queued work. Inspection alone admits no new session. The
+memory-only `clirunner.InspectPlan` API and standalone `plan-admission` CLI retain
+their separate effect-free inspection guarantee.
+
 A session retains the original enclosing request provenance. Its separate
 admission ID is derived from the enclosing request ID and `correlation_key`.
 Different assignments can therefore have independent sessions without replacing
