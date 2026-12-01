@@ -192,7 +192,7 @@ class PRFixRaceTests(unittest.TestCase):
 class MakeTestTargetTests(unittest.TestCase):
     portable_command = '-B -m unittest discover -s examples/pr-fix/tests -p test_*.py -v'
     workflow_command = 'scripts/prfix_race.py --package ./pkg/workflows --all --shards 4 --cache'
-    shard_command = 'scripts/prfix_race.py --all --shards 4'
+    shard_command = 'scripts/prfix_race.py --all --shards 4 --cache'
 
     def run_target(self, packages, discovery_exit=0, test_exit=0,
                    portable_exit=0, shard_exit=0, workflow_exit=0, target='test',

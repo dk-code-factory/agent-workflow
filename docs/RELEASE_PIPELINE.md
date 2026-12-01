@@ -48,9 +48,11 @@ shards and allows Go to reuse successful test results. Set
 `WORKFLOW_TEST_SHARDS=1` for one workflow process on a constrained host.
 For small temporary-filesystem quotas, set `TMPDIR` to a private directory
 with sufficient space for concurrent fixtures.
-`make test` also runs every PR-fix shard. Local timing comparisons can invoke the
-workflow shard runner without `--cache` to force fresh execution. Timing reports
-reject `--cache` so CI evidence always comes from an executed test run.
+`make test` also runs every PR-fix shard and allows successful Go test-result
+reuse for that package. Use `GOFLAGS=-count=1 make test` to force fresh execution
+of all local Go tests. Local timing comparisons can invoke the shard runner
+without `--cache` to force fresh execution. Timing reports reject `--cache` so
+CI evidence always comes from an executed test run.
 Go compiler caches prefer the current workload, then fall back to another
 workload with the same OS, architecture, runner image and Go version. Go checks
 source and compiler inputs before reusing outputs; CI race shards still execute
