@@ -48,7 +48,10 @@ func TestSkillChildBridgeAgainstFakeGateway(t *testing.T) {
 	}
 	for _, scenario := range []string{"foreground", "engine", "engine-dot-resources", "socket-cut-parent", "socket-cut-child", "engine-cut-child", "socket-cut-final-parent", "engine-cut-final-parent", "background-missing", "background-true", "builtin", "override", "isolation-override", "resume-override", "nested", "forbidden-read", "forbidden-tool", "child-model-mismatch", "second-call", "exhaustion", "lost-permit-ack"} {
 		t.Run(scenario, func(t *testing.T) {
-			root := t.TempDir()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			plugin := filepath.Join(root, "admitted")
 			resource := filepath.Join(plugin, "skills/probe/reference.txt")
 			for name, text := range map[string]string{".claude-plugin/plugin.json": `{"name":"aw-probe","version":"1.0.0"}`, "skills/probe/SKILL.md": "---\nname: probe\ndescription: Admitted child fixture.\n---\nADMITTED_CHILD_SKILL_NATIVE_139\n", "skills/probe/reference.txt": "ADMITTED_CHILD_RESOURCE_NATIVE_139\n"} {

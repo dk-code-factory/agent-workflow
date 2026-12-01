@@ -345,7 +345,7 @@ illustrative):
     "package": {
       "binding": {
         "version": 1, "name": "consumer", "package_version": "1",
-        "engine_version": "0.2.6", "skill": "task",
+        "engine_version": "0.2.7", "skill": "task",
         "workflow": "workflows/main.yml", "digest": "<exact-package-SHA256>"
       },
       "paths": ["workflows/main.yml", "workflows/helper.yml", "helpers/action.py"]
