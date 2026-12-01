@@ -30,13 +30,18 @@ func startPortableHelperWorker(t *testing.T, helper string) (*portableHelperWork
 	if runtime.GOOS == "windows" {
 		t.Skip("portable helper fork fixture requires Unix")
 	}
+	// Register the subprocess source with Go's test cache; subprocess file
+	// reads alone would allow a changed worker to reuse an old success.
+	source, err := os.ReadFile("testdata/portable_helper_worker.py")
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	worker := &portableHelperWorker{cancel: cancel, done: make(chan struct{}), slot: make(chan struct{}, 1)}
-	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-u", "testdata/portable_helper_worker.py", filepath.Dir(helper))
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-u", "-c", string(source), filepath.Dir(helper))
 	process.Configure(cmd)
 	cmd.WaitDelay = time.Second
 	cmd.Stderr = os.Stderr
-	var err error
 	if worker.input, err = cmd.StdinPipe(); err != nil {
 		cancel()
 		return nil, err
