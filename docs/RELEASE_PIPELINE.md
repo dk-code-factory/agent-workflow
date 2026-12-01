@@ -54,6 +54,10 @@ Go test processes across all packages and shards (default four);
 The scheduler interleaves suites so they can overlap, waits for every scheduled
 test process, and reports failure if any process fails. `make test-support` runs
 supporting packages through the same Go scheduler, with fresh execution for CI.
+Supporting packages start longest first using measured package runtimes in
+`scripts/package-test-durations.json`. Go discovery still determines coverage;
+new packages run with a one-second weight and obsolete timings select no work.
+The source commit and CI job in that inventory identify its measurements.
 Python helper tests belong to `go test ./examples/pr-fix`; they run as part of
 that example package, rather than as a prerequisite for core packages.
 Local `make test` and `make test-core` allow successful Go test-result reuse.
