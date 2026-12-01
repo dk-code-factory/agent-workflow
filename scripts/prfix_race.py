@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = './pkg/prfix'
@@ -60,10 +61,40 @@ def run_pattern(names):
     return '^(' + '|'.join(re.escape(name) for name in names) + ')$'
 
 
-def run_selected(names, package=PACKAGE):
+def run_selected(names, package=PACKAGE, report=None):
     timeout = '120m' if package == './pkg/workflows' else '60m'
-    return subprocess.run(['go', 'test', '-race', '-timeout', timeout, package,
-                           '-run', run_pattern(names), '-count=1'], cwd=ROOT).returncode
+    command = ['go', 'test', '-race', '-timeout', timeout, package,
+               '-run', run_pattern(names), '-count=1']
+    if report is None:
+        return subprocess.run(command, cwd=ROOT).returncode
+    results = {}
+    malformed = False
+    with subprocess.Popen([*command, '-json'], cwd=ROOT, text=True,
+                          stdout=subprocess.PIPE) as process:
+        for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                malformed = True
+                print(line, end='', flush=True)
+                continue
+            print(event.get('Output', ''), end='', flush=True)
+            name = event.get('Test', '')
+            if name and '/' not in name and event.get('Action') in ('pass', 'skip', 'fail'):
+                results[name] = {'action': event['Action'], 'elapsed': event['Elapsed']}
+        status = process.wait()
+    if status == 0 and (malformed or set(results) != set(names)
+                        or any(result['action'] == 'fail' for result in results.values())):
+        print('Race report does not account for every selected test', file=sys.stderr)
+        status = 1
+    path = Path(report)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    report_data = {'package': package, 'selected': names,
+                   'results': results, 'returncode': status}
+    path.write_text(json.dumps(report_data, indent=2, sort_keys=True) + '\n')
+    # Preserve the exact report when the artifact service is unavailable.
+    print('RACE_TIMING_REPORT=' + json.dumps(report_data, sort_keys=True), flush=True)
+    return status
 
 
 def main():
@@ -74,7 +105,10 @@ def main():
     parser.add_argument('--package', default=PACKAGE, choices=[PACKAGE, './pkg/workflows'])
     parser.add_argument('--shards', type=int, required=True)
     parser.add_argument('--list', action='store_true', help='Print selection without running it')
+    parser.add_argument('--report', type=Path, help='Write top-level timings for one shard')
     args = parser.parse_args()
+    if args.report is not None and (args.all or args.list):
+        parser.error('--report requires an executing --shard selection')
     discovered = subprocess.run(
         ['go', 'test', args.package, '-list', '^(Test|Example|Fuzz)'],
         cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
@@ -95,6 +129,8 @@ def main():
                       'total': len(names), 'tests': selected}), flush=True)
     if args.list:
         return 0
+    if args.report is not None:
+        return run_selected(selected, args.package, args.report)
     return run_selected(selected, args.package)
 
 

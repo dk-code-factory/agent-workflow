@@ -63,6 +63,7 @@ class PinnedArchiveTests(unittest.TestCase):
                 self.assertEqual(redirects[0]["status"], code)
 
     def fixture(self, root):
+        root = root.resolve()
         prepared, origin = root / "prepared", root / "original"
         archives = prepared / "cargo-home/registry/cache" / ARCHIVES.REGISTRY
         archives.mkdir(parents=True)

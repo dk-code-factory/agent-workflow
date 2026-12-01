@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +54,7 @@ func TestNativePlanHeaderCacheRechecksIndependentReferences(t *testing.T) {
 			t.Fatal(err)
 		}
 		run.NativePlanSHA, snap.NativePlan, snap.Version = "", nil, 1
+		run.Outputs = map[string]any{"padding": strings.Repeat("x", 1<<20)}
 		record, err := json.Marshal(run)
 		if err != nil {
 			t.Fatal(err)
