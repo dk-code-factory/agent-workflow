@@ -463,6 +463,10 @@ func TestWorkerLimitOverlapsTasksAndPreservesFailure(t *testing.T) {
 }
 
 func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
+	// CI's recursive Make exports pipe descriptors that Go does not forward.
+	// A fixture must not inherit that jobserver or its directory-printing flags.
+	t.Setenv("MAKEFLAGS", "w -j2 --jobserver-auth=100,101")
+	t.Setenv("MAKELEVEL", "2")
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {
 		t.Fatal(err)
@@ -475,6 +479,7 @@ func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			command := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-n", "-f", filepath.Join(root, "Makefile"), target, "TEST_JOBS=2", "WORKFLOW_TEST_SHARDS=3", "PRFIX_TEST_SHARDS=5", "CLIRUNNER_TEST_SHARDS=7")
 			command.Dir = t.TempDir()
+			command.Env = makeFixtureEnvironment()
 			output, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%v: %s", err, output)
@@ -504,6 +509,19 @@ func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
 			}
 		})
 	}
+}
+
+func makeFixtureEnvironment() []string {
+	var environment []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS":
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	return environment
 }
 
 func mustWorkingDirectory(t *testing.T) string {
@@ -622,7 +640,7 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 				t.Fatal("CLI runner partition or fresh report omitted", runs)
 			}
 			native := ciCommands(t, root, workflow.Jobs["native"].Steps, nil, 0)
-			if !strings.Contains(native, "make test-native check build") {
+			if !strings.Contains(native, "make ci-native-check") {
 				t.Fatal("native coverage does not match the standalone race jobs", native)
 			}
 			if name == "pre-release.yml" {
@@ -635,6 +653,69 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 				slices.Sort(actual)
 				if len(platforms) == 0 || !slices.Equal(platforms, actual) {
 					t.Fatal("CLI runner shards omit a native release platform", actual, platforms)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeCheckStagesOverlapAndPropagateFailure(t *testing.T) {
+	t.Setenv("MAKEFLAGS", "w -j2 --jobserver-auth=100,101")
+	t.Setenv("MAKELEVEL", "2")
+	root, err := repositoryRoot(mustWorkingDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			dir := t.TempDir()
+			makefile := "include " + filepath.Join(root, "Makefile") + `
+release-tooling-test portable-prfix-test:
+	@:
+go-locks-check:
+	@touch admitted
+test-native check build:
+	@./stage.sh $@
+`
+			script := `#!/bin/sh
+set -eu
+STAGE=$1
+test -f admitted
+touch "started-$STAGE"
+mkdir "active-$STAGE"
+trap 'rmdir "active-$STAGE"' EXIT
+set -- active-*
+test "$#" -le 2
+remaining=200
+while :; do
+  set -- started-*
+  test "$#" -ge 2 && break
+  remaining=$((remaining - 1))
+  test "$remaining" -gt 0 || exit 8
+  sleep 0.01
+done
+sleep 0.05
+test "${FAIL_STAGE:-}" != "$STAGE" || exit 7
+`
+			if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "stage.sh"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "make", "ci-native-check", "CI_CHECK_JOBS=2")
+			cmd.Dir = dir
+			cmd.Env = append(makeFixtureEnvironment(), "FAIL_STAGE=")
+			if fail {
+				cmd.Env = append(os.Environ(), "FAIL_STAGE=check")
+			}
+			output, err := cmd.CombinedOutput()
+			if (err != nil) != fail {
+				t.Fatalf("failure=%v, error=%v: %s", fail, err, output)
+			}
+			for _, name := range []string{"test-native", "check", "build"} {
+				if _, err := os.Stat(filepath.Join(dir, "started-"+name)); err != nil {
+					t.Fatalf("stage %s was omitted: %v\n%s", name, err, output)
 				}
 			}
 		})
