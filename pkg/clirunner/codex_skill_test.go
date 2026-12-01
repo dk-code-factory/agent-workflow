@@ -14,7 +14,10 @@ import (
 
 func codexSkillFixture(t *testing.T) workflows.SessionRequest {
 	t.Helper()
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	entry := "skills/probe/SKILL.md"
 	body := []byte("---\nname: probe\ndescription: Fixture.\n---\nEXACT_NATIVE_SKILL\n")
 	if err := os.MkdirAll(filepath.Join(root, "skills/probe"), 0700); err != nil {

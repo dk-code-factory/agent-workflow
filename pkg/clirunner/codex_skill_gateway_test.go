@@ -40,7 +40,10 @@ func testCodexSkillGateway(t *testing.T, scenario string) {
 	if _, err := os.Stat(binary); err != nil {
 		t.Fatal("installed pinned Codex required", err)
 	}
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := codexSkillFixture(t)
 	req.AgentID = "native"
 	req.Prompt = "$hostile $probe Complete fixture."
