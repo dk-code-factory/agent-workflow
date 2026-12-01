@@ -17,7 +17,7 @@ A stable version-tag push follows this order:
    Linux amd64/arm64, filesystem fixtures, Docker/Podman checks, locked SDK fake
    gateway, three browser projects and the `Pre-release Required` aggregate.
    Each architecture runs six PR-fix, four workflow and two CLI runner shards in
-   separate jobs. Native jobs run `make test-native check build`; all shards
+   separate jobs. Native jobs run `make ci-native-check`; all shards
    remain required. CI/CD does not execute macOS jobs.
 3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
    build, test and scan both worker images.
@@ -59,6 +59,11 @@ Supporting packages start longest first using measured package runtimes in
 `scripts/package-test-durations.json`. Go discovery still determines coverage;
 new packages run with a one-second weight and obsolete timings select no work.
 The source commit and CI job in that inventory identify its measurements.
+CI native jobs use `make ci-native-check` to overlap supporting tests, repository
+checks and binary builds in a bounded Make pool after dependency lock admission.
+`CI_CHECK_JOBS` controls the concurrent Make recipes (default two); `TEST_JOBS`
+continues to bound the supporting test processes. Every stage must succeed, and
+Make waits for running recipes even when another stage fails.
 Python helper tests belong to `go test ./examples/pr-fix`; they run as part of
 that example package, rather than as a prerequisite for core packages.
 Local `make test` and `make test-core` allow successful Go test-result reuse.
