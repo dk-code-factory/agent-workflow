@@ -1,17 +1,27 @@
 name: Pre-release
 on:
   workflow_dispatch:
+    inputs:
+      matrix_parallelism:
+        description: Maximum concurrent jobs per matrix for manual validation
+        required: true
+        default: '2'
+        type: choice
+        options: ['1', '2', '4', '8']
   workflow_call:
 permissions:
   contents: read
 concurrency:
   group: pre-release-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 jobs:
   native:
     name: Native (${{ matrix.platform }})
     strategy:
       fail-fast: false
+      # Manual checks share runner capacity with PRs. Tag-driven release checks
+      # retain the full matrix capacity and are never canceled by this policy.
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
         # Validate both Linux architectures before publication.
         include:
@@ -55,6 +65,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # Manual checks share runner capacity with PRs. Tag-driven release checks
+      # retain the full matrix capacity and are never canceled by this policy.
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
         platform: [linux/amd64, linux/arm64]
         shard: [0, 1, 2, 3, 4, 5]
@@ -94,6 +107,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # Manual checks share runner capacity with PRs. Tag-driven release checks
+      # retain the full matrix capacity and are never canceled by this policy.
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
         platform: [linux/amd64, linux/arm64]
         shard: [0, 1, 2, 3]
@@ -133,6 +149,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # Manual checks share runner capacity with PRs. Tag-driven release checks
+      # retain the full matrix capacity and are never canceled by this policy.
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
         platform: [linux/amd64, linux/arm64]
         shard: [0, 1]
@@ -233,6 +252,9 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
+      # Manual checks share runner capacity with PRs. Tag-driven release checks
+      # retain the full matrix capacity and are never canceled by this policy.
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
         runtime: [docker, podman]
         arch: [amd64, arm64]
@@ -268,6 +290,9 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
+      # Manual checks share runner capacity with PRs. Tag-driven release checks
+      # retain the full matrix capacity and are never canceled by this policy.
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
         browser: [chromium, firefox, webkit]
     container:
