@@ -838,11 +838,11 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Declared steps and lifecycle children verify their own imminent boundary
+	// before entering this leaf dispatcher. Repeating the whole family read here
+	// would reconstruct the same capture twice within one step.
 	if e.nativePlan != nil {
 		ec.nativePlanInputs = newNativePlanInputMaterialization(ctx)
-		if err := e.VerifyNativePlan(ctx, ec.RunID); err != nil {
-			return nil, err
-		}
 	}
 	if err := e.checkEffectAdmission(ctx, ec.RunID); err != nil {
 		return nil, err
@@ -1054,7 +1054,8 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	if !ok {
 		return nil, fmt.Errorf("legacy JSON records cannot resume")
 	}
-	if err := e.VerifyNativePlan(ctx, id); err != nil {
+	run, snap, bound, err := e.loadVerifiedNativePlan(ctx, id)
+	if err != nil {
 		return nil, err
 	}
 	secrets = maps.Clone(secrets)
@@ -1062,10 +1063,6 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	e.redactionValues = e.redactions(secrets)
 	defer func() { result, err = safeResult(result, err, e.redactionValues) }()
 	e.Store = redactedStore{Journal: journal, secrets: e.redactionValues}
-	run, snap, err := journal.Load(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	if snap.NativePlan != nil {
 		if err := e.realizeNativePlanCapacity(); err != nil {
 			return nil, err
@@ -1074,22 +1071,17 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		if len(secrets) != 0 && len(snap.SecretRefs) == 0 {
 			return nil, nativePlanInvalid()
 		}
-		store := invocationStore(e.Store)
-		if store == nil {
+		if bound == nil {
 			return nil, nativePlanInvalid()
 		}
-		capture, record, restoreErr := store.restoreNativePlan(ctx, snap.NativePlan)
-		if restoreErr != nil {
-			return nil, restoreErr
-		}
-		if env := capture.selection.Envelope; env != nil {
+		if env := bound.Capture.selection.Envelope; env != nil {
 			for name := range secrets {
 				if _, ok := env.SecretRefs[name]; !ok {
 					return nil, nativePlanInvalid()
 				}
 			}
 		}
-		e.nativePlan = &NativePlanExecution{ExpectedIdentity: run.NativePlanSHA, Entry: record.Entry, Capture: capture, Engine: record.Engine}
+		e.nativePlan = bound
 	}
 	// Check the retained closure before admission or an unanswered-wait return.
 	// A legacy Journal can load input runs without exposing the input extension.

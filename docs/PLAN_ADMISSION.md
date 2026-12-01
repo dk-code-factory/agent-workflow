@@ -54,6 +54,9 @@ contracts stay static. Turn evidence uses the same integer/default/ceiling rules
 as actual worker admission. Definition, catalog and selected-skill policy checks
 still use the configured provider; unsupported Claude reasoning effort and
 incompatible skill/profile controls reject before target dispatch.
+Checklists remain unsupported even when a supported sibling control, such as
+the model, requires a runtime result. Pending evidence cannot suppress the
+independent rejection of a declared unsupported control.
 Control construction uses lexical key order and one request-wide allowance.
 An unresolved runtime control stays pending while independently resolvable
 siblings are still checked and charged; it cannot hide an over-budget sibling
@@ -289,6 +292,9 @@ claims or provider work, and repeats verification at execution boundaries.
 The current executor's effect workspace must equal the captured workspace before
 Resume or retry, even when the store verifier was installed by an earlier
 executor copy and the runner still has its original separate workspace.
+The current runner's configuration, selected runtime, tools and grants must also
+agree before queue admission or role restoration; restoring captured roles
+cannot erase an incompatible replacement runner's configuration.
 Missing root or child markers, orphaned ownership/call coordinates, changed
 controls and corrupted source/reference bundles fail closed. A family is treated
 as historical only when its descendants and owned reference evidence also have
@@ -389,6 +395,16 @@ fresh projection. Ordered-child recovery reads each pertinent
 family parent/job admission journal once through its primary-key prefix, without
 scanning unrelated families or jobs.
 
+An imminent declared step performs one fresh complete family verification under
+both the installed policy and current executor/engine. That read restores the
+capture once and supplies it to both comparisons; Resume can use that same
+verified input before role restoration. An identical engine shares its prepared
+projection only within the read while both executor boundary checks remain.
+The leaf dispatcher does not repeat the declared step's family read. Lifecycle
+children perform their own fresh check at each later effect boundary. No
+verification result authorizes a later step: source/witness/journal corruption
+and current-engine changes are checked again before the next effect.
+
 Reusable children must match a captured source edge and original physical
 coordinate. Ordered items additionally require the exact committed iteration
 admission and immutable plan input. Unknown items/branches cannot be inferred by
@@ -423,6 +439,9 @@ engine, provider/login, network containment or publication conformance claim.
 | Pending controls cannot bypass resolvable sibling or request-wide construction limits; repeated inspection is stable | `TestInspectPlanPendingControlsCannotHideResolvableSiblingBudgets`, `TestInspectPlanPendingControlsRetainRequestWideBudget` |
 | Actual clirunner prepares shared source projection once per pass while independently checking physical members | `TestNativeExecutionActualEnvelopePreparedProjectionDoesNotCopySourcesPerMember` (allocation bound), `TestNativeExecutionActualEnvelopePreparedProjectionPreservesIndependentChecks` |
 | Wrong expected identity or incompatible installed store engine/boundary rejects Run/Prepare before setup or persistence | `TestNativeEnvelopeInitialAdmissionRejectsBeforeSetupAndPersistence`, `TestNativeExecutionActualInitialEnvelopeAdmissionRejectsBeforeSetup`; compatible installed envelopes remain readable through the installed policy |
+| A runtime-pending model cannot admit an unsupported checklist | `TestNativeEnvelopePendingModelCannotAdmitChecklist` (ordinary-valid syntax, Run/Prepare before-effects rejection), `TestNativeExecutionActualPendingChecklistRejectsInspectAndBind` |
+| Replacement current runner configuration/tools/runtime rejects Resume/retry before captured role restoration, preserving queued/completed/uncertain admissions | `TestNativeExecutionActualReplacementRunnerRejectsBeforeRestoreOrQueue`, `TestNativeExecutionActualStaticReplacementRunnerRejectsBeforeRestore`; unchanged replacement configurations continue/reuse valid work |
+| Real multi-step effect path performs one fresh source restoration per later step, without trusting earlier verification | `TestNativeExecutionActualEffectPathRestoresCaptureOncePerStep` (Linux file-open counts), `TestNativeExecutionActualSourceCorruptionBetweenEffectsRejects`, `TestNativeExecutionActualCurrentEngineChangeBetweenEffectsRejects` (ordinary and lifecycle boundaries) |
 
 Installed dispatcher composition and its controller result/gate fixtures are a
 separate consumer of this contract; see the dispatcher bridge documentation.

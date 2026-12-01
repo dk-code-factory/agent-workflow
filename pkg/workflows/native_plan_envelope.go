@@ -166,6 +166,9 @@ func (c *NativePlanCapture) validateEnvelope(ctx context.Context, entry string, 
 				declarations = append(declarations, j.Container.Files...)
 			}
 			for _, s := range lifecycleSteps(j.Steps) {
+				if s.Uses == "agent/run" && hasChecklist(s) {
+					return fmt.Errorf("unsupported_checklist_envelope")
+				}
 				declarations = append(declarations, s.Files...)
 				if IsControllerAction(s.Uses) {
 					return fmt.Errorf("unsupported_controller_action_envelope")

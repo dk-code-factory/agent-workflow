@@ -151,32 +151,8 @@ func (e *Executor) ConfigureNativePlanVerification() error {
 // admission, secret resolution, factories and recovery mutations; Load repeats
 // retained-family verification at the actual storage/execution boundary.
 func (e *Executor) VerifyNativePlan(ctx context.Context, id string) error {
-	if err := e.ConfigureNativePlanVerification(); err != nil {
-		return err
-	}
-	journal, ok := e.Store.(Journal)
-	if !ok {
-		return nil // Historical non-durable execution has no bound checkpoint.
-	}
-	_, snap, err := journal.Load(ctx, id)
-	if err != nil {
-		return err
-	}
-	if snap.NativePlan != nil {
-		// The store's process-owned verifier may have been installed by an
-		// earlier executor copy. Compare this executor's effect workspace and
-		// boundaries too, before Resume can queue or invoke any role factory.
-		store := invocationStore(e.Store)
-		if store == nil {
-			return nativePlanInvalid()
-		}
-		capture, _, err := store.restoreNativePlan(ctx, snap.NativePlan)
-		if err != nil {
-			return err
-		}
-		return e.checkCapturedNativePlanEnvelope(capture)
-	}
-	return nil
+	_, _, _, err := e.loadVerifiedNativePlan(ctx, id)
+	return err
 }
 
 func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origin string) error {

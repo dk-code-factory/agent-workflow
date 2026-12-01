@@ -65,6 +65,11 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization) NativePlanTask {
 	unresolved := func(reason string) NativePlanTask { return NativePlanTask{Reason: reason} }
+	// Unsupported orchestration controls are independent of supported values
+	// that may require runtime results. A pending model cannot admit a checklist.
+	if hasChecklist(step) {
+		return unresolved("unresolved_execution_controls")
+	}
 	choices, err := agentDefinitionChoices(step.With["agent"])
 	if err != nil {
 		return unresolved("invalid_definition_selection")
@@ -184,7 +189,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		}
 		task.Model = model
 	}
-	if containsExpression(step.With["workspace"]) || containsExpression(step.With["turns"]) || step.With["checklist"] != nil {
+	if containsExpression(step.With["workspace"]) || containsExpression(step.With["turns"]) {
 		return unresolved("unresolved_execution_controls")
 	}
 	task.Workspace, _ = step.With["workspace"].(string)

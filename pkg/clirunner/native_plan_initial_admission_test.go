@@ -146,3 +146,20 @@ func TestNativeExecutionActualInitialGateCannotReplaceRetainedWitness(t *testing
 		t.Fatal("initial comparison bypassed retained witness requirement")
 	}
 }
+
+func TestNativeExecutionActualPendingChecklistRejectsInspectAndBind(t *testing.T) {
+	requireRecordedBoundEngine(t)
+	request := nativePlanFixture()
+	request.InputsClassification = "nonsecret"
+	request.Envelope = &workflows.NativePlanEnvelope{Version: 1}
+	replacePlanSource(&request, request.Workflow, func(string) string {
+		return "jobs: {review: {steps: [{id: previous, run: fixture-command, shell: sh}, {id: native, uses: agent/run, with: {agent: reviewer.yaml, prompt: Inspect, model: '${{ steps.previous.outputs.model }}', checklist: {max-retries: 1, stages: [{argv: [echo, verify]}]}}}]}}\n"
+	})
+	report := InspectPlan(t.Context(), request)
+	if report.Bound || report.Admitted || report.Identity != "" {
+		t.Fatal("pending model admitted unsupported checklist", report)
+	}
+	if bound, err := BindNativePlan(t.Context(), request, strings.Repeat("a", 64)); err == nil || bound != nil {
+		t.Fatal("unsupported checklist bound", bound, err)
+	}
+}
