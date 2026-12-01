@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestDiscoveryAndShardCoverage(t *testing.T) {
@@ -106,14 +108,14 @@ func TestInvalidOptionsFailBeforeDiscovery(t *testing.T) {
 		{"--shard", "0", "--shards", "4", "--report", "report.json", "--cache"},
 		{"--all", "--shards", "4", "--report", "report.json"}, {"--shard", "0", "--shards", "4", "--list", "--report", "r"},
 		{"--suite", "unknown"}, {"--suite", "all", "--shard", "0"}, {"--suite", "all", "--package", workflowPackage},
-		{"--suite", "all", "--jobs", "0"}, {"--suite", "all", "--workflow-shards", "0"}, {"--suite", "all", "--prfix-shards", "0"},
+		{"--suite", "all", "--jobs", "0"}, {"--suite", "all", "--workflow-shards", "0"}, {"--suite", "all", "--prfix-shards", "0"}, {"--suite", "all", "--clirunner-shards", "0"},
 		{"--suite", "all", "unexpected"},
 	} {
 		if _, err := parseOptions(args, io.Discard); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
 	}
-	for _, args := range [][]string{{"--all", "--shards", "4"}, {"--shard=0", "--shards=6"}, {"--suite", "all"}, {"--suite", "core"}, {"--suite", "support"}} {
+	for _, args := range [][]string{{"--all", "--shards", "4"}, {"--shard=0", "--shards=6"}, {"--suite", "all"}, {"--suite", "core"}, {"--suite", "support"}, {"--suite", "native"}, {"--package", clirunnerPackage, "--all", "--shards", "2"}} {
 		if _, err := parseOptions(args, io.Discard); err != nil {
 			t.Fatalf("rejected %v: %v", args, err)
 		}
@@ -126,7 +128,7 @@ func fixtureRunner(t *testing.T) *runner {
 	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	data := `{"packages":{"./pkg/prfix":{"TestA":100,"TestB":100},"./pkg/workflows":{"TestA":100,"TestB":100}}}`
+	data := `{"packages":{"./pkg/prfix":{"TestA":100,"TestB":100},"./pkg/workflows":{"TestA":100,"TestB":100},"./pkg/clirunner":{"TestA":100,"TestB":100}}}`
 	if err := os.WriteFile(filepath.Join(root, "scripts", "race-test-durations.json"), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -256,11 +258,11 @@ func TestReportsStreamAndAccountForEverySelectedTest(t *testing.T) {
 }
 
 func TestRepositorySuitesDiscoverPackagesAndIncludeExampleNormally(t *testing.T) {
-	for _, suite := range []string{"support", "core", "all"} {
+	for _, suite := range []string{"support", "core", "all", "native"} {
 		r := fixtureRunner(t)
 		r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
 			if slices.Equal(args, []string{"list", "./..."}) {
-				fmt.Fprint(out, "example/root\nexample/root/examples/pr-fix\nexample/root/pkg/prfix\nexample/root/pkg/workflows\nexample/root/pkg/other\n")
+				fmt.Fprint(out, "example/root\nexample/root/examples/pr-fix\nexample/root/pkg/prfix\nexample/root/pkg/workflows\nexample/root/pkg/clirunner\nexample/root/pkg/other\n")
 			} else if slices.Contains(args, "-list") {
 				fmt.Fprint(out, "TestA\nTestB\nTestC\nTestD\n")
 			} else {
@@ -278,16 +280,19 @@ func TestRepositorySuitesDiscoverPackagesAndIncludeExampleNormally(t *testing.T)
 			counts[task.Package]++
 		}
 		want := map[string]int{"example/root": 1, "example/root/examples/pr-fix": 1, "example/root/pkg/other": 1}
-		if suite != "support" {
+		if suite == "all" || suite == "core" {
 			want[workflowPackage] = 2
 		}
 		if suite == "all" {
 			want[prfixPackage] = 3
 		}
+		if suite != "native" {
+			want[clirunnerPackage] = 2
+		}
 		if !reflect.DeepEqual(counts, want) {
 			t.Fatalf("%s: %v, want %v", suite, counts, want)
 		}
-		if suite == "all" && (tasks[1].Package != workflowPackage || tasks[2].Package != prfixPackage) {
+		if suite == "all" && (tasks[1].Package != clirunnerPackage || tasks[2].Package != workflowPackage || tasks[3].Package != prfixPackage) {
 			t.Fatalf("suites do not overlap: %v", tasks)
 		}
 	}
@@ -427,9 +432,9 @@ func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
 	if _, err := os.ReadFile(filepath.Join(root, "Makefile")); err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{"test", "test-core", "test-support", "portable-prfix-test"} {
+	for _, target := range []string{"test", "test-core", "test-support", "test-native", "portable-prfix-test"} {
 		t.Run(target, func(t *testing.T) {
-			command := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-n", "-f", filepath.Join(root, "Makefile"), target, "TEST_JOBS=2", "WORKFLOW_TEST_SHARDS=3", "PRFIX_TEST_SHARDS=5")
+			command := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-n", "-f", filepath.Join(root, "Makefile"), target, "TEST_JOBS=2", "WORKFLOW_TEST_SHARDS=3", "PRFIX_TEST_SHARDS=5", "CLIRUNNER_TEST_SHARDS=7")
 			command.Dir = t.TempDir()
 			output, err := command.CombinedOutput()
 			if err != nil {
@@ -445,12 +450,15 @@ func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
 				}
 				return
 			}
-			suite := map[string]string{"test": "all", "test-core": "core", "test-support": "support"}[target]
+			suite := map[string]string{"test": "all", "test-core": "core", "test-support": "support", "test-native": "native"}[target]
 			if !strings.HasPrefix(text, "go run ./cmd/test-runner --suite "+suite+" --jobs 2") {
 				t.Fatal(text)
 			}
-			if target != "test-support" && (!strings.Contains(text, "--workflow-shards 3") || !strings.Contains(text, "--cache")) {
+			if (target == "test" || target == "test-core") && (!strings.Contains(text, "--workflow-shards 3") || !strings.Contains(text, "--cache")) {
 				t.Fatal(text)
+			}
+			if target != "test-native" && !strings.Contains(text, "--clirunner-shards 7") {
+				t.Fatal("CLI runner shard override was not forwarded", text)
 			}
 			if target == "test" && !strings.Contains(text, "--prfix-shards 5") {
 				t.Fatal(text)
@@ -466,4 +474,77 @@ func mustWorkingDirectory(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
+	root, err := repositoryRoot(mustWorkingDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type job struct {
+		Needs []string `yaml:"needs"`
+		Steps []struct {
+			Run string `yaml:"run"`
+		} `yaml:"steps"`
+		Strategy struct {
+			Matrix struct {
+				Shards    []int    `yaml:"shard"`
+				Platforms []string `yaml:"platform"`
+				Include   []struct {
+					Platform string `yaml:"platform"`
+				} `yaml:"include"`
+			} `yaml:"matrix"`
+		} `yaml:"strategy"`
+	}
+	for _, name := range []string{"test.yml", "pre-release.yml"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(root, ".github/workflows", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var workflow struct {
+				Jobs map[string]job `yaml:"jobs"`
+			}
+			if err := yaml.Unmarshal(data, &workflow); err != nil {
+				t.Fatal(err)
+			}
+			key := "clirunner-race"
+			if name == "pre-release.yml" {
+				key = "native-clirunner-race"
+			}
+			selected, ok := workflow.Jobs[key]
+			if !ok || !slices.Contains(workflow.Jobs["required"].Needs, key) {
+				t.Fatal("CLI runner coverage is not mandatory", key)
+			}
+			if !slices.Equal(selected.Strategy.Matrix.Shards, []int{0, 1}) {
+				t.Fatal("incomplete CLI runner partition")
+			}
+			runs := ""
+			for _, step := range selected.Steps {
+				runs += step.Run + "\n"
+			}
+			if !strings.Contains(runs, "--package ./pkg/clirunner") || !strings.Contains(runs, "--shard ${{ matrix.shard }} --shards 2") || !strings.Contains(runs, "--report") {
+				t.Fatal("CLI runner partition or fresh report omitted", runs)
+			}
+			native := ""
+			for _, step := range workflow.Jobs["native"].Steps {
+				native += step.Run + "\n"
+			}
+			if !strings.Contains(native, "make test-native check build") {
+				t.Fatal("native coverage does not match the standalone race jobs", native)
+			}
+			if name == "pre-release.yml" {
+				var platforms []string
+				for _, row := range workflow.Jobs["native"].Strategy.Matrix.Include {
+					platforms = append(platforms, row.Platform)
+				}
+				actual := slices.Clone(selected.Strategy.Matrix.Platforms)
+				slices.Sort(platforms)
+				slices.Sort(actual)
+				if len(platforms) == 0 || !slices.Equal(platforms, actual) {
+					t.Fatal("CLI runner shards omit a native release platform", actual, platforms)
+				}
+			}
+		})
+	}
 }

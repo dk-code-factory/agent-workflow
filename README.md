@@ -952,12 +952,20 @@ AGENT_WORKFLOW_CONTAINER_IMAGE=sha256:IMAGE_ID go test ./pkg/clirunner -run Test
 ```
 
 Pull requests, merge queues (`merge_group: checks_requested`), and pushes to
-`main` run four CI jobs: Native Linux AMD64, Workflow validation (actionlint),
-Workflow UI Chromium, and the `Required` aggregate. Native checks include race
-tests, vet, workflow validation, release-tooling tests, binary builds, bridge
+`main` run Native Linux AMD64, six PR-fix race shards, four workflow race
+shards, two CLI runner race shards, private read-only dispatcher checks,
+Workflow validation (actionlint), Workflow UI Chromium, and the `Required`
+aggregate. Native checks include the remaining packages with race detection,
+vet, workflow validation, release-tooling tests, binary builds, bridge
 syntax, and the pinned-SDK fake gateway. Chromium runs flow synchronization,
 types, unit tests, package and packed-consumer builds, and the complete browser
 project. `Required` rejects failed, cancelled, or skipped prerequisites.
+
+Local `make test`, `make test-core` and `make test-support` use two isolated
+CLI runner processes by default. Set `CLIRUNNER_TEST_SHARDS=1` to use one;
+`TEST_JOBS` bounds the shared process pool across all packages and shards.
+`make test-native` runs the supporting packages assigned to the native CI job;
+the three separately sharded packages remain mandatory in both CI aggregates.
 
 The full [pre-release workflow](.github/workflows/pre-release.yml) runs manually
 and as a mandatory release gate on the tagged commit. It retains all four native
