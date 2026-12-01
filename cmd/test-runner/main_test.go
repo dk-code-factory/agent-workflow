@@ -515,16 +515,75 @@ func mustWorkingDirectory(t *testing.T) string {
 	return dir
 }
 
+type ciStep struct {
+	Run  string            `yaml:"run"`
+	Uses string            `yaml:"uses"`
+	With map[string]string `yaml:"with"`
+	Env  map[string]string `yaml:"env"`
+}
+
+// Follow local composite actions so the coverage guard checks the commands
+// executed by each job, including the package and shard input bindings.
+func ciCommands(t *testing.T, root string, steps []ciStep, inputs map[string]string, depth int) string {
+	t.Helper()
+	if depth > 8 {
+		t.Fatal("local CI action recursion")
+	}
+	resolve := func(value string) string {
+		for key, input := range inputs {
+			value = strings.ReplaceAll(value, "${{ inputs."+key+" }}", input)
+		}
+		return value
+	}
+	var commands strings.Builder
+	for _, step := range steps {
+		if strings.HasPrefix(step.Uses, "./.github/actions/") {
+			data, err := os.ReadFile(filepath.Join(root, step.Uses, "action.yml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var action struct {
+				Inputs map[string]struct{ Default string } `yaml:"inputs"`
+				Runs   struct {
+					Using string   `yaml:"using"`
+					Steps []ciStep `yaml:"steps"`
+				} `yaml:"runs"`
+			}
+			if err := yaml.Unmarshal(data, &action); err != nil {
+				t.Fatal(err)
+			}
+			if action.Runs.Using != "composite" {
+				t.Fatal("local CI coverage action must be composite", step.Uses)
+			}
+			bound := map[string]string{}
+			for key, input := range action.Inputs {
+				bound[key] = input.Default
+			}
+			for key, value := range step.With {
+				bound[key] = resolve(value)
+			}
+			commands.WriteString(ciCommands(t, root, action.Runs.Steps, bound, depth+1))
+			continue
+		}
+		run := regexp.MustCompile(`\$([A-Z_][A-Z0-9_]*)`).ReplaceAllStringFunc(step.Run, func(variable string) string {
+			if value, ok := step.Env[variable[1:]]; ok {
+				return value
+			}
+			return variable
+		})
+		commands.WriteString(strings.ReplaceAll(resolve(run), `"`, "") + "\n")
+	}
+	return commands.String()
+}
+
 func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	type job struct {
-		Needs []string `yaml:"needs"`
-		Steps []struct {
-			Run string `yaml:"run"`
-		} `yaml:"steps"`
+		Needs    []string `yaml:"needs"`
+		Steps    []ciStep `yaml:"steps"`
 		Strategy struct {
 			Matrix struct {
 				Shards    []int    `yaml:"shard"`
@@ -558,17 +617,11 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 			if !slices.Equal(selected.Strategy.Matrix.Shards, []int{0, 1}) {
 				t.Fatal("incomplete CLI runner partition")
 			}
-			runs := ""
-			for _, step := range selected.Steps {
-				runs += step.Run + "\n"
-			}
+			runs := ciCommands(t, root, selected.Steps, nil, 0)
 			if !strings.Contains(runs, "--package ./pkg/clirunner") || !strings.Contains(runs, "--shard ${{ matrix.shard }} --shards 2") || !strings.Contains(runs, "--report") {
 				t.Fatal("CLI runner partition or fresh report omitted", runs)
 			}
-			native := ""
-			for _, step := range workflow.Jobs["native"].Steps {
-				native += step.Run + "\n"
-			}
+			native := ciCommands(t, root, workflow.Jobs["native"].Steps, nil, 0)
 			if !strings.Contains(native, "make test-native check build") {
 				t.Fatal("native coverage does not match the standalone race jobs", native)
 			}

@@ -19,6 +19,8 @@ A stable version-tag push follows this order:
    Each architecture runs six PR-fix, four workflow and two CLI runner shards in
    separate jobs. Native jobs run `make test-native check build`; all shards
    remain required. CI/CD does not execute macOS jobs.
+   PR and pre-release race jobs share `.github/actions/race-shard` while
+   retaining their platform matrices, cache workloads and timing names.
 3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
    build, test and scan both worker images.
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
@@ -29,7 +31,7 @@ A stable version-tag push follows this order:
    pin the verified report, publish the tested artifacts, and verify the release.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
-invoke live conformance. PR/main CI runs `make test-support check build`,
+invoke live conformance. PR/main CI runs `make test-native check build`,
 with the complete workflow package distributed across four jobs and PR-fix
 across six jobs. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
