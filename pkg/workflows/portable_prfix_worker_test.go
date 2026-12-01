@@ -27,6 +27,9 @@ type portableHelperWorker struct {
 }
 
 func startPortableHelperWorker(t *testing.T, helper string) (*portableHelperWorker, error) {
+	if runtime.GOOS == "windows" {
+		t.Skip("portable helper fork fixture requires Unix")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	worker := &portableHelperWorker{cancel: cancel, done: make(chan struct{}), slot: make(chan struct{}, 1)}
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-u", "testdata/portable_helper_worker.py", filepath.Dir(helper))
@@ -211,5 +214,31 @@ def main():
 	case <-worker.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("worker process was not joined")
+	}
+	// An uncertain/canceled operation must not silently restart the worker.
+	second := filepath.Join(t.TempDir(), "must-not-start")
+	if _, _, code := worker.command(t.Context(), []string{"block"}, []byte(second), filepath.Dir(helper), nil); code == 0 {
+		t.Fatal("canceled worker accepted another operation")
+	}
+	if _, err := os.Stat(second); !os.IsNotExist(err) {
+		t.Fatal("canceled worker dispatched a replacement", err)
+	}
+}
+
+func TestPortableHelperWorkersKeepCapturedSourcesSeparate(t *testing.T) {
+	docker := &workflowDocker{}
+	portableFixtureHelperWorkers(t, docker)
+	for _, source := range []string{"first", "second"} {
+		directory := t.TempDir()
+		helper := filepath.Join(directory, "action.py")
+		if err := os.WriteFile(helper, []byte("def main():\n    print("+fmt.Sprintf("%q", source)+")\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			out, logs, code, handled := docker.hostCommand(t.Context(), []string{"python3", "-B", helper, "invoke"}, nil, directory, nil)
+			if !handled || code != 0 || len(logs) != 0 || strings.TrimSpace(string(out)) != source {
+				t.Fatal("worker reused another captured helper", handled, code, string(logs), string(out))
+			}
+		}
 	}
 }
