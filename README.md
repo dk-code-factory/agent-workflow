@@ -968,13 +968,14 @@ CLI runner processes by default. Set `CLIRUNNER_TEST_SHARDS=1` to use one;
 the three separately sharded packages remain mandatory in both CI aggregates.
 
 The full [pre-release workflow](.github/workflows/pre-release.yml) runs manually
-and as a mandatory release gate on the tagged commit. It retains all four native
-platforms with archive build/smoke/verification, bounded filesystem exhaustion,
+and as a mandatory release gate on the tagged commit. It runs native Linux
+amd64/arm64 checks with archive build/smoke/verification, bounded filesystem exhaustion,
 genuine Docker and rootless Podman on both Linux architectures, and
 Chromium/Firefox/WebKit. Its distinct `Pre-release Required` aggregate requires
 every prerequisite to succeed before release archives, images, or publication
-can proceed. Full validation has no nightly or main-push trigger and creates no
-release candidates or tags. See [release operations](docs/RELEASE_PIPELINE.md).
+can proceed. Release packaging still cross-builds Darwin amd64/arm64 archives;
+CI/CD does not execute macOS jobs. Full validation has no nightly or main-push
+trigger and creates no release candidates or tags. See [release operations](docs/RELEASE_PIPELINE.md).
 
 Enable **Require merge queue** for `main` when adopting this workflow, retaining
 **Required** as the required status check. The queue runs the same Linux AMD64

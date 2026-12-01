@@ -53,7 +53,7 @@ regression coverage from provider/platform certification.
 | One build identity and four archive targets | `internal/buildinfo`, release scripts; binary/examples/licenses/bridge lock/manifests | Local Linux/macOS amd64/arm64 archive builds and checksum/content verification; native extracted fake-provider smoke |
 | Pinned multi-architecture worker images | Digest-pinned bases, pinned Codex/SDK packages, no credentials, guardian/bridge labels | Local amd64/arm64 OCI builds; amd64 execution only |
 | Dependency inventories, checksums and vulnerability reports | Distribution inventory/SBOM and Go/npm audit scripts | Local reports passed; reports are time-dependent, not permanent security certification |
-| Deterministic CI across OS/runtime and actual pinned SDK | Linux/macOS jobs, fake SDK gateway, Docker/Podman shell conformance, isolated filesystem job | Configuration is committed in the candidate tree. **Remote CI results are not recorded.** |
+| Deterministic CI across Linux architectures/runtimes and actual pinned SDK | Linux amd64/arm64 jobs, fake SDK gateway, Docker/Podman shell conformance, isolated filesystem job | Configuration is committed in the candidate tree. **Remote CI results are not recorded.** |
 | Separate real-provider/publication harness and safety guards | `cmd/workflow-conformance`, named manifests; refuses CI, explicit flags, matching build, private evidence outside Git | Guard/manifest/evidence-location tests. **Real scenarios were not run by this implementation work.** |
 | Operations and intentional publication | README, DESIGN, DISTRIBUTION, RELEASE, repository agent instructions | Documentation/source audit; build scripts never publish |
 
@@ -78,7 +78,7 @@ separate privileged CI job must pass before that conformance gate can close.
 
 ## Certification gates
 
-1. Record passing remote Linux/macOS deterministic CI, isolated filesystem fault
+1. Record passing remote Linux amd64/arm64 deterministic CI, isolated filesystem fault
    tests, genuine Docker and Podman runtime conformance.
 2. Execute the arm64 worker image and certify macOS VM-backed mounts/UID mapping
    and container owner-loss/runtime restart behavior. Native macOS guarantees

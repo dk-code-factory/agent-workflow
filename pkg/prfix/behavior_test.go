@@ -204,7 +204,10 @@ func testFinalizerDuties(t *testing.T, customCI bool) {
 		a := BuiltinAdapters("codex")["dk-workflows:dk-ci"]
 		a.Identity = "custom:ci"
 		req.Adapters[a.Identity] = a
-		req.Options = map[string]any{"finalizers": []any{"dk-workflows:dk-commit-split", "dk-workflows:dk-pr-decisions", "dk-workflows:dk-pr-description", "dk-workflows:dk-pr-feedback-reply", "custom:ci", "dk-workflows:dk-pr-publish"}}
+		// The default-plan test above covers the complete task sequence. Keep
+		// current review coverage and every readiness duty here, but select
+		// only the review task needed to exercise the equivalent CI adapter.
+		req.Options = map[string]any{"tasks": []any{"custom:review"}, "finalizers": []any{"dk-workflows:dk-commit-split", "dk-workflows:dk-pr-decisions", "dk-workflows:dk-pr-description", "dk-workflows:dk-pr-feedback-reply", "custom:ci", "dk-workflows:dk-pr-publish"}}
 	}
 	prepared, e := Prepare(context.Background(), root, provider, req)
 	if e != nil {
