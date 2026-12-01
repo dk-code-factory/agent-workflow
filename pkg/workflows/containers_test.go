@@ -557,6 +557,9 @@ func (d *workflowDocker) serve(w http.ResponseWriter, r *http.Request) {
 }
 func containerExecutor(t *testing.T) (*Executor, *SQLiteStore, *workflowDocker) {
 	t.Helper()
+	// Fake guardians re-exec this instrumented binary for each container hook.
+	// Retain race checking and failure reporting without its per-child exit wait.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	// Real command working directories and typed mounts use physical paths.
 	// Normalize the fixture too when macOS enters its temp directory via /var.
 	root, err := filepath.EvalSymlinks(t.TempDir())
