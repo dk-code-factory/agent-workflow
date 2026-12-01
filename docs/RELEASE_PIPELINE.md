@@ -19,8 +19,14 @@ A stable version-tag push follows this order:
    Each architecture runs six PR-fix, four workflow and two CLI runner shards in
    separate jobs. Native jobs run `make ci-native-check`; all shards
    remain required. CI/CD does not execute macOS jobs.
+   PR and pre-release race jobs share `.github/actions/race-shard` while
+   retaining their platform matrices, cache workloads and timing names.
 3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
    build, test and scan both worker images.
+   Archive construction overlaps two platforms within the existing job. Each
+   platform owns its staging directory and archive; both complete builds still
+   run and their archive bytes must match. `build-release.py --jobs N` controls
+   the platform concurrency for local deterministic builds (default one).
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    distribution image for smoke/session E2E, then the full provider/runtime matrix.
 5. Upload an unsigned sanitized aggregate, then open `release-certification` for
@@ -29,7 +35,7 @@ A stable version-tag push follows this order:
    pin the verified report, publish the tested artifacts, and verify the release.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
-invoke live conformance. PR/main CI runs `make test-support check build`,
+invoke live conformance. PR/main CI runs `make test-native check build`,
 with the complete workflow package distributed across four jobs and PR-fix
 across six jobs. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
@@ -80,6 +86,12 @@ with `-count=1`.
 Test discovery uses the race build to warm the compiler cache used by executing
 shards and includes any tests selected by the race build tag.
 Deterministic validation does not certify a provider.
+Manual pre-release validation defaults to two concurrent jobs per matrix, so
+large exploratory runs leave more runner capacity for PR feedback. Select
+`matrix_parallelism=1`, `2`, `4` or `8` when dispatching to change that limit.
+A newer manual run on the same ref supersedes its older manual run. These limits
+and cancellation apply only to `workflow_dispatch`; tag-driven release checks
+retain full matrix concurrency and keep their original non-canceling behavior.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.
 
