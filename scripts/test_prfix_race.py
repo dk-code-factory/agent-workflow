@@ -16,6 +16,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PRFixRaceTests(unittest.TestCase):
+    def test_discovery_warms_the_race_build_without_changing_execution_options(self):
+        options = 'exitcode=42 halt_on_error=1'
+        for selection in [['--all'], ['--shard', '0', '--list']]:
+            with self.subTest(selection=selection):
+                def run(command, **kwargs):
+                    if '-list' in command:
+                        return SimpleNamespace(stdout='TestA\nTestB\n')
+                    pattern = command[command.index('-run') + 1]
+                    return SimpleNamespace(returncode=7 if 'TestB' in pattern else 0)
+
+                with patch.dict(os.environ, {'GORACE': options}), \
+                        patch('sys.argv', ['prfix_race.py', '--shards', '2', *selection]), \
+                        patch('prfix_race.subprocess.run', side_effect=run) as process, \
+                        redirect_stdout(StringIO()):
+                    self.assertEqual(main(), 7 if selection == ['--all'] else 0)
+                    self.assertEqual(os.environ['GORACE'], options)
+                discovery, *executions = process.call_args_list
+                self.assertIn('-race', discovery.args[0])
+                self.assertIn('-list', discovery.args[0])
+                self.assertEqual(discovery.kwargs['env']['GORACE'],
+                                 options + ' atexit_sleep_ms=0')
+                self.assertTrue(all('env' not in call.kwargs for call in executions))
+
     def test_report_streams_output_and_records_top_level_passes_and_skips(self):
         events = [
             {'Action': 'output', 'Output': 'fixture output\n'},

@@ -55,6 +55,8 @@ Go compiler caches prefer the current workload, then fall back to another
 workload with the same OS, architecture, runner image and Go version. Go checks
 source and compiler inputs before reusing outputs; CI race shards still execute
 with `-count=1`.
+Test discovery uses the race build to warm the compiler cache used by executing
+shards and includes any tests selected by the race build tag.
 Deterministic validation does not certify a provider.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.

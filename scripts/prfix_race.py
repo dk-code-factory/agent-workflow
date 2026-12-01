@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -117,9 +118,12 @@ def main():
         parser.error('--report requires an executing --shard selection')
     if args.report is not None and args.cache:
         parser.error('--report requires fresh test execution; omit --cache')
+    # Warm the execution build during discovery. Listing runs no tests, so only
+    # this process can omit the race runtime's exit wait.
+    discovery_env = dict(os.environ, GORACE=os.environ.get('GORACE', '') + ' atexit_sleep_ms=0')
     discovered = subprocess.run(
-        ['go', 'test', args.package, '-list', '^(Test|Example|Fuzz)'],
-        cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
+        ['go', 'test', '-race', args.package, '-list', '^(Test|Example|Fuzz)'],
+        cwd=ROOT, env=discovery_env, text=True, stdout=subprocess.PIPE, check=True)
     names = parse_tests(discovered.stdout)
     durations = load_durations(ROOT / 'scripts' / 'race-test-durations.json', args.package)
     if args.all:
