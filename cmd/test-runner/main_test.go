@@ -1,0 +1,469 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestDiscoveryAndShardCoverage(t *testing.T) {
+	names, err := parseTests("TestZ\nExampleOutput\nFuzzInput\nTestA\nTestAA\nTestB\nTestC\nTestD\nTestE\nok  package 0.1s\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range []int{1, 4, 8} {
+		groups, err := partition(names, count, map[string]float64{"TestA": 100, "TestB": 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected []string
+		for _, group := range groups {
+			if len(group) == 0 {
+				t.Fatal("empty shard")
+			}
+			pattern := regexp.MustCompile(runPattern(group))
+			for _, name := range names {
+				if pattern.MatchString(name) != slices.Contains(group, name) {
+					t.Fatalf("incorrect selection for %s", name)
+				}
+			}
+			if pattern.MatchString("TestAExtra") {
+				t.Fatal("unanchored selection")
+			}
+			selected = append(selected, group...)
+		}
+		slices.Sort(selected)
+		if !slices.Equal(selected, names) {
+			t.Fatalf("coverage differs: %v", selected)
+		}
+	}
+	for _, output := range []string{"", "ok  package 0.1s\n", "TestA\nTestA\n", "TestA\nFAIL\n"} {
+		if _, err := parseTests(output); err == nil {
+			t.Fatalf("accepted discovery %q", output)
+		}
+	}
+	for _, count := range []int{-1, 0, 2} {
+		if _, err := partition([]string{"TestA"}, count, nil); err == nil {
+			t.Fatalf("accepted %d shards", count)
+		}
+	}
+}
+
+func TestWeightedShardsAreStableAndIncludeNewTests(t *testing.T) {
+	names := []string{"TestA", "TestB", "TestC", "TestD", "TestNew"}
+	durations := map[string]float64{"TestA": 100, "TestB": 100, "TestC": 1, "TestD": 1}
+	groups, err := partition(names, 2, durations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"TestA", "TestC", "TestNew"}, {"TestB", "TestD"}}
+	if !reflect.DeepEqual(groups, want) {
+		t.Fatalf("groups %v, want %v", groups, want)
+	}
+	slices.Reverse(names)
+	again, err := partition(names, 2, durations)
+	if err != nil || !reflect.DeepEqual(groups, again) {
+		t.Fatalf("unstable groups: %v %v", again, err)
+	}
+}
+
+func TestTimingInventoryRejectsInvalidCosts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timings.json")
+	for _, value := range []string{"-1", "0", "1e999", "true", `"1"`, "null", "NaN"} {
+		if err := os.WriteFile(path, []byte(`{"packages":{"./pkg/prfix":{"TestA":`+value+`}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadDurations(path, prfixPackage); err == nil {
+			t.Fatalf("accepted cost %s", value)
+		}
+	}
+	for _, data := range []string{`{}`, `{"packages":null}`, `{"packages":{"./pkg/prfix":null}}`} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadDurations(path, prfixPackage); err == nil {
+			t.Fatalf("accepted inventory %s", data)
+		}
+	}
+}
+
+func TestInvalidOptionsFailBeforeDiscovery(t *testing.T) {
+	for _, args := range [][]string{
+		{}, {"--all", "--shard", "0", "--shards", "4"}, {"--shard", "-1", "--shards", "4"},
+		{"--shard", "4", "--shards", "4"}, {"--all", "--shards", "0"}, {"--all", "--shards", "4", "--package", "./other"},
+		{"--shard", "0", "--shards", "4", "--report", "report.json", "--cache"},
+		{"--all", "--shards", "4", "--report", "report.json"}, {"--shard", "0", "--shards", "4", "--list", "--report", "r"},
+		{"--suite", "unknown"}, {"--suite", "all", "--shard", "0"}, {"--suite", "all", "--package", workflowPackage},
+		{"--suite", "all", "--jobs", "0"}, {"--suite", "all", "--workflow-shards", "0"}, {"--suite", "all", "--prfix-shards", "0"},
+		{"--suite", "all", "unexpected"},
+	} {
+		if _, err := parseOptions(args, io.Discard); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	for _, args := range [][]string{{"--all", "--shards", "4"}, {"--shard=0", "--shards=6"}, {"--suite", "all"}, {"--suite", "core"}, {"--suite", "support"}} {
+		if _, err := parseOptions(args, io.Discard); err != nil {
+			t.Fatalf("rejected %v: %v", args, err)
+		}
+	}
+}
+
+func fixtureRunner(t *testing.T) *runner {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := `{"packages":{"./pkg/prfix":{"TestA":100,"TestB":100},"./pkg/workflows":{"TestA":100,"TestB":100}}}`
+	if err := os.WriteFile(filepath.Join(root, "scripts", "race-test-durations.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return &runner{root: root, stdout: io.Discard, stderr: io.Discard}
+}
+
+func TestDiscoveryWarmsRaceBuildAndExecutionPreservesEnvironment(t *testing.T) {
+	t.Setenv("GORACE", "exitcode=42 halt_on_error=1")
+	r := fixtureRunner(t)
+	var mu sync.Mutex
+	var executed []string
+	r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+		if slices.Contains(args, "-list") {
+			if !slices.Contains(args, "-race") || !slices.Contains(env, "GORACE=exitcode=42 halt_on_error=1 atexit_sleep_ms=0") {
+				t.Errorf("discovery: %v %v", args, env)
+			}
+			fmt.Fprint(out, "TestA\nTestB\nTestC\nTestD\n")
+			return 0
+		}
+		if env != nil || !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") || !slices.Contains(args, workflowPackage) || !slices.Contains(args, "120m") {
+			t.Errorf("execution: %v %v", args, env)
+		}
+		pattern := args[slices.Index(args, "-run")+1]
+		mu.Lock()
+		executed = append(executed, pattern)
+		mu.Unlock()
+		if regexp.MustCompile(pattern).MatchString("TestB") {
+			return 7
+		}
+		return 0
+	}
+	o, _ := parseOptions([]string{"--package", workflowPackage, "--all", "--shards", "2"}, io.Discard)
+	if code := r.run(t.Context(), o); code != 7 {
+		t.Fatalf("status %d", code)
+	}
+	if len(executed) != 2 || os.Getenv("GORACE") != "exitcode=42 halt_on_error=1" {
+		t.Fatal("execution coverage or environment changed")
+	}
+}
+
+func TestCacheAndListNeverChangeCoverage(t *testing.T) {
+	for _, list := range []bool{false, true} {
+		r := fixtureRunner(t)
+		var output bytes.Buffer
+		r.stdout = &output
+		executions := 0
+		r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+			if slices.Contains(args, "-list") {
+				fmt.Fprint(out, "TestA\nTestB\n")
+				return 0
+			}
+			executions++
+			if slices.Contains(args, "-count=1") || !slices.Contains(args, "-race") {
+				t.Errorf("cache changed command: %v", args)
+			}
+			if pattern := args[slices.Index(args, "-run")+1]; !regexp.MustCompile(pattern).MatchString("TestB") || regexp.MustCompile(pattern).MatchString("TestA") {
+				t.Errorf("selection changed: %s", pattern)
+			}
+			return 0
+		}
+		o := options{pkg: prfixPackage, shard: 1, shards: 2, jobs: 1, cache: true, list: list}
+		if code := r.run(t.Context(), o); code != 0 {
+			t.Fatalf("status %d", code)
+		}
+		if list {
+			var selected []task
+			if err := json.Unmarshal(output.Bytes(), &selected); err != nil || len(selected) != 1 || !slices.Equal(selected[0].Tests, []string{"TestB"}) || executions != 0 {
+				t.Fatalf("bad list: %s", output.String())
+			}
+		} else if executions != 1 {
+			t.Fatalf("executions: %d", executions)
+		}
+	}
+}
+
+func TestReportsStreamAndAccountForEverySelectedTest(t *testing.T) {
+	for _, tc := range []struct {
+		name, events string
+		exit, want   int
+	}{
+		{"success", "{\"Action\":\"output\",\"Output\":\"fixture output\\n\"}\n" + `{"Action":"pass","Test":"TestA/child","Elapsed":1}` + "\n" + `{"Action":"pass","Test":"TestA","Elapsed":2}` + "\n" + `{"Action":"skip","Test":"TestB","Elapsed":0}` + "\n", 0, 0},
+		{"missing", `{"Action":"pass","Test":"TestA","Elapsed":2}` + "\n", 0, 1},
+		{"failure", `{"Action":"fail","Test":"TestA","Elapsed":2}` + "\n", 9, 9},
+		{"failed-success", `{"Action":"pass","Test":"TestA"}` + "\n" + `{"Action":"fail","Test":"TestB"}` + "\n", 0, 1},
+		{"malformed", "invalid\n" + `{"Action":"pass","Test":"TestA"}` + "\n" + `{"Action":"pass","Test":"TestB"}` + "\n", 0, 1},
+		{"extra", `{"Action":"pass","Test":"TestA"}` + "\n" + `{"Action":"pass","Test":"TestC"}` + "\n", 0, 1},
+		{"duplicate", `{"Action":"pass","Test":"TestA"}` + "\n" + `{"Action":"pass","Test":"TestA"}` + "\n" + `{"Action":"pass","Test":"TestB"}` + "\n", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := fixtureRunner(t)
+			var output bytes.Buffer
+			r.stdout = &output
+			r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+				for _, flag := range []string{"-race", "-json", "-count=1", "120m", workflowPackage} {
+					if !slices.Contains(args, flag) {
+						t.Errorf("missing %s: %v", flag, args)
+					}
+				}
+				fmt.Fprint(out, tc.events)
+				return tc.exit
+			}
+			path := filepath.Join(t.TempDir(), "reports", "shard.json")
+			if code := r.runTask(t.Context(), task{workflowPackage, []string{"TestA", "TestB"}}, false, path); code != tc.want {
+				t.Fatalf("status %d, want %d", code, tc.want)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report timingReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Returncode != tc.want || report.Package != workflowPackage || !slices.Equal(report.Selected, []string{"TestA", "TestB"}) {
+				t.Fatalf("bad report: %+v", report)
+			}
+			_, logged, ok := strings.Cut(output.String(), "RACE_TIMING_REPORT=")
+			var copy timingReport
+			if !ok || json.Unmarshal([]byte(logged), &copy) != nil || !reflect.DeepEqual(report, copy) {
+				t.Fatalf("lost logged report: %s", output.String())
+			}
+			if tc.name == "success" && (!strings.HasPrefix(output.String(), "fixture output\n") || report.Results["TestA"].Elapsed != 2 || report.Results["TestB"].Action != "skip" || len(report.Results) != 2) {
+				t.Fatalf("lost results: %+v", report)
+			}
+		})
+	}
+}
+
+func TestRepositorySuitesDiscoverPackagesAndIncludeExampleNormally(t *testing.T) {
+	for _, suite := range []string{"support", "core", "all"} {
+		r := fixtureRunner(t)
+		r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+			if slices.Equal(args, []string{"list", "./..."}) {
+				fmt.Fprint(out, "example/root\nexample/root/examples/pr-fix\nexample/root/pkg/prfix\nexample/root/pkg/workflows\nexample/root/pkg/other\n")
+			} else if slices.Contains(args, "-list") {
+				fmt.Fprint(out, "TestA\nTestB\nTestC\nTestD\n")
+			} else {
+				t.Errorf("unexpected execution: %v", args)
+			}
+			return 0
+		}
+		o, _ := parseOptions([]string{"--suite", suite, "--workflow-shards", "2", "--prfix-shards", "3"}, io.Discard)
+		tasks, err := r.plan(t.Context(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		counts := map[string]int{}
+		for _, task := range tasks {
+			counts[task.Package]++
+		}
+		want := map[string]int{"example/root": 1, "example/root/examples/pr-fix": 1, "example/root/pkg/other": 1}
+		if suite != "support" {
+			want[workflowPackage] = 2
+		}
+		if suite == "all" {
+			want[prfixPackage] = 3
+		}
+		if !reflect.DeepEqual(counts, want) {
+			t.Fatalf("%s: %v, want %v", suite, counts, want)
+		}
+		if suite == "all" && (tasks[1].Package != workflowPackage || tasks[2].Package != prfixPackage) {
+			t.Fatalf("suites do not overlap: %v", tasks)
+		}
+	}
+}
+
+func TestRealGoSubprocessDiscoveryExecutionAndReport(t *testing.T) {
+	r := fixtureRunner(t)
+	bin := t.TempDir()
+	// A local executable exercises the actual pipe/Wait/error paths without
+	// compiling nested test suites or requiring providers or Python.
+	script := `#!/bin/sh
+case "$*" in
+  *-list*) printf 'TestA\nTestB\n' ;;
+  *-json*) printf '%s\n' '{"Action":"pass","Test":"TestA","Elapsed":1}' ;;
+  *) exit 7 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r.execute = r.command
+	groups, err := r.discover(t.Context(), prfixPackage, 2)
+	if err != nil || len(groups) != 2 {
+		t.Fatalf("discovery: %v %v", groups, err)
+	}
+	if code := r.runTask(t.Context(), task{prfixPackage, groups[0]}, false, ""); code != 7 {
+		t.Fatalf("lost subprocess failure: %d", code)
+	}
+	var output bytes.Buffer
+	r.stdout = &output
+	path := filepath.Join(t.TempDir(), "shard.json")
+	if code := r.runTask(t.Context(), task{prfixPackage, groups[0]}, false, path); code != 0 {
+		t.Fatalf("report status: %d", code)
+	}
+	if !strings.Contains(output.String(), "RACE_TIMING_REPORT=") {
+		t.Fatal("missing report")
+	}
+	// A report-persistence error must fail and remain visible in the log.
+	output.Reset()
+	if code := r.runTask(t.Context(), task{prfixPackage, groups[0]}, false, filepath.Join(path, "invalid")); code == 0 || !strings.Contains(output.String(), `"returncode":1`) {
+		t.Fatalf("report failure lost: %d %s", code, output.String())
+	}
+}
+
+func TestFailedOrEmptyDiscoveryStartsNoTests(t *testing.T) {
+	for _, code := range []int{0, 7} {
+		for _, output := range []string{"", "example/root/pkg/prfix\nexample/root/pkg/workflows\n"} {
+			r := fixtureRunner(t)
+			calls := 0
+			r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+				calls++
+				fmt.Fprint(out, output)
+				return code
+			}
+			o, _ := parseOptions([]string{"--suite", "all"}, io.Discard)
+			if status := r.run(t.Context(), o); status == 0 || calls != 1 {
+				t.Fatalf("discovery did not fail closed: status=%d calls=%d", status, calls)
+			}
+		}
+	}
+	r := fixtureRunner(t)
+	calls := 0
+	r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+		calls++
+		fmt.Fprint(out, "TestA\n")
+		return 0
+	}
+	o, _ := parseOptions([]string{"--all", "--shards", "2"}, io.Discard)
+	if status := r.run(t.Context(), o); status == 0 || calls != 1 {
+		t.Fatal("empty shard accepted")
+	}
+}
+
+func TestWorkerLimitOverlapsTasksAndPreservesFailure(t *testing.T) {
+	tasks := []task{{Package: "a"}, {Package: "b"}, {Package: "c"}, {Package: "d"}}
+	started := make(chan string, len(tasks))
+	release := make(chan struct{})
+	done := make(chan int, 1)
+	var mu sync.Mutex
+	active, maximum, completed := 0, 0, 0
+	go func() {
+		done <- runTasks(t.Context(), tasks, 2, func(task task) int {
+			mu.Lock()
+			active++
+			maximum = max(maximum, active)
+			mu.Unlock()
+			started <- task.Package
+			<-release
+			mu.Lock()
+			active--
+			completed++
+			mu.Unlock()
+			if task.Package == "b" {
+				return 7
+			}
+			return 0
+		})
+	}()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("tasks did not overlap")
+		}
+	}
+	select {
+	case name := <-started:
+		t.Errorf("limit exceeded by %s", name)
+	default:
+	}
+	close(release)
+	select {
+	case code := <-done:
+		if code != 7 {
+			t.Fatalf("lost failure: %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("tasks did not finish")
+	}
+	if maximum != 2 || completed != len(tasks) {
+		t.Fatalf("maximum=%d completed=%d", maximum, completed)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if code := runTasks(ctx, tasks, 2, func(task) int { t.Error("started cancelled task"); return 0 }); code == 0 {
+		t.Fatal("cancelled run succeeded")
+	}
+}
+
+func TestMakeTestEntrypointsUseOnlyGo(t *testing.T) {
+	root, err := repositoryRoot(mustWorkingDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// make reads this in a subprocess; register it with Go's test cache too.
+	if _, err := os.ReadFile(filepath.Join(root, "Makefile")); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"test", "test-core", "test-support", "portable-prfix-test"} {
+		t.Run(target, func(t *testing.T) {
+			command := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-n", "-f", filepath.Join(root, "Makefile"), target, "TEST_JOBS=2", "WORKFLOW_TEST_SHARDS=3", "PRFIX_TEST_SHARDS=5")
+			command.Dir = t.TempDir()
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, output)
+			}
+			text := strings.TrimSpace(string(output))
+			if strings.Contains(text, "python") || strings.Count(text, "\n") != 0 {
+				t.Fatalf("non-Go orchestration: %s", text)
+			}
+			if target == "portable-prfix-test" {
+				if text != "go test ./examples/pr-fix" {
+					t.Fatal(text)
+				}
+				return
+			}
+			suite := map[string]string{"test": "all", "test-core": "core", "test-support": "support"}[target]
+			if !strings.HasPrefix(text, "go run ./cmd/test-runner --suite "+suite+" --jobs 2") {
+				t.Fatal(text)
+			}
+			if target != "test-support" && (!strings.Contains(text, "--workflow-shards 3") || !strings.Contains(text, "--cache")) {
+				t.Fatal(text)
+			}
+			if target == "test" && !strings.Contains(text, "--prfix-shards 5") {
+				t.Fatal(text)
+			}
+		})
+	}
+}
+
+func mustWorkingDirectory(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
