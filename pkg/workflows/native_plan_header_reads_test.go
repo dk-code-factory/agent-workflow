@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,7 +31,7 @@ func warmHeaderReads(t *testing.T, store *SQLiteStore, origin string) {
 }
 
 func TestNativePlanHeaderReadsObserveWrites(t *testing.T) {
-	for _, change := range []string{"local-record", "external-record", "snapshot", "new-sibling", "moved-sibling", "replace", "malformed-record", "malformed-snapshot", "temporary-view", "temporary-view-uppercase", "temporary-view-mixed-case", "main-view", "temporary-view-version-reset", "main-view-version-reset"} {
+	for _, change := range []string{"local-record", "external-record", "snapshot", "new-sibling", "moved-sibling", "replace", "renamed-id", "trigger", "malformed-record", "malformed-snapshot", "temporary-view", "temporary-view-uppercase", "temporary-view-mixed-case", "main-view", "temporary-view-version-reset", "main-view-version-reset"} {
 		t.Run(change, func(t *testing.T) {
 			store, origin := headerReadFixture(t)
 			db := store.db
@@ -67,6 +68,14 @@ func TestNativePlanHeaderReadsObserveWrites(t *testing.T) {
 				}
 			case "replace":
 				_, err = db.Exec("INSERT OR REPLACE INTO runs(id,status,record,snapshot,updated,origin_id) VALUES(?,?,?,?,?,?)", origin, "succeeded", []byte(`{"native_plan_sha":null}`), []byte(`{}`), "", origin)
+			case "renamed-id":
+				_, err = db.Exec("UPDATE runs SET id=?,record=? WHERE id=?", randomID(), []byte(`{"native_plan_sha":null}`), origin)
+			case "trigger":
+				_, err = db.Exec(`CREATE TRIGGER change_checkpoint AFTER INSERT ON events BEGIN UPDATE runs SET record='{"native_plan_sha":null}' WHERE id=NEW.run_id; END`)
+				if err == nil {
+					warmHeaderReads(t, store, origin)
+					_, err = db.Exec("INSERT INTO events(run_id,time,type) VALUES(?,?,?)", origin, "", "fixture")
+				}
 			case "malformed-record":
 				_, err = db.Exec("UPDATE runs SET record=? WHERE id=?", []byte(`{`), origin)
 			case "malformed-snapshot":
@@ -97,6 +106,72 @@ func TestNativePlanHeaderReadsObserveWrites(t *testing.T) {
 				t.Fatal("unchanged generation/owner hid a newly reserved marker", marker, err)
 			}
 		})
+	}
+}
+
+func TestNativePlanHeaderReadsKeepUnchangedSiblings(t *testing.T) {
+	store, origin := headerReadFixture(t)
+	if _, err := store.db.Exec("INSERT INTO runs(id,status,record,snapshot,updated,origin_id) VALUES(?,?,?,?,?,?)", "sibling", "succeeded", []byte(`{}`), []byte(`{"version":1}`), "", origin); err != nil {
+		t.Fatal(err)
+	}
+	warmHeaderReads(t, store, origin)
+	for _, write := range []string{"event", "checkpoint", "rolled-back-checkpoint"} {
+		t.Run(write, func(t *testing.T) {
+			var err error
+			switch write {
+			case "event":
+				_, err = store.db.Exec("INSERT INTO events(run_id,time,type) VALUES(?,?,?)", origin, "", "fixture")
+			case "checkpoint":
+				_, err = store.db.Exec("UPDATE runs SET record=? WHERE id='sibling'", []byte(`{"changed":true}`))
+			case "rolled-back-checkpoint":
+				_, err = store.db.Exec(`BEGIN; UPDATE runs SET record='{"native_plan_sha":null}' WHERE id='sibling'; ROLLBACK`)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := store.nativePlanReads.entries[sha256.Sum256([]byte(origin))]; !found {
+				t.Fatal("unrelated write invalidated an unchanged sibling")
+			}
+			warmHeaderReads(t, store, origin)
+			if len(store.nativePlanReads.entries) != 2 {
+				t.Fatal("did not retain both ordinary row classifications")
+			}
+		})
+	}
+}
+
+func TestNativePlanHeaderReadsRecheckRolledBackDelete(t *testing.T) {
+	store, origin := headerReadFixture(t)
+	if _, err := store.db.Exec("BEGIN; DELETE FROM runs WHERE id=?; ROLLBACK", origin); err != nil {
+		t.Fatal(err)
+	}
+	warmHeaderReads(t, store, origin)
+	if _, err := store.db.Exec("UPDATE runs SET record=? WHERE id=?", []byte(`{"native_plan_sha":null}`), origin); err != nil {
+		t.Fatal(err)
+	}
+	if marker, err := store.nativePlanFamilyHasMarkers(t.Context(), origin); err != nil || !marker {
+		t.Fatal("rolled-back deletion hid a later checkpoint mutation", marker, err)
+	}
+}
+
+func TestNativePlanHeaderReadsFallbackForReorderedColumns(t *testing.T) {
+	store := taskStateStore(t)
+	// Inspection must still read a table with a different layout. Column zero
+	// is deliberately unrelated to its primary key, so hook IDs cannot be used.
+	if _, err := store.db.Exec(`PRAGMA foreign_keys=OFF; ALTER TABLE runs RENAME TO original_runs;
+		CREATE TABLE runs(padding TEXT, id TEXT PRIMARY KEY, origin_id TEXT, record BLOB, snapshot BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	origin := randomID()
+	if _, err := store.db.Exec("INSERT INTO runs VALUES(?,?,?,?,?)", "different", origin, origin, []byte(`{"padding":"`+strings.Repeat("x", 1<<20)+`"}`), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	warmHeaderReads(t, store, origin)
+	if _, err := store.db.Exec("UPDATE runs SET record=? WHERE id=?", []byte(`{"native_plan_sha":null}`), origin); err != nil {
+		t.Fatal(err)
+	}
+	if marker, err := store.nativePlanFamilyHasMarkers(t.Context(), origin); err != nil || !marker {
+		t.Fatal("reordered schema reused a classification for the wrong column", marker, err)
 	}
 }
 
