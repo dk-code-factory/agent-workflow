@@ -38,10 +38,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: images/pins.json
-      - run: python3 scripts/build-release.py --smoke
+      - run: python3 scripts/build-release.py --smoke --jobs 2
       - name: Require identical archive bytes on a second build
         run: |
-          python3 scripts/build-release.py --output .agent-workflow/repro
+          python3 scripts/build-release.py --output .agent-workflow/repro --jobs 2
           python3 - <<'PY'
           from pathlib import Path
           import sys
