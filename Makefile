@@ -4,7 +4,7 @@ build:
 	go build -o bin/agent-workflow ./cmd/agent-workflow
 	go build -o bin/agent-workflow-runtime ./cmd/agent-workflow-runtime
 test: test-core
-	python3 scripts/prfix_race.py --all --shards 4
+	python3 scripts/prfix_race.py --all --shards 4 --cache
 # CI runs race shards in separate jobs; local workflows reuse successful Go results.
 WORKFLOW_TEST_SHARDS ?= 4
 test-core: test-support
