@@ -257,7 +257,11 @@ func (s *Server) loop() {
 			if r.Status != workflows.RunStatusQueued {
 				continue
 			}
-			s.mu.Lock()
+			// Admission can retain ownership through slow capture/preparation.
+			// Defer scheduling without blocking this loop's next heartbeat.
+			if !s.mu.TryLock() {
+				break
+			}
 			_, busy := s.active[r.ID]
 			if len(s.active) >= s.MaxRuns {
 				s.mu.Unlock()
@@ -284,7 +288,11 @@ func (s *Server) loop() {
 // Hold controller ownership through admission so a published wait cannot
 // advance its generation until executeOwner has completed all cleanup.
 func (s *Server) queueInputContinuations(ctx context.Context) error {
-	s.mu.Lock()
+	// Keep the admission/cleanup fence while allowing the scheduler to keep
+	// making progress when another owner holds it. Retry on the next tick.
+	if !s.mu.TryLock() {
+		return nil
+	}
 	defer s.mu.Unlock()
 	active := make([]string, 0, len(s.active))
 	for id := range s.active {

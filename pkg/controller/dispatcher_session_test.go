@@ -121,6 +121,11 @@ jobs:
 
 func startSessionController(t *testing.T, workspace string, boundaries ...workflows.ExecutionBoundary) (*Server, *Client, func()) {
 	t.Helper()
+	return startSessionControllerConfigured(t, workspace, nil, boundaries...)
+}
+
+func startSessionControllerConfigured(t *testing.T, workspace string, configure func(*workflows.Executor), boundaries ...workflows.ExecutionBoundary) (*Server, *Client, func()) {
+	t.Helper()
 	cfg, err := clirunner.LoadConfig(filepath.Join(workspace, "agents.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +170,9 @@ func startSessionController(t *testing.T, workspace string, boundaries ...workfl
 		e.Boundary = boundaries[0]
 	}
 	e.RoleRunner = runner.RunnerForRoles
+	if configure != nil {
+		configure(e)
+	}
 	s := &Server{Dir: store.Dir, Store: store, Executor: e, Workers: workers}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
