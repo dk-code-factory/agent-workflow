@@ -247,3 +247,53 @@ func TestPortableHelperWorkersKeepCapturedSourcesSeparate(t *testing.T) {
 		}
 	}
 }
+
+func TestPortableHelperWorkerCapturesNativeStreams(t *testing.T) {
+	helper := filepath.Join(t.TempDir(), "action.py")
+	if err := os.WriteFile(helper, []byte(`import os
+def main():
+    os.write(1, b'native output:' + os.read(0, 4096))
+    os.write(2, b'native error')
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := startPortableHelperWorker(t, helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, logs, code := worker.command(ctx, []string{"streams"}, []byte("original stdin"), filepath.Dir(helper), nil)
+	if code != 0 || string(out) != "native output:original stdin" || string(logs) != "native error" {
+		t.Fatal("native streams escaped helper capture", code, string(out), string(logs))
+	}
+}
+
+func TestPortableHelperWorkerBoundsNativeOutputAndKeepsServing(t *testing.T) {
+	helper := filepath.Join(t.TempDir(), "action.py")
+	if err := os.WriteFile(helper, []byte(`import os, sys
+def main():
+    if sys.argv[1] == 'flood':
+        for _ in range(512):
+            os.write(1, b'x' * 4096)
+            os.write(2, b'y' * 4096)
+    else:
+        print('next request')
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := startPortableHelperWorker(t, helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	out, logs, code := worker.command(ctx, []string{"flood"}, nil, filepath.Dir(helper), nil)
+	if code == 0 || len(out) > (1<<20)+1 || !strings.Contains(string(logs), "capture exceeds") {
+		t.Fatal("oversized native output was not bounded", code, len(out), string(logs))
+	}
+	out, logs, code = worker.command(ctx, []string{"next"}, nil, filepath.Dir(helper), nil)
+	if code != 0 || len(logs) != 0 || string(out) != "next request\n" {
+		t.Fatal("output overflow blocked the next isolated request", code, string(out), string(logs))
+	}
+}
