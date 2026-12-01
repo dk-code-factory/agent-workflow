@@ -3,7 +3,7 @@ description: Run native tests, tooling, builds and locked local fake gateways.
 runs:
   using: composite
   steps:
-    - run: make test-native check build
+    - run: make ci-native-check
       shell: bash
     - run: npm ci --prefix bridge/claude --ignore-scripts
       shell: bash
