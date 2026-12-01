@@ -9,7 +9,7 @@ import (
 )
 
 func TestRecoveryStatementsCanceledPreparationDoesNotBlockOrPoisonReaders(t *testing.T) {
-	for _, which := range []journalStatement{checkpointTaskGroupStatement, nativePlanOriginStatement, nativePlanReferencesStatement, actionAttemptsStatement} {
+	for _, which := range []journalStatement{checkpointTaskGroupStatement, nativePlanOriginStatement, nativePlanReferencesStatement, actionAttemptsStatement, nativePlanFamilyScanStatement, nativePlanFamilyMembersStatement, nativePlanFamilyRowStatement, nativePlanSchemaStatement, nativePlanDataVersionStatement} {
 		t.Run(fmt.Sprint(which), func(t *testing.T) {
 			store := taskStateStore(t)
 			tx, err := store.db.BeginTx(t.Context(), nil)
