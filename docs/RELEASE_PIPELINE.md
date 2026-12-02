@@ -66,6 +66,12 @@ test exactly once across the supplied shards, and rejects failed or incomplete
 reports before changing the inventory. It removes obsolete test names and skipped
 weights, and leaves other packages unchanged. Run it against the measured Go
 sources; local Go source changes require new reports.
+After successful main-push CI, the separate `Test timing proposal` workflow
+downloads the complete race reports and prepares a validated inventory artifact.
+It runs outside required CI, keeps the checkout unchanged, and has read-only
+repository permissions. Download its `test-timing-proposal-<commit>` artifact
+to review the proposed inventory before committing an update. Manual dispatch
+accepts a successful main-push CI run ID and applies the same validation.
 
 Local `make test-core` uses `go run ./cmd/test-runner --suite core` to schedule
 supporting Go packages and four workflow race shards in one bounded worker pool.
