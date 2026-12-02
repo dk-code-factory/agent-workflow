@@ -350,7 +350,9 @@ not change aggregate historical-worker loading.
 
 Retained-family verification performs only owned reads and pure configured-engine
 comparisons, including inline ordinary-command output and action-v1 input/output
-schema validation. An interrupted comparison preserves `context.Canceled` or
+schema validation, package-envelope asset comparison, selected and forwarded
+skill projection, skill text/workspace construction, catalog rendering and task
+output revalidation. An interrupted comparison preserves `context.Canceled` or
 `context.DeadlineExceeded` through storage, runner verification and action
 recovery. Fresh verification can retry without declaring evidence drift or
 dispatching work. Malformed data and actual binding/source/evidence mismatches
@@ -358,8 +360,8 @@ retain the fixed `invalid_retained_native_plan` denial. An independent failure
 joined with interruption also retains that denial; an ended context cannot clear
 an observed mismatch. A nonpending task denial already collected during
 inspection also survives a later interruption; unresolved pending values alone
-do not establish integrity failure. Cancellation after a potentially mutating handler starts
-remains uncertain under ordinary action recovery.
+do not establish integrity failure. Cancellation after a potentially mutating
+handler starts remains uncertain under ordinary action recovery.
 
 The optional request field has this shape (identities and paths below are
 illustrative):

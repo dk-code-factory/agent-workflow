@@ -158,6 +158,9 @@ func nativePlanForwardedSkill(ctx context.Context, step Step, inputs, entryInput
 				continue
 			}
 			if err != nil {
+				if contextfailure.InterruptionOnly(err) {
+					return nil, err
+				}
 				return nil, fmt.Errorf("invalid_skill_resources")
 			}
 			bySource[source] = binding

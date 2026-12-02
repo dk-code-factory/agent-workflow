@@ -9,6 +9,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 // NativePlanSkill associates one declared entry input with a captured directory.
@@ -255,6 +257,9 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 	}
 	binding, err := projections.binding(ctx, source, selection)
 	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("invalid_skill_resources")
 	}
 	// Captured inspection has a declared workspace identity, never an ambient CWD.
@@ -283,6 +288,9 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 		return workspace, nil
 	}, func() (*AgentOutputContract, error) { return task.Output, nil })
 	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			return nil, err
+		}
 		if errors.Is(err, errNativePlanSkillTextLimit) {
 			return nil, errNativePlanSkillTextLimit
 		}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"path"
 	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 // NativePlanSource explicitly classifies captured content before any public
@@ -65,6 +67,15 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization) NativePlanTask {
 	unresolved := func(reason string) NativePlanTask { return NativePlanTask{Reason: reason} }
+	// Task diagnostics are strings, but only the actual failing producer may
+	// establish interruption. In particular validation owns a separate context
+	// materialization record from the occurrence construction record.
+	failed := func(reason string, err error) NativePlanTask {
+		if contextfailure.InterruptionOnly(err) {
+			materialization.interruption = err
+		}
+		return unresolved(reason)
+	}
 	// Unsupported orchestration controls are independent of supported values
 	// that may require runtime results. A pending model cannot admit a checklist.
 	if hasChecklist(step) {
@@ -90,6 +101,9 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		}
 		value, err := renderNativePlanValue(step.With["agent"].(map[string]any)["select"], inputs, materialization.inputValues)
 		if err != nil {
+			if contextfailure.InterruptionOnly(err) {
+				return failed("unresolved_catalog_selection", err)
+			}
 			if err == errNativePlanInputMaterializationLimit {
 				return unresolved(err.Error())
 			}
@@ -120,6 +134,9 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		if containsExpression(value) {
 			value, err = renderNativePlanValue(value, inputs, materialization.inputValues)
 			if err != nil {
+				if contextfailure.InterruptionOnly(err) {
+					return failed("unresolved_parameters", err)
+				}
 				if err == errNativePlanInputMaterializationLimit {
 					return unresolved(err.Error())
 				}
@@ -159,7 +176,7 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 		return unresolved(reason)
 	}
 	if err := materialization.validation.step(w, step); err != nil {
-		return unresolved("invalid_output_contract")
+		return failed("invalid_output_contract", err)
 	}
 	if !materialization.validation.allowed(w, step) {
 		return unresolved("output_materialization_limit")
