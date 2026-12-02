@@ -5,8 +5,13 @@ authorize deterministic checks only. Agents must not run live-provider or
 GitHub publication conformance scenarios unless the user explicitly requests
 those scenarios in the current session. The mandatory named provider scenarios
 in `.github/workflows/release.yml` are authorized only for that repository's
-version-tag push through the protected `pre-release` environment. This exception
-does not authorize local live calls, PR/main CI or GitHub publication conformance.
+version-tag push through the protected `pre-release` environment. An explicitly
+enabled `ci:pre-release` PR candidate may also run those named scenarios through
+that environment with its existing protections, live authorization checks and
+immutable merge-candidate validation in `release.yml`. The label must be present
+on an open same-repository PR; both the event sender and rerun actor require
+current write, maintain or admin permission. This exception does not authorize
+local live calls, ordinary PR/main CI or GitHub publication conformance.
 Historical budgets in release evidence
 do not authorize new live calls.
 

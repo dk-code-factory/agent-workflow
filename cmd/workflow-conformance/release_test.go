@@ -132,6 +132,9 @@ func TestReleaseWorkflowGatesAndSequentialPhases(t *testing.T) {
 	if jobs["provider-e2e"].Environment != "pre-release" || jobs["provider-e2e"].Timeout != 120 || jobs["certify"].Environment != "release-certification" {
 		t.Fatal("missing provider/human protection")
 	}
+	if !strings.Contains(jobs["certify"].If, "github.event_name == 'push'") || !strings.Contains(jobs["publish"].If, "github.event_name == 'push'") {
+		t.Fatal("PR candidate can reach certification or publication")
+	}
 	condition := jobs["certify"].If
 	for _, name := range []string{"archives", "images", "provider-e2e"} {
 		if !strings.Contains(condition, "needs."+name+".result == 'success'") {
@@ -144,6 +147,9 @@ func TestReleaseWorkflowGatesAndSequentialPhases(t *testing.T) {
 		if _, ok := step.With["overwrite"]; ok {
 			t.Fatal("E2E artifact can be replaced")
 		}
+	}
+	if strings.Index(runs, "pr_prerelease.py") < 0 || strings.Index(runs, "pr_prerelease.py") >= strings.Index(runs, "release_e2e.py setup") {
+		t.Fatal("missing PR revalidation before credentials")
 	}
 	positions := []int{strings.Index(runs, "release_e2e.py setup"), strings.Index(runs, "release_e2e.py smoke"), strings.Index(runs, "release_e2e.py matrix"), strings.Index(runs, "release_e2e.py aggregate")}
 	for i, p := range positions {
@@ -338,5 +344,86 @@ func TestStaleOwnershipAfterRecoveryUsesCurrentPositiveControl(t *testing.T) {
 	}
 	if err = store.CheckInvocationCleanup(ctx, run.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPRPreReleaseAuthorizationBindsPlatformEventAndReceipt(t *testing.T) {
+	releaseEnvironment(t)
+	root := t.TempDir()
+	t.Setenv("RUNNER_TEMP", root)
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_REF", "refs/pull/42/merge")
+	t.Setenv("GITHUB_WORKFLOW_REF", "dk-code-factory/agent-workflow/.github/workflows/release.yml@refs/pull/42/merge")
+	t.Setenv("GITHUB_ACTOR", "writer")
+	t.Setenv("GITHUB_TRIGGERING_ACTOR", "maintainer")
+	eventPath := filepath.Join(root, "event.json")
+	t.Setenv("GITHUB_EVENT_PATH", eventPath)
+	const repo = "dk-code-factory/agent-workflow"
+	event := map[string]any{"number": 42, "action": "labeled", "label": map[string]any{"name": "ci:pre-release"},
+		"repository": map[string]any{"full_name": repo}, "sender": map[string]any{"login": "writer"},
+		"pull_request": map[string]any{"number": 42, "state": "open", "labels": []any{map[string]any{"name": "ci:pre-release"}},
+			"head": map[string]any{"sha": strings.Repeat("b", 40), "repo": map[string]any{"full_name": repo}},
+			"base": map[string]any{"sha": strings.Repeat("c", 40), "repo": map[string]any{"full_name": repo}}}}
+	receipt := map[string]any{"kind": "pull_request", "repository": repo, "workflow": ".github/workflows/release.yml",
+		"run_id": "123", "run_attempt": "1", "ref": "refs/pull/42/merge", "candidate": strings.Repeat("a", 40),
+		"pull_request": 42, "head": strings.Repeat("b", 40), "base": strings.Repeat("c", 40), "sender": "writer", "triggering_actor": "maintainer"}
+	write := func(path string, value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(eventPath, event)
+	receiptPath := filepath.Join(root, "pr-pre-release-authorization.json")
+	if authorizeCI(true, "smoke", false) == nil {
+		t.Fatal("missing receipt admitted")
+	}
+	write(receiptPath, receipt)
+	if err := authorizeCI(true, "smoke", false); err != nil {
+		t.Fatal(err)
+	}
+	if authorizeCI(false, "smoke", false) == nil || authorizeCI(true, "publication", true) == nil {
+		t.Fatal("implicit or publication admission")
+	}
+	for _, key := range []string{"GITHUB_ACTIONS", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "forged")
+			if authorizeCI(true, "smoke", false) == nil {
+				t.Fatal("platform mismatch admitted")
+			}
+		})
+	}
+	for _, key := range []string{"run_id", "run_attempt", "candidate", "head", "base", "sender", "triggering_actor", "kind", "repository", "workflow", "ref"} {
+		original := receipt[key]
+		receipt[key] = "forged"
+		write(receiptPath, receipt)
+		if authorizeCI(true, "smoke", false) == nil {
+			t.Fatalf("changed %s receipt admitted", key)
+		}
+		receipt[key] = original
+	}
+	write(receiptPath, receipt)
+	for _, action := range []string{"synchronize", "reopened"} {
+		event["action"] = action
+		write(eventPath, event)
+		if err := authorizeCI(true, "smoke", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event["action"] = "opened"
+	write(eventPath, event)
+	if authorizeCI(true, "smoke", false) == nil {
+		t.Fatal("unsupported event admitted")
+	}
+	event["action"] = "synchronize"
+	pull := event["pull_request"].(map[string]any)
+	pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": "fork/repo"}
+	write(eventPath, event)
+	if authorizeCI(true, "smoke", false) == nil {
+		t.Fatal("fork event admitted")
 	}
 }
