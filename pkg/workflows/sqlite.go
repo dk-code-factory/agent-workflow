@@ -348,7 +348,7 @@ func (s *SQLiteStore) Load(ctx context.Context, id string) (*Run, Snapshot, erro
 	}
 	verifier := s.nativePlanVerifier()
 	if snap.NativePlan != nil && verifier == nil {
-		return nil, snap, fmt.Errorf("native_plan_execution_disabled")
+		return nil, snap, ErrNativePlanExecutionDisabled
 	}
 	if err := s.verifyNativePlan(ctx, id, verifier); err != nil {
 		return nil, snap, err
@@ -393,7 +393,7 @@ func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, ins
 		return nil, snap, err
 	}
 	if snap.NativePlan != nil && !inspectBound {
-		return nil, snap, fmt.Errorf("native_plan_execution_disabled")
+		return nil, snap, ErrNativePlanExecutionDisabled
 	}
 	if snap.Version != 1 && snap.Version != nativePlanSnapshotVersion {
 		return nil, snap, fmt.Errorf("unsupported snapshot version %d", snap.Version)
