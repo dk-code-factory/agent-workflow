@@ -131,10 +131,14 @@ def rows(policy, phase):
 
 def sanitized(record, secrets):
     require(not record.get('error'), 'failed provider scenario; inspect private runner state')
+    invocations = record.get('invocations')
+    require(isinstance(invocations, list) and invocations and all(
+        isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k] for k in ['id', 'provider', 'version'])
+        for row in invocations), 'missing or invalid observed provider identity')
     allowed = ['scenario', 'provider', 'authentication', 'os', 'arch', 'configuration_fingerprint', 'provider_versions',
                'runtime', 'runtime_version', 'image_digest', 'assertions', 'started', 'finished', 'invocations']
     value = {k: record[k] for k in allowed if k in record}
-    value['invocations'] = [{k: r[k] for k in ['id', 'provider', 'version']} for r in record.get('invocations', [])]
+    value['invocations'] = [{k: r[k] for k in ['id', 'provider', 'version']} for r in invocations]
     value['engine'] = {k: record['engine'][k] for k in ['version', 'commit', 'dirty', 'source_fingerprint']}
     # Never upload arbitrary outputs, configuration, diagnostic text, transcripts or paths.
     require(value.get('invocations') and all(re.fullmatch(r'[A-Za-z0-9@_./+ :;(),=\-]{1,240}', v)

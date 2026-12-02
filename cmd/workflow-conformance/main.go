@@ -444,13 +444,9 @@ func run() (resultErr error) {
 			_ = store.Close()
 			return usageErr
 		}
-		for _, u := range usage.Invocations {
-			if version := report.ProviderVersions[u.Provider]; version != "" {
-				if err = addObservation(&report, observedInvocation{u.ID, u.Provider, version}); err != nil {
-					_ = store.Close()
-					return err
-				}
-			}
+		if err = collectWorkerObservations(ctx, store, result.ID, usage, &report); err != nil {
+			_ = store.Close()
+			return err
 		}
 		verified["both_providers_executed"] = observedBothProviders(report.Invocations)
 		workerManager := &workflows.WorkerManager{Store: store}
@@ -647,6 +643,100 @@ func sessionScenario(ctx context.Context, runner *clirunner.Runner, role, driver
 		return err
 	}
 	report.Usage = &usage.Summary
+	return nil
+}
+
+// Public agent tasks retain provider identity in their original worker message
+// even when the action is quarantined and publishes no successful step output.
+func collectWorkerObservations(ctx context.Context, store *workflows.SQLiteStore, run string, usage workflows.UsageReport, report *evidence) error {
+	wanted := map[string]string{}
+	for _, invocation := range usage.Invocations {
+		if invocation.RunID != run {
+			return fmt.Errorf("provider usage belongs to another run")
+		}
+		wanted[invocation.ID] = invocation.Provider
+	}
+	// The private directory can contain earlier runs. Keep only identities
+	// whose original IDs belong to this run, never a provider-wide fallback.
+	observed := report.Invocations
+	report.Invocations = nil
+	report.ProviderVersions = map[string]string{}
+	for _, invocation := range observed {
+		provider, ok := wanted[invocation.ID]
+		if !ok {
+			continue
+		}
+		if provider != invocation.Provider || invocation.Version == "" || invocation.Version == "unavailable" {
+			return fmt.Errorf("journal identity differs from original provider usage")
+		}
+		if prior := report.ProviderVersions[provider]; prior != "" && prior != invocation.Version {
+			return fmt.Errorf("observed invocation changed provider version")
+		}
+		if err := addObservation(report, invocation); err != nil {
+			return err
+		}
+		report.ProviderVersions[provider] = invocation.Version
+	}
+	manager := &workflows.WorkerManager{Store: store}
+	for _, invocation := range usage.Invocations {
+		if invocation.Kind != "worker" {
+			continue
+		}
+		if invocation.RunID != run || invocation.ID == "" || invocation.WorkerID == "" {
+			return fmt.Errorf("worker provider observation is outside the original invocation")
+		}
+		messages, err := manager.Messages(ctx, run, invocation.WorkerID)
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, message := range messages {
+			if message.ID != invocation.ID {
+				continue
+			}
+			if err = observeWorkerInvocation(run, invocation, message, report); err != nil {
+				return err
+			}
+			found = true
+		}
+		if !found {
+			return fmt.Errorf("worker provider observation has no original message")
+		}
+	}
+	return nil
+}
+
+func observeWorkerInvocation(run string, invocation workflows.InvocationUsage, message workflows.WorkerMessage, report *evidence) error {
+	if invocation.RunID != run || invocation.ID == "" || invocation.ID != message.ID || invocation.WorkerID == "" || invocation.WorkerID != message.WorkerID || invocation.Provider == "" {
+		return fmt.Errorf("worker provider observation differs from the original usage invocation")
+	}
+	version := message.Result.ProviderVersion
+	// Owner loss can precede the return from RunTurn. Only the journal entry
+	// for this exact invocation can supply its already negotiated identity.
+	for _, observed := range report.Invocations {
+		if observed.ID == invocation.ID {
+			if observed.Provider != invocation.Provider || version != "" && version != observed.Version {
+				return fmt.Errorf("worker invocation changed observed provider identity")
+			}
+			version = observed.Version
+		}
+	}
+	if version == "" || version == "unavailable" {
+		return fmt.Errorf("worker invocation has no observed provider version")
+	}
+	if provider, _ := message.Result.Outputs["provider"].(string); provider != "" && provider != invocation.Provider {
+		return fmt.Errorf("worker provider observation changed provider")
+	}
+	if outputVersion, _ := message.Result.Outputs["provider_version"].(string); outputVersion != "" && outputVersion != version {
+		return fmt.Errorf("worker provider observation changed provider version")
+	}
+	if prior := report.ProviderVersions[invocation.Provider]; prior != "" && prior != version {
+		return fmt.Errorf("observed invocation changed provider version")
+	}
+	if err := addObservation(report, observedInvocation{invocation.ID, invocation.Provider, version}); err != nil {
+		return err
+	}
+	report.ProviderVersions[invocation.Provider] = version
 	return nil
 }
 

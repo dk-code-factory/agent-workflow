@@ -36,6 +36,47 @@ type observedInvocation struct {
 	Version  string `json:"version"`
 }
 
+// Journal the negotiated identity before RunTurn can deliver the task prompt.
+// The request supplies the exact physical worker-message ID, including turns
+// whose controller is lost before a terminal result can be persisted.
+type observingSessionRunner struct {
+	*clirunner.Runner
+	state string
+}
+
+func (r observingSessionRunner) WithWorkerWorkspace(role, workspace string) (workflows.SessionRunner, error) {
+	scoped, err := r.Runner.WithWorkerWorkspace(role, workspace)
+	if err != nil {
+		return nil, err
+	}
+	return observingSessionRunner{Runner: scoped.(*clirunner.Runner), state: r.state}, nil
+}
+
+func (r observingSessionRunner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit func(workflows.ProviderEvent)) (workflows.SessionResult, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var observationErr error
+	result, err := r.Runner.RunTurn(ctx, req, func(event workflows.ProviderEvent) {
+		if event.Type == "provider_identity" {
+			provider, _ := event.Data["provider"].(string)
+			version, _ := event.Data["provider_version"].(string)
+			expected, _ := r.UsageProvider(req.AgentID, req.Model)
+			if req.InvocationID == "" || provider == "" || provider != expected || version == "" || version == "unavailable" {
+				observationErr = fmt.Errorf("provider identity differs from its original invocation")
+			} else {
+				observationErr = errors.Join(observationErr, saveObservation(r.state, observedInvocation{req.InvocationID, provider, version}))
+			}
+			if observationErr != nil {
+				cancel()
+			}
+		}
+		if emit != nil {
+			emit(event)
+		}
+	})
+	return result, errors.Join(err, observationErr)
+}
+
 func structuredContract() *workflows.AgentOutputContract {
 	return &workflows.AgentOutputContract{Format: "json", Schema: map[string]any{"type": "object", "required": []any{"ok"}, "properties": map[string]any{"ok": map[string]any{"type": "boolean", "const": true}}, "additionalProperties": false}}
 }
@@ -54,12 +95,7 @@ func providerTurn(ctx context.Context, store *workflows.SQLiteStore, runner *cli
 	var out map[string]any
 	var err error
 	if provider == "claude-sdk" {
-		result, callErr := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: req}, func(event workflows.ProviderEvent) {
-			if event.Type == "provider_identity" {
-				version, _ := event.Data["provider_version"].(string)
-				_ = saveObservation(store.Dir, observedInvocation{req.InvocationID, provider, version})
-			}
-		})
+		result, callErr := (observingSessionRunner{Runner: runner, state: store.Dir}).RunTurn(ctx, workflows.SessionRequest{AgentRequest: req}, nil)
 		out, err = result.Outputs, callErr
 		if out == nil {
 			out = map[string]any{}
@@ -148,6 +184,18 @@ func serveFixture(ctx context.Context, root, configuration string) error {
 	}
 	defer store.Close()
 	executor, workers := engine.Executor(cfg, store, root, 1)
+	factory := workers.Factory
+	workers.Factory = func(ctx context.Context, run, role string, requested []string) (workflows.SessionRunner, []string, map[string]string, error) {
+		runner, tools, secrets, err := factory(ctx, run, role, requested)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		native, ok := runner.(*clirunner.Runner)
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("fixture provider factory returned an unsupported runner")
+		}
+		return observingSessionRunner{Runner: native, state: store.Dir}, tools, secrets, nil
+	}
 	executor.Capacity = &workflows.Capacity{Slots: make(chan struct{}, 1)}
 	executor.ApplicationActions, err = fixtureRegistry(store, cfg, root, executor.BindTools, executor.Capacity)
 	if err != nil {
@@ -299,7 +347,16 @@ func saveObservation(state string, value observedInvocation) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, value.ID+".json"), data, 0600)
+	path := filepath.Join(dir, value.ID+".json")
+	if prior, err := os.ReadFile(path); err == nil {
+		if string(prior) != string(data) {
+			return fmt.Errorf("observed invocation changed provider identity")
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
 }
 func collectObservations(root string, report *evidence) error {
 	paths, err := filepath.Glob(filepath.Join(root, ".agent-workflow/conformance-observations/*.json"))
