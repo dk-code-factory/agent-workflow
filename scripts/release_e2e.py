@@ -231,6 +231,16 @@ def aggregate(state, dist, output):
     output.mkdir(parents=True, exist_ok=True)
     (output / 'automated-evidence.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
 
+def cleanup(state):
+    if not state.exists():
+        return
+    # The state is created exclusively by setup, outside the checkout.
+    require(state.resolve().parent == Path(os.environ['RUNNER_TEMP']).resolve() and state.name == 'release-provider-e2e', 'refusing cleanup outside owned runner state')
+    require(json.loads((state / 'owner.json').read_text()) == authorize(), 'refusing cleanup of another run or attempt')
+    require(not any(state.glob('runtime-*')), 'refusing cleanup while disposable runtime state remains; shutdown was not confirmed')
+    subprocess.run(['sudo', 'rm', '-rf', '--', str(state)], check=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=['setup', 'smoke', 'matrix', 'aggregate', 'cleanup'])
@@ -245,11 +255,8 @@ if __name__ == '__main__':
             run_phase(args.state, args.dist, args.phase)
         elif args.phase == 'aggregate':
             aggregate(args.state, args.dist, args.output)
-        elif args.state.exists():
-            # The state is created exclusively by setup, outside the checkout.
-            require(args.state.resolve().parent == Path(os.environ['RUNNER_TEMP']).resolve() and args.state.name == 'release-provider-e2e', 'refusing cleanup outside owned runner state')
-            require(json.loads((args.state / 'owner.json').read_text()) == authorize(), 'refusing cleanup of another run or attempt')
-            subprocess.run(['sudo', 'rm', '-rf', '--', str(args.state)], check=True)
+        else:
+            cleanup(args.state)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         # Subprocess args/output can include private state. Keep diagnostics bounded.
         raise SystemExit('provider E2E blocked: ' + (str(error) if isinstance(error, ValueError) else type(error).__name__))

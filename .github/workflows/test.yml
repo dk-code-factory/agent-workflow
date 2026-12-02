@@ -34,6 +34,11 @@ jobs:
       - run: test "$(go env GOOS)/$(go env GOARCH)" = 'linux/amd64'
       - name: Check complete Go dependency locks before tests and packaging
         run: make go-locks-check
+      - name: Verify disposable Docker and Podman service startup and restart
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman uidmap slirp4netns
+          python3 scripts/release_runtime.py --check docker podman
       - uses: ./.github/actions/native-checks
   prfix-race:
     name: PR-fix race ${{ matrix.shard }}
