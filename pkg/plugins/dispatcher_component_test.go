@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/pkg/clirunner"
 )
 
 func componentVerifiedBuild(t *testing.T) {
@@ -156,6 +157,90 @@ func TestDispatchComponentControlsHoldsInvalidSkillDefaultsAndInputs(t *testing.
 				t.Fatal("default refusal exposed private source/input", err)
 			}
 		})
+	}
+}
+
+func TestDispatchComponentControlsIgnoresUnselectedSkillSources(t *testing.T) {
+	componentVerifiedBuild(t)
+	for _, selectedSkill := range []bool{false, true} {
+		for _, variant := range []string{"foreign-default", "missing-default", "foreign-explicit"} {
+			t.Run(fmt.Sprintf("selected-skill-%t/%s", selectedSkill, variant), func(t *testing.T) {
+				i := componentFixture(t)
+				if selectedSkill {
+					i = componentDefaultSkillFixture(t)
+				}
+				baseline := componentInspect(t, i)
+				if baseline.Status != "controls_admitted" || baseline.Scoped == nil {
+					t.Fatal("positive control failed", baseline)
+				}
+				unused := filepath.Join(t.TempDir(), "foreign-never-read")
+				if variant == "missing-default" {
+					unused = filepath.Join(i.Intent.DerivedRoot, "missing-unused-skill")
+				}
+				for _, root := range []string{i.Intent.Scope.OriginalRoot, i.Intent.DerivedRoot} {
+					name := filepath.Join(root, i.Component)
+					raw, err := os.ReadFile(name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					declaration := fmt.Sprintf("inputs: {unused_skill: {type: skill, default: {directory: %q}}, ", unused)
+					put(t, root, i.Component, strings.Replace(string(raw), "inputs: {", declaration, 1))
+				}
+				if variant == "foreign-explicit" {
+					i.Inputs["unused_skill"] = map[string]any{"directory": unused}
+				}
+				a, err := Capture(i.Intent.Scope.OriginalRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := Capture(i.Intent.DerivedRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i.Intent.Scope.OriginalDigest, i.Intent.DerivedDigest = a.Digest(), b.Digest()
+				i.OriginalComponentFileSHA256, i.DerivedComponentFileSHA256 = componentFileSHA(a, i.Component), componentFileSHA(b, i.Component)
+				actual := componentInspect(t, i)
+				if actual.Status != "controls_admitted" || actual.Scoped == nil || actual.Scoped.Identity != baseline.Scoped.Identity || actual.Identity == baseline.Identity {
+					t.Fatal("unused skill changed relevant controls or disappeared from full provenance", baseline, actual)
+				}
+				encoded, _ := json.Marshal(actual)
+				if strings.Contains(string(encoded), unused) {
+					t.Fatal("unused source reference escaped")
+				}
+				if _, err := os.Stat(filepath.Join(i.Intent.Scope.Workspace, ".agent-workflow")); !os.IsNotExist(err) {
+					t.Fatal("irrelevant source inspection opened state", err)
+				}
+			})
+		}
+	}
+}
+
+func TestDispatchComponentControlsProofDomainsFailExactComparison(t *testing.T) {
+	componentVerifiedBuild(t)
+	i := componentFixture(t)
+	proof := componentInspect(t, i)
+	entry, _ := entryPureFixture(t)
+	// This separate captured workflow has complete real inputs, so the control
+	// passes comparison with the actual independently inspected pure identity.
+	entry.Intent.Inputs = map[string]any{"request": "complete task"}
+	bound := DispatchWorkflowIntent{Intent: entry.Intent}.BoundIntent()
+	request, _, err := CaptureDispatchPlan(t.Context(), bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := clirunner.InspectPlan(t.Context(), request)
+	if !report.Bound || report.Identity == "" {
+		t.Fatal("independent exact comparison control was not bound", report)
+	}
+	bound.ExpectedPureIdentity = report.Identity
+	if err := CompareDispatchPureIdentity(bound, report); err != nil {
+		t.Fatal("matching actual pure identity failed", err)
+	}
+	for _, domain := range []string{proof.Identity, proof.Scoped.Identity} {
+		bound.ExpectedPureIdentity = domain
+		if err := CompareDispatchPureIdentity(bound, report); err == nil || err.Error() != "dispatcher pure plan identity differs" {
+			t.Fatal("component identity bypassed exact pure comparison", err)
+		}
 	}
 }
 

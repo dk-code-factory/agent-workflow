@@ -1,8 +1,11 @@
 package workflows
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"testing"
+	"testing/synctest"
 )
 
 func TestNativeComponentControlsDetachesReturnedSourcesAndRestores(t *testing.T) {
@@ -35,5 +38,36 @@ func TestNativeComponentControlsDetachesReturnedSourcesAndRestores(t *testing.T)
 		if err != nil || !reflect.DeepEqual(manifest, again.Sources) || again.Tasks[0].Definition.Bytes == "caller-mutated" {
 			t.Fatal("component reinspection retained caller mutation", again, err)
 		}
+	}
+}
+
+func TestNativeComponentControlsPreservesActualProducerInterruption(t *testing.T) {
+	for _, kind := range []string{"cancel", "deadline"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				capture, err := CaptureNativePlan(t.Context(), capturedClosureFixture())
+				if err != nil {
+					t.Fatal(err)
+				}
+				selected := NativeComponentSelection{Workflow: "workflows/reuse.yml", Job: "review", Step: 1, Classification: "nonsecret"}
+				if plan, err := capture.InspectComponentControls(t.Context(), "workflows/main.yml", selected); err != nil || plan.Tasks[0].Definition == nil {
+					t.Fatal("fresh producer control failed", plan, err)
+				}
+				// Reuse the retained-producer regression's instrumentation: end a
+				// real context only when the actual catalog renderer checks it.
+				ctx := nativePlanProducerEndingContext(t, kind, []string{"renderNativePlanValue", "nativePlanTaskMode"}, 1)
+				plan, err := capture.InspectComponentControls(ctx, "workflows/main.yml", selected)
+				want := context.Canceled
+				if kind == "deadline" {
+					want = context.DeadlineExceeded
+				}
+				if ctx.hits != 1 || !errors.Is(ctx.Context.Err(), want) || !errors.Is(err, want) || plan != nil {
+					t.Fatal("actual catalog producer interruption was converted into task diagnostic", ctx.hits, ctx.Context.Err(), plan, err)
+				}
+				if again, err := capture.InspectComponentControls(t.Context(), "workflows/main.yml", selected); err != nil || again.Tasks[0].Definition == nil {
+					t.Fatal("fresh retry after pure interruption failed", again, err)
+				}
+			})
+		})
 	}
 }

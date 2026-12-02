@@ -149,6 +149,9 @@ func (c *NativePlanCapture) InspectComponentControls(ctx context.Context, entry 
 	}
 	m.validation = validation
 	task := nativePlanTaskMode(w, c.files, ref, step, inputs, m, true)
+	if m.interruption != nil {
+		return nil, m.interruption
+	}
 	task.Coordinate = coordinate
 	if task.Reason == "" && step.With["skill"] != nil {
 		sources, err := capturedOwnedPlanSkills(ctx, w, inputs, c.sources, owned)

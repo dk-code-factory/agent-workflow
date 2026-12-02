@@ -128,12 +128,8 @@ func componentFileSHA(p *CapturedPackage, ref string) string {
 
 // Component skill directories must already be in the selected captured package.
 // Resolve reference spelling without opening any external path or credential.
-func componentSkillSources(ctx context.Context, p *CapturedPackage, root, ref, classification string, inputs map[string]any) ([]workflows.NativePlanSkill, error) {
+func componentSkillSources(ctx context.Context, p *CapturedPackage, root, ref, jobName string, position int, classification string, inputs map[string]any) ([]workflows.NativePlanSkill, error) {
 	raw, err := p.ReadFile(ref)
-	if err != nil {
-		return nil, err
-	}
-	inputs, err = workflows.ResolveNativeComponentInputs(ctx, raw, classification, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -141,31 +137,46 @@ func componentSkillSources(ctx context.Context, p *CapturedPackage, root, ref, c
 	if err != nil {
 		return nil, err
 	}
-	var selected []workflows.NativePlanSkill
-	if w.On.WorkflowCall == nil {
+	job, ok := w.Jobs[jobName]
+	if !ok || position < 1 || position > len(job.Steps) {
+		return nil, nil // The component inspector owns coordinate diagnostics.
+	}
+	value := job.Steps[position-1].With["skill"]
+	if value == nil {
 		return nil, nil
 	}
-	for name, spec := range w.On.WorkflowCall.Inputs {
-		if spec.Type != "skill" || inputs[name] == nil {
-			continue
-		}
-		var source workflows.SkillReference
-		encoded, _ := json.Marshal(inputs[name])
-		if json.Unmarshal(encoded, &source) != nil || source.Directory == "" || source.Package != nil || !filepath.IsAbs(source.Directory) || filepath.Clean(source.Directory) != source.Directory {
-			return nil, fmt.Errorf("invalid_component_skill_source")
-		}
-		prefix, err := filepath.Rel(root, source.Directory)
-		prefix = filepath.ToSlash(prefix)
-		if err != nil || prefix == "." || prefix == ".." || strings.HasPrefix(prefix, "../") || strings.Contains(prefix, "\\") {
-			return nil, fmt.Errorf("foreign_component_skill_source")
-		}
-		f, ok := p.files[prefix]
-		if !ok || !f.mode.IsDir() {
-			return nil, fmt.Errorf("missing_component_skill_source")
-		}
-		selected = append(selected, workflows.NativePlanSkill{Input: name, Prefix: prefix})
+	selection, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("invalid_component_skill_selection")
 	}
-	return selected, nil
+	name, ok := selection["input"].(string)
+	if !ok || w.On.WorkflowCall == nil || w.On.WorkflowCall.Inputs[name].Type != "skill" {
+		return nil, fmt.Errorf("invalid_component_skill_selection")
+	}
+	inputs, err = workflows.ResolveNativeComponentInputs(ctx, raw, classification, inputs)
+	if err != nil {
+		return nil, err
+	}
+	// Only the actual selected step's declared skill source is relevant. Other
+	// defaults may belong to different tasks and grant no source-read authority.
+	if inputs[name] == nil {
+		return nil, nil
+	}
+	var source workflows.SkillReference
+	encoded, _ := json.Marshal(inputs[name])
+	if json.Unmarshal(encoded, &source) != nil || source.Directory == "" || source.Package != nil || !filepath.IsAbs(source.Directory) || filepath.Clean(source.Directory) != source.Directory {
+		return nil, fmt.Errorf("invalid_component_skill_source")
+	}
+	prefix, err := filepath.Rel(root, source.Directory)
+	prefix = filepath.ToSlash(prefix)
+	if err != nil || prefix == "." || prefix == ".." || strings.HasPrefix(prefix, "../") || strings.Contains(prefix, "\\") {
+		return nil, fmt.Errorf("foreign_component_skill_source")
+	}
+	f, ok := p.files[prefix]
+	if !ok || !f.mode.IsDir() {
+		return nil, fmt.Errorf("missing_component_skill_source")
+	}
+	return []workflows.NativePlanSkill{{Input: name, Prefix: prefix}}, nil
 }
 
 func InspectDispatchComponentControls(ctx context.Context, i DispatchComponentIntent) (*DispatchComponentEvidence, error) {
@@ -215,7 +226,7 @@ func InspectDispatchComponentControls(ctx context.Context, i DispatchComponentIn
 	if err != nil {
 		return nil, fmt.Errorf("component_workspace_capture_failed")
 	}
-	skills, err := componentSkillSources(ctx, derived, i.Intent.DerivedRoot, ref, i.InputsClassification, i.Inputs)
+	skills, err := componentSkillSources(ctx, derived, i.Intent.DerivedRoot, ref, i.Job, i.Step, i.InputsClassification, i.Inputs)
 	if err != nil {
 		return nil, err
 	}
