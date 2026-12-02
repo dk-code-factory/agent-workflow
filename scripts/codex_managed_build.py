@@ -191,11 +191,12 @@ def group_members(group):
         if not directory.name.isdecimal():
             continue
         try:
-            fields = (directory / "stat").read_text().rsplit(")", 1)[1].split()
+            # Linux process names may contain arbitrary bytes, including non-UTF-8.
+            fields = (directory / "stat").read_bytes().rsplit(b")", 1)[1].split()
         except (FileNotFoundError, ProcessLookupError):
             continue
         if int(fields[2]) == group:
-            members.append({"pid": int(directory.name), "state": fields[0]})
+            members.append({"pid": int(directory.name), "state": fields[0].decode("ascii")})
     return members
 
 
