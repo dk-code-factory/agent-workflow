@@ -34,6 +34,8 @@ def pages(path, field):
 def configure(name, reviewer=None, allow_pr=False):
     path = 'repos/' + REPO + '/environments/' + quote(name, safe='')
     current = api('GET', path, missing=True) or {}
+    if allow_pr and current.get('deployment_branch_policy') != {'protected_branches': False, 'custom_branch_policies': True}:
+        raise ValueError('PR migration requires existing custom deployment policies; reconcile the environment explicitly')
     rules = current.get('protection_rules', [])
     # Custom protection rules are not overwritten by the environment PUT API.
     body = {'deployment_branch_policy': {'protected_branches': False, 'custom_branch_policies': True},
@@ -57,6 +59,8 @@ def configure(name, reviewer=None, allow_pr=False):
         allowed.add(pr_policy)
     if allow_pr and name != 'pre-release':
         raise ValueError('PR policies are only supported on pre-release')
+    if allow_pr and ('tag', 'v*') not in {(r.get('type'), r['name']) for r in existing}:
+        raise ValueError('PR migration requires the existing v* tag policy; reconcile the environment explicitly')
     if any((r.get('type'), r['name']) not in allowed for r in existing):
         raise ValueError(name + ' has unrelated deployment policies; reconcile them explicitly before setup')
     api('PUT', path, body)

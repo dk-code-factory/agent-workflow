@@ -162,8 +162,9 @@ python3 scripts/release-environments.py --apply --allow-pr-pre-release
 ```
 
 This adds only the branch rule `refs/pull/*/merge` alongside the existing `v*`
-tag rule on `pre-release`. Existing reviewers, self-review policy, timers, admin
-bypass preference, custom
+tag rule on `pre-release`. Migration requires the existing custom deployment-policy
+mode and `v*` rule; reconcile other modes or policies explicitly before enabling it.
+Existing reviewers, self-review policy, timers, admin bypass preference, custom
 protection rules and credentials are preserved. GitHub documents the PR merge
 branch rule in [deployment branch restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
 The flag does not change `release-certification`, which remains tag-only.

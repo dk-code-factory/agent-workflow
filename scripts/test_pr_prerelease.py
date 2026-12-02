@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import tempfile
@@ -79,14 +80,31 @@ class PRPrereleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             event_path = Path(directory) / 'event.json'
             event_path.write_text(json.dumps(self.event))
-            with patch.dict(os.environ, dict(self.env, GITHUB_EVENT_PATH=str(event_path)), clear=True), patch.object(pr, 'api', side_effect=ValueError('revoked')), patch.object(e2e, 'credentials') as credentials:
+            with patch.dict(os.environ, dict(self.env, GITHUB_EVENT_PATH=str(event_path), RUNNER_TEMP=directory), clear=True), patch.object(pr, 'api', side_effect=ValueError('revoked')) as admission, patch.object(e2e, 'credentials') as credentials:
                 with self.assertRaises(ValueError):
                     e2e.setup(Path(directory) / 'state', Path(directory) / 'dist')
                 credentials.assert_not_called()
-                self.assertEqual(e2e.authorize(fresh=False)['kind'], 'pull_request')
+                state = Path(directory) / 'release-provider-e2e'
+                state.mkdir()
+                (state / 'owner.json').write_text(json.dumps(pr.identity(self.env, self.event)))
+                (state / 'credential').write_text('private-owned-credential')
+                unrelated = Path(directory) / 'unrelated'
+                unrelated.write_text('preserve')
+                def remove_owned(command, **kwargs):
+                    self.assertEqual(command, ['sudo', 'rm', '-rf', '--', str(state)])
+                    self.assertEqual(kwargs, {'check': True})
+                    self.assertEqual((state / 'credential').read_text(), 'private-owned-credential')
+                    shutil.rmtree(state)
+                admission.reset_mock()
+                with patch.object(e2e.subprocess, 'run', side_effect=remove_owned) as remove:
+                    e2e.cleanup(state)
+                remove.assert_called_once()
+                admission.assert_not_called()
+                self.assertFalse(state.exists())
+                self.assertEqual(unrelated.read_text(), 'preserve')
 
     def test_environment_migration_preserves_protection_and_is_explicit(self):
-        current = {'can_admins_bypass': False, 'deployment_branch_policy': {'custom_branch_policies': True},
+        current = {'can_admins_bypass': False, 'deployment_branch_policy': {'protected_branches': False, 'custom_branch_policies': True},
                    'protection_rules': [{'type': 'required_reviewers', 'prevent_self_review': True, 'reviewers': [{'type': 'Team', 'reviewer': {'id': 7}}]},
                                         {'type': 'wait_timer', 'wait_timer': 5}, {'type': 'custom', 'id': 8}]}
         policies = [{'name': 'v*', 'type': 'tag'}]
@@ -99,6 +117,7 @@ class PRPrereleaseTests(unittest.TestCase):
         with patch.object(environments, 'api', side_effect=api):
             environments.configure('pre-release')
             self.assertFalse(any(m == 'POST' for m, p, d in calls))
+            calls.clear()
             environments.configure('pre-release', allow_pr=True)
             body = next(d for m, p, d in calls if m == 'PUT')
             self.assertEqual(body['reviewers'], [{'type': 'Team', 'id': 7}])
@@ -116,6 +135,27 @@ class PRPrereleaseTests(unittest.TestCase):
             policies.append({'name': 'refs/pull/*/merge', 'type': 'branch'})
             with self.assertRaises(ValueError):
                 environments.configure('release-certification')
+
+    def test_pr_migration_requires_existing_custom_vtag_policies_before_mutation(self):
+        custom = {'protected_branches': False, 'custom_branch_policies': True}
+        cases = [
+            ({'deployment_branch_policy': {'protected_branches': True, 'custom_branch_policies': False}}, []),
+            ({}, []), ({'deployment_branch_policy': None}, []),
+            ({'deployment_branch_policy': {'protected_branches': False, 'custom_branch_policies': False}}, []),
+            ({'deployment_branch_policy': custom}, []),
+            ({'deployment_branch_policy': custom}, [{'name': 'refs/pull/*/merge', 'type': 'branch'}]),
+            ({'deployment_branch_policy': custom}, [{'name': 'v*', 'type': 'tag'}, {'name': 'main', 'type': 'branch'}]),
+        ]
+        for current, policies in cases:
+            calls = []
+            def api(method, path, data=None, **kwargs):
+                calls.append(method)
+                return {'branch_policies': policies} if 'deployment-branch-policies' in path else current
+            with self.subTest(current=current, policies=policies), patch.object(environments, 'api', side_effect=api):
+                with self.assertRaises(ValueError):
+                    environments.configure('pre-release', allow_pr=True)
+                self.assertTrue(calls)
+                self.assertTrue(all(method == 'GET' for method in calls))
 
     def test_migration_entry_only_changes_pr_environment_without_secret_or_certification_setup(self):
         with patch('sys.argv', ['release-environments.py', '--apply', '--allow-pr-pre-release']), \
