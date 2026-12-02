@@ -298,20 +298,21 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 	}
 	*remaining -= 32
 	if v.CanInterface() {
-		_, bundleValue := v.Interface().(AssetBundle)
-		_, bundlePointer := v.Interface().(*AssetBundle)
+		interfaceValue := v.Interface()
+		_, bundleValue := interfaceValue.(AssetBundle)
+		_, bundlePointer := interfaceValue.(*AssetBundle)
 
-		if value, ok := v.Interface().(AssetBundle); ok && value.nativePlanAssets != nil {
+		if value, ok := interfaceValue.(AssetBundle); ok && value.nativePlanAssets != nil {
 			return false
 		}
-		if value, ok := v.Interface().(*AssetBundle); ok && value != nil && value.nativePlanAssets != nil {
+		if value, ok := interfaceValue.(*AssetBundle); ok && value != nil && value.nativePlanAssets != nil {
 			return false
 		}
-		if _, ok := v.Interface().(json.RawMessage); !ok && !bundleValue && !bundlePointer {
-			if _, custom := v.Interface().(json.Marshaler); custom {
+		if _, ok := interfaceValue.(json.RawMessage); !ok && !bundleValue && !bundlePointer {
+			if _, custom := interfaceValue.(json.Marshaler); custom {
 				return false
 			}
-			if _, custom := v.Interface().(encoding.TextMarshaler); custom {
+			if _, custom := interfaceValue.(encoding.TextMarshaler); custom {
 				return false
 			}
 		}
