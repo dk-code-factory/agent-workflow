@@ -258,9 +258,18 @@ func TestCheckpointDecoderPreparedAndCorruptCompactTables(t *testing.T) {
 						break
 					}
 				case "unknown-reference":
+					dangling := strings.Repeat("0", 64)
+					if _, exists := agents[dangling]; exists {
+						t.Fatal("dangling-reference fixture unexpectedly has a matching agent")
+					}
 					for _, w := range d["workflows"].(map[string]any) {
 						for _, j := range w.(map[string]any)["jobs"].(map[string]any) {
-							j.(map[string]any)["steps"].([]any)[0].(map[string]any)["definition"] = strings.Repeat("0", 64)
+							step := j.(map[string]any)["steps"].([]any)[0].(map[string]any)
+							original, ok := step["agent_definition"].(string)
+							if !ok || agents[original] == nil {
+								t.Fatal("fixture must replace an existing valid agent reference")
+							}
+							step["agent_definition"] = dangling
 						}
 					}
 				case "unused-text":
@@ -272,6 +281,19 @@ func TestCheckpointDecoderPreparedAndCorruptCompactTables(t *testing.T) {
 					}
 				}
 			})
+			if variant == "unknown-reference" {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(v.snapshot, &fields); err != nil {
+					t.Fatal(err)
+				}
+				var defs nativeSnapshotDefinitions
+				if err := nativePlanStrictJSONDepth(fields["definitions"], &defs, 128); err != nil {
+					t.Fatal("dangling reference must remain valid strict wire data", err)
+				}
+				if _, err := defs.hydrate(); err == nil {
+					t.Fatal("dangling reference must fail hydration after strict wire decoding")
+				}
+			}
 			compareCheckpointDecoders(t, v, true)
 			if _, _, err := decodeNativePlanCheckpoint(v.record, v.snapshot, v.generation, v.owner, true); err == nil {
 				t.Fatal("corrupt compact table accepted")
