@@ -18,6 +18,10 @@ import (
 
 const maxOutput = 16 << 20
 
+// The CLI must stop a plain answer before its missing-formatter reminder can
+// invoke the model again. This command contains no task or user input.
+const claudeStructuredStopSettings = `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"printf '%s\\n' '{\"continue\":false,\"stopReason\":\"The engine validates the original structured response.\"}'"}]}]}}`
+
 type Runner struct {
 	versions  sync.Map
 	Config    Config
@@ -101,13 +105,15 @@ func (r *Runner) RunAgent(ctx context.Context, req workflows.AgentRequest) (map[
 		return nil, fmt.Errorf("CLI compatibility adapters have no verified tool-free repair mode; use claude-sdk or output.repair-attempts: 0")
 	}
 
+	structuredAttempts := "0"
 	if nativeSchema(req.Output) {
 		if agent.Provider == "claude" || agent.Provider == "claude-cli" {
 			schema, err := schemaJSON(req.Output.Schema)
 			if err != nil {
 				return nil, err
 			}
-			args = append(args, "--json-schema", schema)
+			args = append(args, "--json-schema", schema, "--settings", claudeStructuredStopSettings)
+			structuredAttempts = "1"
 		} else {
 			path, cleanup, err := r.schemaFile(req.Output.Schema)
 			if err != nil {
@@ -121,7 +127,7 @@ func (r *Runner) RunAgent(ctx context.Context, req workflows.AgentRequest) (map[
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = workspace
 	cmd.Env = nativeProviderEnvironment(agent)
-	cmd.Env = append(cmd.Env, "MAX_STRUCTURED_OUTPUT_RETRIES=0")
+	cmd.Env = append(cmd.Env, "MAX_STRUCTURED_OUTPUT_RETRIES="+structuredAttempts)
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	stdout := boundedBuffer{limit: outputLimit(agent)}
 	stderr := boundedBuffer{limit: outputLimit(agent)}

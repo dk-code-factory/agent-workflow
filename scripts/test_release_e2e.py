@@ -92,6 +92,17 @@ class CertificationTests(unittest.TestCase):
         record = next(r for r in self.report['records'] if r['provider'] == 'claude-cli')
         self.assertEqual(e2e.sanitized(record, [])['provider_versions']['claude-cli'], '2.1.323 (Claude Code)')
 
+    def test_sanitization_rejects_absent_or_malformed_invocation_identity(self):
+        for invocations in [None, [], {}, [None], [{}], [{'id': 'original', 'provider': 'claude-sdk', 'version': ''}]]:
+            record = copy.deepcopy(self.report['records'][0])
+            record['invocations'] = invocations
+            with self.subTest(invocations=invocations), self.assertRaisesRegex(ValueError, 'observed provider identity'):
+                e2e.sanitized(record, [])
+        record = copy.deepcopy(self.report['records'][0])
+        del record['invocations']
+        with self.assertRaisesRegex(ValueError, 'observed provider identity'):
+            e2e.sanitized(record, [])
+
 class SetupTests(unittest.TestCase):
     def test_private_write_is_exclusive_and_private_with_permissive_umask(self):
         with tempfile.TemporaryDirectory() as directory:

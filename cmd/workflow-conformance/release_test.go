@@ -302,6 +302,16 @@ for await(const line of readline.createInterface({input:process.stdin})){
 	if err = store.CheckInvocationCleanup(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
+	report := evidence{ProviderVersions: map[string]string{}}
+	if err = collectObservations(root, &report); err != nil {
+		t.Fatal(err)
+	}
+	if err = collectWorkerObservations(ctx, store, run.ID, usage, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Invocations) != 3 || report.ProviderVersions["claude-sdk"] != "claude-agent-sdk@0.3.332" {
+		t.Fatalf("missing original successful worker identities: %+v", report)
+	}
 }
 
 func TestStaleOwnershipAfterRecoveryUsesCurrentPositiveControl(t *testing.T) {
