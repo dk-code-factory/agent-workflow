@@ -1,6 +1,7 @@
 package prfix
 
 import (
+	"flag"
 	"os"
 	"os/exec"
 	"regexp"
@@ -17,7 +18,7 @@ import (
 func isolatedRecoveryFixture(t *testing.T) bool {
 	t.Helper()
 	const variable = "AW_PRFIX_ISOLATED_RECOVERY"
-	if os.Getenv(variable) == t.Name() {
+	if os.Getenv(variable) == t.Name() || recoveryFixtureNeedsInProcess() {
 		return false
 	}
 	t.Parallel()
@@ -40,4 +41,42 @@ func isolatedRecoveryFixture(t *testing.T) bool {
 	}
 	t.Logf("%s", output)
 	return true
+}
+
+// Keep focused subtest selection, coverage and profiling on the original test
+// process. Their filters and output files belong to the invoking Go command.
+func recoveryFixtureNeedsInProcess() bool {
+	if strings.Contains(flag.Lookup("test.run").Value.String(), "/") || testing.Short() {
+		return true
+	}
+	for _, name := range []string{"test.cpuprofile", "test.memprofile", "test.blockprofile", "test.mutexprofile", "test.trace", "test.coverprofile", "test.gocoverdir"} {
+		if value := flag.Lookup(name); value != nil && value.Value.String() != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRecoveryFixturePreservesFocusedSelectionAndProfiles(t *testing.T) {
+	for _, item := range []struct{ name, value string }{
+		{"test.run", "TestRecovery/case"},
+		{"test.cpuprofile", "fixture.cpu"},
+		{"test.memprofile", "fixture.memory"},
+		{"test.short", "true"},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			original := flag.Lookup(item.name).Value.String()
+			if err := flag.Set(item.name, item.value); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := flag.Set(item.name, original); err != nil {
+					t.Error(err)
+				}
+			})
+			if !recoveryFixtureNeedsInProcess() {
+				t.Fatal("test selection or profile would be lost in a child")
+			}
+		})
+	}
 }
