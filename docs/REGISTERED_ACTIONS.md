@@ -103,7 +103,10 @@ Cancellation or deadline expiry during read-only binding, checkpoint or retained
 native-plan verification preserves the interruption. It does not establish
 evidence drift or require a new run on its own. This exemption applies only
 when every error cause is cancellation or a deadline; a joined contract,
-binding, storage or integrity failure still requires attention. Once a mutation
+binding, storage or integrity failure still requires attention. This includes
+schema-materialization interruptions and retains already observed nonpending
+task denials when inspection is later interrupted. Pending unknowns alone do
+not become integrity failures. Once a mutation
 handler starts, interruption continues to leave its effect uncertain and never
 authorizes resending it without reconciliation.
 

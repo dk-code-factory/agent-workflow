@@ -179,6 +179,15 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 	envelope := len(envelopes) > 0 && envelopes[0]
 	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	budget := MaxHelperFiles
+	var observedDenial error
+	appendTask := func(task NativePlanTask) {
+		result.Tasks = append(result.Tasks, task)
+		// A pending value is unknown, not a known integrity failure. A string
+		// diagnostic produced by this inspection's interruption is not one either.
+		if observedDenial == nil && task.Reason != "" && !task.Pending && materialization.interruption == nil {
+			observedDenial = fmt.Errorf("%s", task.Reason)
+		}
+	}
 	var calls func(string, string, int, string, map[string]any, map[string]any) error
 	calls = func(ref, ancestry string, parent int, jobID string, inputs, supplied map[string]any) error {
 		if err := ctx.Err(); err != nil {
@@ -224,7 +233,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				// Entry static bindings retain their existing support; a called
 				// workflow cannot introduce another step-definition binding scope.
 				if ref != entry && step.Reuse != nil && reason == "" {
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: "unresolved_step_occurrence"})
+					appendTask(NativePlanTask{Coordinate: position, Reason: "unresolved_step_occurrence"})
 					continue
 				}
 				if !envelope && step.If != "" && step.Uses != "agent/run" {
@@ -232,10 +241,10 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					if unsupported == "" {
 						unsupported = "unresolved_step_occurrence"
 					}
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: unsupported})
+					appendTask(NativePlanTask{Coordinate: position, Reason: unsupported})
 				}
 				if step.Conversation != nil {
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: "unresolved_conversation"})
+					appendTask(NativePlanTask{Coordinate: position, Reason: "unresolved_conversation"})
 				}
 				if handler != "" {
 					if reason == "" && step.Uses == "agent/run" && step.With["input"] == nil {
@@ -275,6 +284,9 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 							task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, inputs, workspace, result.skillProjections, skillText)
 						}
 						if err != nil {
+							if contextfailure.InterruptionOnly(err) {
+								return err
+							}
 							task.Reason = err.Error()
 						} else {
 							task.SkillBinding = nativePlanSkillBindingID(task.Skill.Binding)
@@ -286,7 +298,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 							task.Reason, task.Pending = "unresolved_condition", true
 						}
 					}
-					result.Tasks = append(result.Tasks, task)
+					appendTask(task)
 				}
 				for j, children := range [][]Step{step.Parallel, step.Sequence, step.OnResult, step.OnComplete, step.OnIncomplete, step.OnError, step.OnFailure, step.Finally} {
 					kind := []string{"", "", "onResult", "onComplete", "onIncomplete", "onError", "onFailure", "finally"}[j]
@@ -305,7 +317,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 			job := w.Jobs[id]
 			coordinate := ancestry + "/jobs/" + id
 			if !envelope && (job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Container != nil) {
-				result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: "unresolved_job_occurrence"})
+				appendTask(NativePlanTask{Coordinate: coordinate, Reason: "unresolved_job_occurrence"})
 				continue
 			}
 			if envelope && job.Container != nil {
@@ -338,7 +350,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					if errors.Is(err, errNativePlanInputMaterializationLimit) {
 						reason = errNativePlanInputMaterializationLimit.Error()
 					}
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason, Pending: envelope && reason == "unresolved_occurrence_inputs"})
+					appendTask(NativePlanTask{Coordinate: coordinate, Reason: reason, Pending: envelope && reason == "unresolved_occurrence_inputs"})
 					continue
 				}
 				start := len(result.Tasks)
@@ -360,10 +372,10 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		return nil
 	}
 	if err := calls(entry, entry, -1, "", entryInputs, suppliedInputs); err != nil {
-		return nil, err
+		return nil, errors.Join(observedDenial, err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, errors.Join(observedDenial, err)
 	}
 	return result, nil
 }

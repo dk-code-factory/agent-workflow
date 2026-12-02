@@ -181,7 +181,26 @@ func TestNativePlanOutputWeightPreservesInterruptionDuringTraversal(t *testing.T
 		t.Fatal("interrupted schema became a materialization limit", counted.checks, err)
 	}
 	// A real budget failure stays a budget failure even when the context then ends.
-	if _, err := nativePlanOutputWeightChecked(t.Context(), values, 1); err != errNativePlanMaterializationLimit {
-		t.Fatal("budget denial changed", err)
+	budgetCtx, budgetCancel := context.WithCancel(t.Context())
+	defer budgetCancel()
+	// The check sees a live context, then cancellation races the budget check.
+	// Any post-failure ctx.Err substitution would incorrectly change the denial.
+	budgetCheck := &nativePlanBudgetEndingContext{Context: budgetCtx, cancel: budgetCancel}
+	if _, err := nativePlanOutputWeightChecked(budgetCheck, values, 1); err != errNativePlanMaterializationLimit || budgetCtx.Err() != context.Canceled || budgetCheck.checks != 1 {
+		t.Fatal("budget denial changed despite actual cancellation", budgetCheck.checks, budgetCtx.Err(), err)
 	}
+}
+
+// Return the state observed before cancellation, as a racing real check may do.
+type nativePlanBudgetEndingContext struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *nativePlanBudgetEndingContext) Err() error {
+	c.checks++
+	err := c.Context.Err()
+	c.cancel()
+	return err
 }

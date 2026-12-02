@@ -61,6 +61,9 @@ func (v *nativePlanValidation) step(w *Workflow, step Step) error {
 		return fmt.Errorf("invalid output contract")
 	}
 	if reason != "" {
+		if v.materialization.interruption != nil {
+			return v.materialization.interruption
+		}
 		if step.Uses != "agent/run" {
 			return errNativePlanMaterializationLimit
 		}
@@ -155,6 +158,9 @@ func (v *nativePlanValidation) protocol(w *Workflow, job string, step Step) erro
 		output := map[string]any{"format": "json", "schema": raw}
 		cost, reason := v.materialization.outputWeight(w, output)
 		if reason != "" {
+			if v.materialization.interruption != nil {
+				return v.materialization.interruption
+			}
 			return errNativePlanMaterializationLimit
 		}
 		// This parser differs from agent output parsing, so use a distinct key.
