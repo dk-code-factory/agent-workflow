@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the distribution worker's native tools and pinned SDK offline."""
+"""Exercise the CI fixture's native tools and pinned SDK offline."""
 import argparse
 import json
 import os
@@ -54,7 +54,12 @@ def main():
 
         run(['--entrypoint', '/bin/sh', args.image, '-ec',
              'test "$(go env GOVERSION)" = "' + pins['go_toolchain'] + '"; '
-             'test "$(npm --version)" = "' + pins['npm_cli'] + '"; '
+             'for tool in npm npx yarn yarnpkg; do '
+             'if command -v "$tool" >/dev/null 2>&1; then exit 1; fi; '
+             'test ! -e "/usr/local/bin/$tool"; test ! -L "/usr/local/bin/$tool"; done; '
+             'test ! -e /usr/local/lib/node_modules/npm; test ! -L /usr/local/lib/node_modules/npm; '
+             'test ! -e /usr/local/lib/node_modules/npm/node_modules/tar/package.json; '
+             'for path in /opt/yarn-*; do test ! -e "$path"; test ! -L "$path"; done; '
              'test "$(codex --version)" = "codex-cli ' + pins['codex_cli'] + '"; '
              'node --version; git --version; bash --version; test "$(go env CGO_ENABLED)" = 0'])
         run(['--env', 'AGENT_WORKFLOW_SDK_TEST=1', '--volume', str(fixture) + ':/verification:ro',

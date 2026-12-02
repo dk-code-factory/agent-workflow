@@ -29,19 +29,19 @@ RUN case "$TARGETARCH" in amd64) cpu=x64;; arm64) cpu=arm64;; *) exit 1;; esac; 
 
 FROM ${GO_IMAGE} AS go-runtime
 FROM ${NODE_IMAGE}
+# CI needs the installed provider clients, not their build-time package manager.
 COPY images/alpine-runtime-packages.txt /tmp/runtime-packages.txt
 RUN xargs apk add --no-cache --upgrade < /tmp/runtime-packages.txt && \
     awk -F: '$1 == "P" { package = $2 } $1 == "V" { print package "=" $2 }' /lib/apk/db/installed | sort > /tmp/installed-packages.txt && \
     sort /tmp/runtime-packages.txt > /tmp/expected-packages.txt && \
     cmp /tmp/installed-packages.txt /tmp/expected-packages.txt && \
     rm /tmp/runtime-packages.txt /tmp/installed-packages.txt /tmp/expected-packages.txt && \
-    rm -rf /usr/local/lib/node_modules/npm /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
-COPY --from=dependencies /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+    rm -rf /usr/local/lib/node_modules/npm /opt/yarn-* \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg
 LABEL agent-workflow.guardian-protocol="1" \
       agent-workflow.bridge-protocol="2" \
       agent-workflow.claude-sdk="0.3.332" \
-      agent-workflow.codex-cli="0.172.0" \
-      agent-workflow.npm-cli="12.2.2"
+      agent-workflow.codex-cli="0.172.0"
 COPY --from=guardian /guardian /usr/local/bin/agent-workflow-guardian
 COPY --from=go-runtime /usr/local/go /usr/local/go
 COPY --from=dependencies /bridge /opt/agent-workflow/bridge

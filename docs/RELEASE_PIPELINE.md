@@ -3,7 +3,7 @@
 `.github/workflows/release.yml` is the **sole supported publication mechanism**
 for public `dk-code-factory/agent-workflow`. Do not invoke the publisher locally
 or introduce another workflow that publishes. The current policy version is
-`v0.2.9`; production support remains Linux amd64, subject to complete evidence.
+`v0.2.10`; production support remains Linux amd64, subject to complete evidence.
 Linux arm64 and macOS live certification, API-key/gateway certification and
 Codex managed policy are outside this change.
 
@@ -26,19 +26,19 @@ A stable version-tag push follows this order:
    runtime and browser matrices keep their separate limits; tag-driven release
    checks retain full matrix capacity.
 3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
-   build, test and scan both worker images.
+   build, test and scan CI fixture images for both Linux architectures.
    Archive construction overlaps two platforms within the existing job. Each
    platform owns its staging directory and archive; both complete builds still
    run and their archive bytes must match. `build-release.py --jobs N` controls
    the platform concurrency for local deterministic builds (default one).
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
-   distribution image for smoke/session E2E, then the full provider/runtime matrix.
+   CI fixture image for smoke/session E2E, then the full provider/runtime matrix.
 5. Upload an unsigned sanitized aggregate, then open `release-certification` for
    human review. Failed, cancelled or skipped prerequisites block this gate.
 6. After approval, verify the signed report against immutable same-run E2E bytes,
    pin the verified report, publish the tested artifacts, and verify the release.
 
-Docker worker-image jobs restore public BuildKit layers through the shared
+Docker CI fixture-image jobs restore public BuildKit layers through the shared
 `worker-image-build` action. Each build still validates the resulting image and
 exports the exact archive used by runtime checks and scanning. The build uses
 private empty registry authentication, a disposable builder, and an owned
@@ -185,8 +185,9 @@ runtime; conformance-only registered Go actions also execute managed Claude turn
 
 The job installs locked provider dependencies, including the pinned Claude CLI
 in `conformance/providers`, the existing Codex CLI and the packaged SDK lock.
-It never rebuilds a worker image for certification. Runtime fixtures load the
-scanned compressed distribution archive and verify its configuration digest.
+It never rebuilds a fixture image for certification. Runtime tests load the
+scanned compressed CI archive and verify its configuration digest. These images
+are internal validation inputs; users supply their own job images.
 Docker runs a separate daemon with private data/exec directories and socket;
 Podman uses a separate rootless service, storage and run directory. Only these
 owned services are stopped/restarted. No shared filesystem is exhausted.
@@ -214,7 +215,7 @@ Create and verify the maintainer-signed annotated version tag, then intentionall
 push it. Do not move an existing tag. Read-only candidate inspection is:
 
 ```sh
-python3 scripts/validate-release.py v0.2.9 --phase candidate
+python3 scripts/validate-release.py v0.2.10 --phase candidate
 ```
 
 `--offline` validates only local gates and never authorizes publication. Complete
@@ -252,7 +253,7 @@ attempt, missing coverage or edited automated records fails. Verified report
 bytes and signature are pinned in a separate certification artifact for publication.
 Later evidence-branch edits cannot change those pinned bytes. The publisher
 revalidates the pinned signature, automated match, source, tag and main CI before
-registry effects and again before draft-release publication.
+draft-release publication.
 
 ## Publication and verification
 
@@ -278,15 +279,18 @@ Release scanners use official Linux binaries whose archive SHA256 values and
 versions are pinned in `scripts/release-scanners.json`. Update both architecture
 entries from the upstream release checksums when changing a scanner version.
 CI caches only those download archives and rechecks their hashes and installed
-versions before scanning; vulnerability databases are not cached. Worker image
+versions before scanning; vulnerability databases are not cached. CI fixture image
 archives use gzip level 1 with the same fixed timestamp and empty filename,
 trading a larger compressed archive for less compression time. The compressed
 archive checksum is recorded in the image inventory.
-Images are loaded and pushed from the tested archives without rebuilding. Image
-configuration IDs and registry manifest/index digests are kept distinct in the
-inventory. The multi-architecture index references the tested platform manifests.
+Fixture images are built only for CI and loaded from the tested archives without
+rebuilding for E2E. Their exact configuration IDs remain in the automated and
+signed evidence. They are not uploaded to a registry or distributed as release
+assets. npm is used only while building locked provider dependencies; npm, npx
+and Yarn are excluded from the fixture runtime. Customer job images remain
+user-supplied and must satisfy the documented container contract.
 
-The publisher uploads archives/images, dependency inventories, SBOMs, audit
+The publisher uploads CLI/plugin archives, dependency inventories, SBOMs, audit
 reports, unsigned automated and signed certification evidence, checksums and OIDC
 provenance. It downloads each draft asset, compares bytes and verifies provenance
 constrained to repository, workflow, commit and tag. It publishes the completed
@@ -296,18 +300,18 @@ Consumers should verify the signed tag, SHA256SUMS, manifest/provenance and immu
 release membership before extraction. For example:
 
 ```sh
-git verify-tag v0.2.9
-gh attestation verify agent-workflow-0.2.9-linux-amd64.tar.gz \
+git verify-tag v0.2.10
+gh attestation verify agent-workflow-0.2.10-linux-amd64.tar.gz \
   --repo dk-code-factory/agent-workflow \
   --signer-workflow dk-code-factory/agent-workflow/.github/workflows/release.yml \
-  --source-digest "$COMMIT" --signer-digest "$COMMIT" --source-ref refs/tags/v0.2.9 \
+  --source-digest "$COMMIT" --signer-digest "$COMMIT" --source-ref refs/tags/v0.2.10 \
   --bundle archive-provenance.jsonl
-gh release verify v0.2.9 --repo dk-code-factory/agent-workflow
+gh release verify v0.2.10 --repo dk-code-factory/agent-workflow
 ```
 
-Obtain `$COMMIT` from the verified tag. Verify `release-manifest.json` and images
-with the same constraints and their manifest/image bundles. Install by verified
-archive or registry digest; use `agent-workflow doctor` and the bridge setup flow
+Obtain `$COMMIT` from the verified tag. Verify `release-manifest.json`
+with the same constraints and its manifest provenance bundle. Install by verified
+archive; use `agent-workflow doctor` and the bridge setup flow
 in `DISTRIBUTION.md`. Both static Linux guardians and their SHA256 inventory are
 included in every archive, including macOS archives.
 
@@ -328,15 +332,15 @@ credential rejection, explicitly replace secrets if necessary, and rerun the
 failed job. Do not silently retry a scenario within a job or sign synthetic
 coverage. A changed candidate needs a new signed version candidate and evidence.
 
-Publication is serialized by version. Existing image labels and draft assets can
-only be reused with identical expected bytes/identities. No `--clobber` is used.
+Publication is serialized by version. Existing draft assets can only be reused
+with identical expected bytes/identities. No `--clobber` is used.
 A published release stops retries; failed public verification is an incident,
 never permission to replace bytes. Retain original build/provenance artifacts
 when repairing a matching draft, since regenerated attestations may conflict.
 Never move a signed version tag or delete remote fixtures automatically.
 
 Back up signed tags, the evidence branch, release artifacts, checksums, provenance
-and OCI inventories independently. Keep private state backups separate. Use the
+and CI fixture evidence independently. Keep private state backups separate. Use the
 CLI stopped-owner backup/restore and recovery-bundle procedures; preserve the
 pre-restore copy and inspect quarantined work before resuming. Rotate signing keys
 through a reviewed main change, verifying the new fingerprint out of band and

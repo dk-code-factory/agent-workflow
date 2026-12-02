@@ -265,15 +265,3 @@ class ReleasePhaseTests(unittest.TestCase):
              patch.object(publisher,'run',side_effect=AssertionError('unexpected subprocess')):
             with self.assertRaises(ValueError):
                 publisher.validate_certified(Path('/unused'),'v0.2.0')
-
-    def test_publisher_checks_both_image_identities_before_registry_mutation(self):
-        publisher=module('publish-release')
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            (root/'conformance-evidence.json').write_text(json.dumps({'images':{'amd64':'sha256:a','arm64':'sha256:b'}}))
-            for arch in ['amd64','arm64']:
-                (root/(arch+'.tar')).write_bytes(b'archive')
-                (root/('worker-linux-'+arch+'.json')).write_text(json.dumps({'image':'sha256:a', 'archive':arch+'.tar','archive_sha256':e2e.sha256(root/(arch+'.tar'))}))
-            with patch.object(publisher,'validate_certified'),patch.object(publisher,'manifest',side_effect=AssertionError('registry read before image validation')):
-                with self.assertRaisesRegex(ValueError,'distribution image differs'):
-                    publisher.registry(root,'v0.2.0')

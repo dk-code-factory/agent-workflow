@@ -62,30 +62,33 @@ python3 scripts/build-worker-image.py --runtime podman --arch amd64
 python3 scripts/build-worker-image.py --runtime podman --arch arm64
 ```
 
-The default Alpine worker supplies Go, Node/npm, Git, Bash and a POSIX shell.
-It runs Go with `CGO_ENABLED=0`; projects needing a C compiler or additional tools
-must supply a custom digest-addressed worker image. Worker builds use the committed
-base digest pins in `images/pins.json`, exact npm lockfiles, a SHA-512 verified npm
-CLI archive and the complete version-constrained Alpine package inventory in
-`images/alpine-runtime-packages.txt`. Native SDK dependencies explicitly select
-musl. The image uses a non-root default user and matching tool/protocol labels. Bases
-include Linux amd64/arm64 manifests. Image builds/save operations are explicit;
-execution never pulls an image. Podman OCI archives and Docker image archives record immutable image IDs and
-checksums in their metadata. Public base builds use an isolated empty registry auth file,
-preserving the caller's native registry login and including no credentials.
-`scripts/pin-worker-images.py` is an explicit maintenance action for refreshing
-base pins; ordinary CI does not refresh them automatically.
+Container images are supplied and maintained by the user. Configure an existing
+local image explicitly; execution never pulls an image or selects a bundled
+image. The release supplies static guardians and bridge sources for constructing
+compatible images. See [container execution](CONTAINER_WORKFLOWS.md) for the
+runtime contract. Include the tools needed by your jobs in your own image.
+
+The repository builds an Alpine **CI fixture**, not a distributed worker image.
+It supplies Go, Node, Git, Bash, the guardian and locked provider clients for
+Docker/Podman and SDK tests. npm is SHA-512 verified and used only in the dependency
+build stage; npm, npx and Yarn are absent from the fixture runtime. Base digest
+pins, exact lockfiles and the version-constrained Alpine package inventory remain
+committed. Fixture builds use empty registry authentication and include no
+credentials. Saved image IDs and archive checksums bind the tests to those exact
+bytes; they are retained as CI artifacts and are never pushed to a registry or
+included in release downloads.
 
 `python3 scripts/verify-worker-image.py --runtime podman --image sha256:...`
-checks the exact local image's tool versions and runs the pinned SDK integration
-tests against a fake API inside that image with external networking disabled.
-Pre-release and release image jobs run this check on each native architecture.
+checks the exact CI fixture's tools and runs SDK integration tests against a fake
+API with external networking disabled. Pre-release and release validation build
+and check the fixture on each native Linux architecture. Refreshing fixture base
+pins remains an explicit maintenance operation.
 
 `dependencies.json` and `sbom.cdx.json` inventory actual locked dependencies.
 `scripts/audit-release.py` records Go call-graph and npm lockfile vulnerability
 reports. Security reports are time-dependent evidence; deterministic test CI does
 not silently fetch new dependency versions. Rebuild archives after changing
-dependencies/toolchain/source, and regenerate checksums after all image/report
+dependencies/toolchain/source, and regenerate checksums after all release report
 artifacts are present. Verify all artifacts before publication.
 
 These scripts never upload releases or push registries. Publication requires an

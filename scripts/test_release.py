@@ -144,7 +144,7 @@ class PluginArchiveTests(unittest.TestCase):
               'plugins/network-runtime/hooks/pre-tool-use.sh': 0o755,
               'plugins/network-runtime/README.md': 0o644}
 
-    def verify_fixture(self, directory, change=None):
+    def verify_fixture(self, directory, change=None, finalize=None):
         from plugin_package import plugin_files, build_plugin
         directory = Path(directory)
         version = json.loads((self.root / 'plugins/agent-workflow/plugin.json').read_text())['version']
@@ -161,10 +161,10 @@ class PluginArchiveTests(unittest.TestCase):
                     fixture_guardians(Path(guardian_fixture))
                     for path in Path(guardian_fixture).iterdir():
                         files['guardians/' + path.name] = (path.read_bytes(), path.stat().st_mode & 0o777)
-                files['build.json'] = (json.dumps({'version': version, 'source_fingerprint': 'a' * 64, 'os': os_name, 'arch': arch}).encode(), 0o644)
+                files['build.json'] = (json.dumps({'version': version, 'source_fingerprint': 'a' * 64, 'commit': 'b' * 40, 'dirty': 'false', 'os': os_name, 'arch': arch}).encode(), 0o644)
                 if change:
                     change(files)
-                archive = directory / f'agent-workflow-fixture-{os_name}-{arch}.tar.gz'
+                archive = directory / f'agent-workflow-{version}-{os_name}-{arch}.tar.gz'
                 with tarfile.open(archive, 'w:gz') as bundle:
                     prefix = tarfile.TarInfo('fixture')
                     prefix.type = tarfile.DIRTYPE
@@ -175,6 +175,8 @@ class PluginArchiveTests(unittest.TestCase):
                         bundle.addfile(entry, io.BytesIO(data))
         (directory / 'SHA256SUMS').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n'
                                                     for p in sorted(directory.iterdir()) if p.suffix in ['.gz', '.zip']))
+        if finalize:
+            finalize(directory, version)
         return subprocess.run(['python3', str(self.root / 'scripts/verify-release.py'), str(directory)], capture_output=True, text=True)
 
     def test_all_platform_assets_and_helper_modes(self):
@@ -182,6 +184,72 @@ class PluginArchiveTests(unittest.TestCase):
             result = self.verify_fixture(directory)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(json.loads(result.stdout)['verified_archives']), 4)
+
+    def finalize_product(self, directory, version):
+        reports = ['provider-cli-vulnerabilities.json', 'go-vulnerabilities.json',
+                   'npm-vulnerabilities.json', 'codex-image-vulnerabilities.json']
+        for name in reports:
+            (directory / name).write_text('{}')
+        (directory / 'vulnerability-summary.json').write_text(json.dumps({
+            'all_checks_passed': True,
+            'reports': [{'file': name, 'exit_code': 0} for name in reports],
+        }))
+        with patch.object(publisher, 'git', return_value='b' * 40), \
+             patch.object(publisher, 'source_fingerprint', return_value='a' * 64):
+            publisher.inventory(directory, 'v' + version)
+        (directory / 'manifest-provenance.jsonl').write_text('fixture provenance')
+        publisher.checksums(directory, 'v' + version)
+
+    def test_complete_product_release_verifies_without_distributed_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.verify_fixture(directory, finalize=self.finalize_product)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = json.loads((Path(directory) / 'release-manifest.json').read_text())
+            self.assertNotIn('registry', manifest)
+            self.assertFalse(any(name.startswith('worker-') for name in manifest['assets']))
+
+    def test_product_verification_rejects_fixture_files_and_registry_manifests(self):
+        for remnant in ['worker-linux-amd64.json', 'worker-linux-arm64.tar.gz',
+                        'registry.json', 'image-index-provenance.jsonl', 'registry-key']:
+            def finalize(directory, version):
+                self.finalize_product(directory, version)
+                if remnant == 'registry-key':
+                    path = directory / 'release-manifest.json'
+                    manifest = json.loads(path.read_text())
+                    manifest['registry'] = {'image': 'fixture'}
+                    path.write_text(json.dumps(manifest))
+                    publisher.checksums(directory, 'v' + version)
+                else:
+                    (directory / remnant).write_text('CI-only fixture')
+            with self.subTest(remnant=remnant), tempfile.TemporaryDirectory() as directory:
+                result = self.verify_fixture(directory, finalize=finalize)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue('CI fixture images' in result.stderr or 'worker image registry' in result.stderr, result.stderr)
+
+    def test_product_requires_all_four_successful_dependency_audits(self):
+        for failure in ['missing', 'failed', 'duplicate']:
+            def finalize(directory, version):
+                self.finalize_product(directory, version)
+                path = directory / 'vulnerability-summary.json'
+                summary = json.loads(path.read_text())
+                if failure == 'missing':
+                    summary['reports'].pop()
+                elif failure == 'failed':
+                    summary['reports'][0]['exit_code'] = 1
+                else:
+                    summary['reports'][-1] = summary['reports'][0]
+                path.write_text(json.dumps(summary))
+                # Rebuild the inventory after changing an audited report.
+                (directory / 'manifest-provenance.jsonl').unlink()
+                with patch.object(publisher, 'git', return_value='b' * 40), \
+                     patch.object(publisher, 'source_fingerprint', return_value='a' * 64):
+                    publisher.inventory(directory, 'v' + version)
+                (directory / 'manifest-provenance.jsonl').write_text('fixture provenance')
+                publisher.checksums(directory, 'v' + version)
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                result = self.verify_fixture(directory, finalize=finalize)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('vulnerability audits did not pass', result.stderr)
 
     def test_reject_missing_changed_extra_and_nonexecutable_assets(self):
         hook = 'plugins/network-runtime/hooks/pre-tool-use.sh'
@@ -344,8 +412,7 @@ class WorkerPackagingTests(unittest.TestCase):
         labels = {'agent-workflow.guardian-protocol': pins['guardian_protocol'],
                   'agent-workflow.bridge-protocol': pins['bridge_protocol'],
                   'agent-workflow.claude-sdk': pins['claude_sdk'],
-                  'agent-workflow.codex-cli': pins['codex_cli'],
-                  'agent-workflow.npm-cli': pins['npm_cli']}
+                  'agent-workflow.codex-cli': pins['codex_cli']}
         for runtime in ['podman', 'docker']:
             with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as directory:
                 builds = []
@@ -386,6 +453,58 @@ class WorkerPackagingTests(unittest.TestCase):
                 report = json.loads((Path(directory) / 'worker-linux-amd64.json').read_text())
                 self.assertEqual(report['image'], image)
                 self.assertEqual(report['archive_sha256'], hashlib.sha256(b'fixture archive').hexdigest())
+
+    def test_ci_fixture_verifier_rejects_package_manager_payloads_and_links(self):
+        verifier = module('verify-worker-image')
+        pins = json.loads((Path(__file__).resolve().parents[1] / 'images/pins.json').read_text())
+        image = 'sha256:' + '1' * 64
+        real_run = subprocess.run
+        for remnant in [None, 'npm-command', 'npx-link', 'npm-payload', 'yarn-payload']:
+            with self.subTest(remnant=remnant), tempfile.TemporaryDirectory() as directory:
+                fixture = Path(directory)
+                binaries = fixture / 'bin'
+                binaries.mkdir()
+                tools = {
+                    'go': 'if [ "$2" = GOVERSION ]; then printf "%s\\n" ' + shlex.quote(pins['go_toolchain']) + '; else printf "0\\n"; fi',
+                    'codex': 'printf "%s\\n" ' + shlex.quote('codex-cli ' + pins['codex_cli']),
+                    'node': 'exit 0', 'git': 'exit 0', 'bash': 'exit 0',
+                }
+                for name, body in tools.items():
+                    command = binaries / name
+                    command.write_text('#!/bin/sh\n' + body + '\n')
+                    command.chmod(0o755)
+                if remnant == 'npm-command':
+                    command = binaries / 'npm'
+                    command.write_text('#!/bin/sh\nexit 0\n')
+                    command.chmod(0o755)
+                if remnant == 'npx-link':
+                    link = fixture / 'usr/local/bin/npx'
+                    link.parent.mkdir(parents=True)
+                    link.symlink_to('missing-npx')
+                if remnant == 'npm-payload':
+                    (fixture / 'usr/local/lib/node_modules/npm/node_modules/tar').mkdir(parents=True)
+                if remnant == 'yarn-payload':
+                    (fixture / 'opt/yarn-fixture').mkdir(parents=True)
+                observed = []
+                def run(command, **kwargs):
+                    if command[:3] == ['go', 'test', '-c']:
+                        return subprocess.CompletedProcess(command, 0)
+                    observed.append(command)
+                    self.assertIn('--network', command)
+                    self.assertEqual(command[command.index('--network') + 1], 'none')
+                    if '-ec' in command:
+                        shell = command[-1].replace('/usr/local', str(fixture / 'usr/local')).replace('/opt/yarn-', str(fixture / 'opt/yarn-'))
+                        return real_run(['/bin/sh', '-ec', shell], env={'PATH': str(binaries)}, capture_output=True, check=True)
+                    return subprocess.CompletedProcess(command, 0)
+                with patch.object(sys, 'argv', ['verify-worker-image.py', '--runtime', 'docker', '--image', image]), \
+                     patch.object(verifier.subprocess, 'run', side_effect=run):
+                    if remnant is None:
+                        verifier.main()
+                        self.assertEqual(len(observed), 2, 'clean fixture must reach fake SDK checks')
+                    else:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            verifier.main()
+                        self.assertEqual(len(observed), 1, 'package manager remnants must stop before SDK checks')
 
     def test_guardian_builds_from_dockerfile_copy_context(self):
         root = Path(__file__).resolve().parents[1]
@@ -450,12 +569,34 @@ class PublicationTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 publisher.compatible_draft(dict(draft, **change), 'v0.2.0', 'abc', {'one': 'digest'})
 
-    def test_registry_network_errors_do_not_mean_absence(self):
-        import urllib.error
-        with patch.dict(os.environ, GITHUB_ACTOR='fixture', GH_TOKEN='fixture'):
-            with patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('url', 403, 'denied', {}, None)):
-                with self.assertRaises(urllib.error.HTTPError):
-                    publisher.manifest('v0.2.0')
+
+    def test_publication_rejects_ci_fixture_assets_before_external_effects(self):
+        for name in ['worker-linux-amd64.json', 'worker-linux-arm64.tar.gz',
+                     'registry.json', 'image-amd64-provenance.jsonl']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / name).write_text('fixture')
+                with patch.object(publisher, 'git', return_value='b' * 40):
+                    with self.assertRaisesRegex(ValueError, 'CI fixture images'):
+                        publisher.inventory(root, 'v0.2.0')
+                with self.assertRaisesRegex(ValueError, 'CI fixture images'):
+                    publisher.checksums(root, 'v0.2.0')
+                (root / 'release-manifest.json').write_text(json.dumps({
+                    'commit': 'b' * 40, 'assets': {name: 'fixture'},
+                }))
+                with patch.object(publisher, 'validate_certified', side_effect=AssertionError('external effect')):
+                    with self.assertRaisesRegex(ValueError, 'unsupported image or registry'):
+                        publisher.publish(root, 'v0.2.0')
+
+    def test_publication_rejects_registry_manifest_before_external_effects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'release-manifest.json').write_text(json.dumps({
+                'commit': 'b' * 40, 'assets': {}, 'registry': {},
+            }))
+            with patch.object(publisher, 'validate_certified', side_effect=AssertionError('external effect')):
+                with self.assertRaisesRegex(ValueError, 'unsupported image or registry'):
+                    publisher.publish(root, 'v0.2.0')
 
 
 class GateRejectionTests(unittest.TestCase):

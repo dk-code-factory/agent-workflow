@@ -6,6 +6,10 @@ Docker uses the official Go SDK with API version negotiation. Podman has a
 separate CLI backend. Existing command/provider policies and legacy invocation
 records retain their existing transport and cleanup behavior.
 
+Users supply their own container images, including the tools their jobs need.
+The project does not distribute a default worker image. Repository-built images
+are CI fixtures only.
+
 New runtime users retain a `containerapi.Selection` and the resolved
 `containerapi.Image` before admission. Image tags can be inspected locally; the
 create request requires the resolved `sha256` content ID. No operation pulls an
