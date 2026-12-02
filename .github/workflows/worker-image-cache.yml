@@ -1,0 +1,65 @@
+name: Worker image cache
+on:
+  pull_request:
+    paths:
+      - scripts/build-worker-image.py
+      - .github/actions/worker-image-build/**
+      - .github/workflows/worker-image-cache.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: worker-image-cache-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cache:
+    name: Worker cache (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Require genuine Docker
+        run: docker version --format '{{.Server.Platform.Name}}' | grep -i docker
+      - name: Compare cold and warm builds of the same immutable source
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, time
+          from pathlib import Path
+          arch = os.environ['ARCH']
+          command = ['python3', 'scripts/build-worker-image.py', '--runtime', 'docker', '--arch', arch,
+                     '--build-cache', str(Path(os.environ['RUNNER_TEMP']) / 'worker-cache-probe')]
+          observations = []
+          for phase in ('cold', 'warm'):
+              started = time.monotonic()
+              subprocess.run(command, check=True)
+              metadata = json.loads(Path(f'dist/worker-linux-{arch}.json').read_text())
+              observations.append({'phase': phase, 'seconds': time.monotonic() - started, 'image': metadata['image']})
+              Path('dist', metadata['archive']).unlink()
+          assert observations[0]['image'] == observations[1]['image'], observations
+          Path('dist/cache-probe.json').write_text(json.dumps(observations, indent=2) + '\n')
+          print(json.dumps(observations))
+          PY
+      - name: Exercise the exact cached image without model calls
+        env:
+          AGENT_WORKFLOW_CONTAINER_RUNTIME: docker
+          ARCH: ${{ matrix.arch }}
+        run: |
+          export AGENT_WORKFLOW_CONTAINER_IMAGE="$(cat "dist/worker-linux-$ARCH.iid")"
+          go test ./pkg/clirunner -run '^TestContainer(ExecutionAndCleanup|RuntimeRemoval)$' -count=1
+          python3 scripts/verify-worker-image.py --runtime docker --image "$AGENT_WORKFLOW_CONTAINER_IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-cache-${{ matrix.arch }}
+          path: dist/cache-probe.json
+          if-no-files-found: error

@@ -195,7 +195,12 @@ jobs:
           "$RUNTIME" version
           if [ "$RUNTIME" = docker ]; then docker version --format '{{.Server.Platform.Name}}' | grep -i docker; fi
           if [ "$RUNTIME" = podman ]; then test "$(podman info --format '{{.Host.Security.Rootless}}')" = true; fi
-      - run: python3 scripts/build-worker-image.py --runtime '${{ matrix.runtime }}' --arch '${{ matrix.arch }}'
+      - if: matrix.runtime == 'docker'
+        uses: ./.github/actions/worker-image-build
+        with:
+          arch: ${{ matrix.arch }}
+      - if: matrix.runtime == 'podman'
+        run: python3 scripts/build-worker-image.py --runtime podman --arch '${{ matrix.arch }}'
       - name: Exercise real runtime without model calls
         env:
           AGENT_WORKFLOW_CONTAINER_RUNTIME: ${{ matrix.runtime }}

@@ -77,7 +77,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: python3 scripts/build-worker-image.py --runtime docker --arch '${{ matrix.arch }}'
+      - uses: ./.github/actions/worker-image-build
+        with:
+          arch: ${{ matrix.arch }}
       - name: Test the exact distribution image
         env:
           ARCH: ${{ matrix.arch }}

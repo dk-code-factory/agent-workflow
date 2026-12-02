@@ -9,13 +9,18 @@ from release_lib import git
 import subprocess
 import tempfile
 import os
+import shutil
+import uuid
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--runtime", choices=["podman", "docker"], default="podman")
 parser.add_argument("--arch", choices=["amd64", "arm64"], required=True)
 parser.add_argument("--output", default=str(root / "dist"))
+parser.add_argument("--build-cache", type=Path, help="owned persistent local Docker BuildKit cache directory")
 args = parser.parse_args()
+if args.build_cache is not None and args.runtime != "docker":
+    parser.error("--build-cache requires the Docker runtime")
 pins = json.loads((root / "images" / "pins.json").read_text())
 out = Path(args.output).resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -44,7 +49,48 @@ with tempfile.TemporaryDirectory(prefix="workflow-public-registry-") as director
     authentication.chmod(0o600)
     if args.runtime == "podman":
         command[2:2] = ["--authfile", str(authentication)]
-    subprocess.run(command, cwd=root, check=True, env=dict(os.environ, REGISTRY_AUTH_FILE=str(authentication), **({"DOCKER_CONFIG": directory} if args.runtime == "docker" else {})))
+    environment = dict(os.environ, REGISTRY_AUTH_FILE=str(authentication), **({"DOCKER_CONFIG": directory} if args.runtime == "docker" else {}))
+    if args.build_cache is None:
+        subprocess.run(command, cwd=root, check=True, env=environment)
+    else:
+        cache = args.build_cache.resolve()
+        marker = cache / "agent-workflow-build-cache.json"
+        current = cache / "current"
+        if cache.exists() and any(cache.iterdir()) and (marker.is_symlink() or not marker.is_file() or marker.read_text() != '{"schema":1}\n'):
+            raise SystemExit("build cache directory is not an owned worker-image cache")
+        if current.is_symlink() or (current.exists() and not current.is_dir()):
+            raise SystemExit("worker-image cache current entry must be a directory")
+        cache.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"schema":1}\n')
+        builder_name = "aw-worker-cache-" + uuid.uuid4().hex
+        # Builder metadata and registry authentication stay in the same private
+        # Docker config. Cache files contain only public build inputs/outputs.
+        try:
+            subprocess.run(["docker", "buildx", "create", "--name", builder_name,
+                            "--driver", "docker-container"], check=True, env=environment)
+            with tempfile.TemporaryDirectory(prefix="export-", dir=cache) as temporary:
+                exported = Path(temporary) / "next"
+                flags = ["--builder", builder_name, "--cache-to", f"type=local,dest={exported},mode=max"]
+                if (current / "index.json").is_file():
+                    flags += ["--cache-from", f"type=local,src={current}"]
+                cached_command = command[:-1] + flags + command[-1:]
+                subprocess.run(cached_command, cwd=root, check=True, env=environment)
+                if not (exported / "index.json").is_file():
+                    raise SystemExit("Docker did not export the worker-image build cache")
+                previous = Path(temporary) / "previous"
+                if current.exists():
+                    current.rename(previous)
+                try:
+                    exported.rename(current)
+                except BaseException:
+                    if previous.exists():
+                        previous.rename(current)
+                    raise
+                if previous.exists():
+                    shutil.rmtree(previous)
+        finally:
+            subprocess.run(["docker", "buildx", "rm", "--force", builder_name],
+                           check=False, env=environment, timeout=30)
 image = iid.read_text().strip()
 if not image.startswith("sha256:") or len(image) != 71:
     raise SystemExit("runtime did not produce a digest-addressed image")

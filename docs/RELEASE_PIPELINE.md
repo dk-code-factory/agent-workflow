@@ -34,6 +34,16 @@ A stable version-tag push follows this order:
 6. After approval, verify the signed report against immutable same-run E2E bytes,
    pin the verified report, publish the tested artifacts, and verify the release.
 
+Docker worker-image jobs restore public BuildKit layers through the shared
+`worker-image-build` action. Each build still validates the resulting image and
+exports the exact archive used by runtime checks and scanning. The build uses
+private empty registry authentication, a disposable builder, and an owned
+cache directory; a failed build preserves the previous exported cache.
+Local Docker builds can opt in with `--build-cache <empty-or-owned-directory>`.
+Podman retains its existing independent build path. The `Worker image cache`
+workflow compares cold/warm image identities and exercises both native Linux
+architectures without provider calls.
+
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
 invoke live conformance. PR/main CI runs `make ci-native-check`,
 with the complete workflow package distributed across four jobs and PR-fix
