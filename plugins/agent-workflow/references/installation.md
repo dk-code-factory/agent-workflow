@@ -10,7 +10,7 @@ uses an engine from PATH.
 Register the marketplace at an exact release tag, for example:
 
 ```sh
-codex plugin marketplace add dk-code-factory/agent-workflow --ref v0.2.13
+codex plugin marketplace add dk-code-factory/agent-workflow --ref v0.2.14
 codex plugin add agent-workflow@agent-workflow
 ```
 
@@ -45,10 +45,10 @@ Only after explicitly selecting a local archive and its expected SHA-256:
 
 ```sh
 python3 /plugin/scripts/agent-workflow ensure \
-  --candidate-archive /local/agent-workflow-0.2.13-linux-amd64.tar.gz \
+  --candidate-archive /local/agent-workflow-0.2.14-linux-amd64.tar.gz \
   --sha256 EXPECTED_SHA256
 python3 /plugin/scripts/agent-workflow exec \
-  --candidate-archive /local/agent-workflow-0.2.13-linux-amd64.tar.gz \
+  --candidate-archive /local/agent-workflow-0.2.14-linux-amd64.tar.gz \
   --sha256 EXPECTED_SHA256 -- version
 ```
 

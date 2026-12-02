@@ -314,6 +314,16 @@ repair is resumed as formatting only and does not require replaying its actions.
 Control reusable workflows through their
 originating run. Their execution capacity and workspace ownership are shared.
 
+For a native-bound run, a healthy controller verifies resume using its configured
+engine and retained assets. If the controller has stopped, the CLI first verifies
+the retained run with the current workspace configuration (`agents.yml`, or the
+path selected by `--config`) before using its saved settings to restart recovery.
+Restore a compatible configuration and intact retained assets before cold resume;
+missing, invalid or incompatible configuration stops recovery before controller
+startup. Ordinary runs continue to restore their saved settings independently of
+the current configuration. A healthy controller's retained resume keeps its
+existing configuration even when the CLI selects another configuration path.
+
 Resume is durably queued before its `202` acknowledgement and uses the same
 execution owner as a new run. Status includes `execution_generation` and, on
 failure, `failure_class`. Optional `--request-id` deduplicates resume within one

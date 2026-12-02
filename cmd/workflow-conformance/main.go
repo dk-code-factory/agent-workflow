@@ -50,6 +50,7 @@ type evidence struct {
 	RuntimeVersion           string                  `json:"runtime_version,omitempty"`
 	Runtime                  string                  `json:"runtime,omitempty"`
 	Image                    string                  `json:"image_digest,omitempty"`
+	PublicationRepository    string                  `json:"publication_repository,omitempty"`
 	Assertions               map[string]bool         `json:"assertions"`
 	Usage                    *workflows.UsageSummary `json:"usage,omitempty"`
 	Artifacts                []string                `json:"artifacts"`
@@ -228,6 +229,7 @@ func run() (resultErr error) {
 		if err = exec.CommandContext(ctx, "git", "-C", root, "remote", "set-url", "origin", value).Run(); err != nil {
 			return err
 		}
+		report.PublicationRepository = *disposable
 	}
 	for name, agent := range cfg.Agents {
 		agent.Workspace = root
@@ -492,19 +494,12 @@ func run() (resultErr error) {
 				}
 			}
 		}
-		events, eventErr := store.Events(ctx, result.ID, 0)
-		if eventErr == nil {
-			publications := map[string]bool{}
-			for _, event := range events {
-				if event.Type == "action.completed" {
-					var intent workflows.ExternalIntent
-					if json.Unmarshal(event.Data, &intent) == nil && intent.Kind == "github/pr" && intent.Status == "completed" {
-						publications[intent.Key] = true
-					}
-				}
-			}
-			verified["one_durable_publication"] = len(publications) == 1
+		publications, eventErr := countDurablePublications(ctx, store, result.ID)
+		if eventErr != nil {
+			_ = store.Close()
+			return eventErr
 		}
+		verified["one_durable_publication"] = publications == 1
 		_ = store.Close()
 	}
 	verified["both_providers_executed"] = observedBothProviders(report.Invocations)
@@ -516,6 +511,42 @@ func run() (resultErr error) {
 	}
 	fmt.Println(filepath.Join(private, "evidence.json"))
 	return nil
+}
+
+// Events returns bounded pages, including events from runs sharing this origin.
+// Inspect every page before deciding that exactly one publication was durable.
+func countDurablePublications(ctx context.Context, store interface {
+	Events(context.Context, string, int64) ([]workflows.Event, error)
+}, runID string) (int, error) {
+	publications := map[string]bool{}
+	var after int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		events, err := store.Events(ctx, runID, after)
+		if err != nil {
+			return 0, fmt.Errorf("inspect durable publication events: %w", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if len(events) == 0 {
+			return len(publications), nil
+		}
+		for _, event := range events {
+			if event.Sequence <= after {
+				return 0, fmt.Errorf("durable publication event sequence did not advance after %d", after)
+			}
+			after = event.Sequence
+			if event.Type == "action.completed" {
+				var intent workflows.ExternalIntent
+				if json.Unmarshal(event.Data, &intent) == nil && intent.Kind == "github/pr" && intent.Status == "completed" && intent.Key != "" {
+					publications[intent.Key] = true
+				}
+			}
+		}
+	}
 }
 
 func writeWorkflow(root, role, prompt string, structured bool) (string, error) {
