@@ -207,6 +207,7 @@ try {
   }
   if (child && (catalog.length || nativeTools.some(tool => !['Read', 'Skill', 'Agent'].includes(tool)))) throw new Error('Admitted child exceeds parent native authority');
   const allowed = [...nativeTools, ...brokerNames];
+  let originalStopText;
   // The pinned SDK synthesizes this formatting-only tool for outputFormat.
   if (request.schema && !request.repair_only && !request.managed_broker) allowed.push('StructuredOutput');
   const postTool = async input => {
@@ -275,6 +276,15 @@ try {
         return {};
       }] }],
       PostToolUse: [{ hooks: [postTool] }], PostToolUseFailure: [{ hooks: [postTool] }],
+      // End a plain terminal answer without the CLI's missing-formatter
+      // reminder making another model call. Ordinary inspection tool batches
+      // and the first StructuredOutput call still use the original turn.
+      ...(request.schema && !request.repair_only && !request.managed_broker ? {
+        Stop: [{ onFailure: 'block', hooks: [async input => {
+          originalStopText = input.last_assistant_message;
+          return { continue: false, stopReason: 'The engine validates the original structured response.' };
+        }] }],
+      } : {}),
       ...(child ? {
         SubagentStart: [{ onFailure: 'block', hooks: [async input => {
           if (!childCall || childStarted || input.agent_type !== child.type || !input.agent_id) throw new Error('Unadmitted native child start');
@@ -407,7 +417,7 @@ try {
         const succeeded = !attemptEvidence && message.subtype === 'success' && !message.is_error && (!skill || message.api_error == null && message.api_error_status == null);
         if (succeeded && brokerStream && (!brokerStream.current?.proof || brokerStream.current.remaining.size)) throw new Error('Original broker/model batch did not settle');
         const failureEvidence = attemptEvidence ?? (brokerStream && !succeeded ? message : undefined);
-        const text = message.structured_output !== undefined ? JSON.stringify(message.structured_output) : (message.result ?? '');
+        const text = message.structured_output !== undefined ? JSON.stringify(message.structured_output) : (originalStopText ?? message.result ?? '');
         if (child && childCall) childEvidence('parent_terminal', message);
         terminal = true;
         emit({ type: 'result', session_id: sessionID, status: succeeded ? 'succeeded' : 'failed', provider_status: message.subtype, provider_version: 'claude-agent-sdk@' + sdkVersion,

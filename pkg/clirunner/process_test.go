@@ -4,8 +4,10 @@ package clirunner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -81,5 +83,49 @@ func TestSubprocessCancellationAndNonzeroExit(t *testing.T) {
 	script(t, root, "cat >/dev/null\necho '{\"type\":\"result\",\"result\":\"partial\"}'\nexit 1\n")
 	if _, err := runner.RunAgent(context.Background(), workflows.AgentRequest{AgentID: "test", Prompt: "test"}); err == nil {
 		t.Fatal("accepted nonzero exit with partial output")
+	}
+}
+
+func TestClaudeCLIOriginalStructuredAttemptBudget(t *testing.T) {
+	root := t.TempDir()
+	command := script(t, root, `if [ "$1" = --version ]; then printf 'claude fixture\n'; exit 0; fi
+test "$MAX_STRUCTURED_OUTPUT_RETRIES" = 1 || exit 98
+printf '%s\n' "$@" > args
+cat >/dev/null
+printf '%s\n' '{"type":"result","subtype":"success","result":"","structured_output":{"approved":true}}'
+`)
+	runner := Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"test": {Provider: "claude-cli", Command: command}}}}
+	out, err := runner.RunAgent(t.Context(), workflows.AgentRequest{AgentID: "test", Prompt: "Inspect and format the verdict.", Output: &workflows.AgentOutputContract{Format: "json", RepairAttempts: 0, Schema: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"approved"}, "properties": map[string]any{"approved": map[string]any{"type": "boolean"}}}}})
+	structured, _ := out["structured"].(map[string]any)
+	if err != nil || structured["approved"] != true {
+		t.Fatal("CLI did not retain its original formatting attempt", out, err)
+	}
+	args, err := os.ReadFile(filepath.Join(root, "args"))
+	if err != nil || !strings.Contains(string(args), "--json-schema") {
+		t.Fatal("CLI schema flag missing", string(args), err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
+	var settings string
+	for i, arg := range lines {
+		if arg == "--settings" && i+1 < len(lines) {
+			settings = lines[i+1]
+		}
+	}
+	var configured struct {
+		Hooks map[string][]struct {
+			Hooks []struct{ Type, Command string }
+		}
+	}
+	if err := json.Unmarshal([]byte(settings), &configured); err != nil || len(configured.Hooks["Stop"]) != 1 || len(configured.Hooks["Stop"][0].Hooks) != 1 {
+		t.Fatal("CLI Stop settings missing", settings, err)
+	}
+	hook := configured.Hooks["Stop"][0].Hooks[0]
+	if hook.Type != "command" {
+		t.Fatal("CLI Stop hook must run the synchronous engine command", hook)
+	}
+	output, err := exec.CommandContext(t.Context(), "sh", "-c", hook.Command).Output()
+	var stopped struct{ Continue *bool }
+	if err != nil || json.Unmarshal(output, &stopped) != nil || stopped.Continue == nil || *stopped.Continue {
+		t.Fatal("CLI Stop hook did not prevent implicit model continuation", string(output), err)
 	}
 }

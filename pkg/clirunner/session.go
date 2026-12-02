@@ -336,7 +336,11 @@ func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit
 	if err != nil {
 		return workflows.SessionResult{}, err
 	}
-	cmd.Env = append(providerEnv, "CLAUDE_CONFIG_DIR="+state, "HOME="+filepath.Join(state, "home"), "MAX_STRUCTURED_OUTPUT_RETRIES=0", "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+	// The pinned CLI counts original StructuredOutput tool calls, not repairs.
+	// Zero aborts after an ordinary tool result before formatting can begin;
+	// one permits the original formatter. The bridge's Stop hook prevents
+	// implicit continuations, leaving repairs to the engine.
+	cmd.Env = append(providerEnv, "CLAUDE_CONFIG_DIR="+state, "HOME="+filepath.Join(state, "home"), "MAX_STRUCTURED_OUTPUT_RETRIES=1", "ENABLE_CLAUDEAI_MCP_SERVERS=false")
 	var stderr boundedBuffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()

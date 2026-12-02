@@ -211,7 +211,7 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 	args = append(args, "--env", "HOME=/state/home", "--env", "TMPDIR=/tmp")
 	args = append(args, "--env", "AGENT_WORKFLOW_WORKSPACE_WRITABLE="+strconv.FormatBool(policy.Writable))
 	if options.Bridge {
-		args = append(args, "--env", "CLAUDE_CONFIG_DIR=/state", "--env", "MAX_STRUCTURED_OUTPUT_RETRIES=0", "--env", "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+		args = append(args, "--env", "CLAUDE_CONFIG_DIR=/state", "--env", "MAX_STRUCTURED_OUTPUT_RETRIES=1", "--env", "ENABLE_CLAUDEAI_MCP_SERVERS=false")
 	} else {
 		args = append(args, "--env", "CODEX_HOME=/state")
 	}

@@ -74,6 +74,9 @@ func TestContainerNativeSDKTokenIsForwardedByName(t *testing.T) {
 	if !strings.Contains(args, "--env CLAUDE_CODE_OAUTH_TOKEN") || !strings.Contains(args, "--env CLAUDE_CONFIG_DIR=/state") {
 		t.Fatal("native subscription or private SDK state is missing from container configuration")
 	}
+	if !strings.Contains(args, "--env MAX_STRUCTURED_OUTPUT_RETRIES=1") || strings.Contains(args, "MAX_STRUCTURED_OUTPUT_RETRIES=0") {
+		t.Fatal("container must permit one original native formatter attempt", args)
+	}
 	for _, forbidden := range []string{"fixture-subscription", "--env GH_TOKEN", "--env SSH_AUTH_SOCK", "--env ANTHROPIC_API_KEY", "--env ANTHROPIC_BASE_URL"} {
 		if strings.Contains(args, forbidden) {
 			t.Fatal("container arguments expose a token value or unselected authority")
