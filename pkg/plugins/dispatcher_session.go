@@ -126,6 +126,13 @@ func CaptureDispatchPlan(ctx context.Context, i DispatchSessionIntent) (clirunne
 	}
 	p := i.Provenance()
 	source.Binding.Dispatch = &p
+	return captureDispatchPlanSource(ctx, i, source)
+}
+
+// captureDispatchPlanSource captures workspace assets identically for all cold APIs.
+func captureDispatchPlanSource(ctx context.Context, i DispatchSessionIntent, source *workflows.PackageSource) (clirunner.PlanAdmissionRequest, *workflows.PackageSource, error) {
+	var request clirunner.PlanAdmissionRequest
+	p := i.Provenance()
 	request = clirunner.PlanAdmissionRequest{SchemaVersion: 1, NativeRole: i.NativeRole, Config: "agents.yml", WorkspaceClassification: "nonsecret", Workspace: i.Intent.Scope.Workspace, Workflow: source.Binding.Workflow, InputsClassification: "nonsecret", Inputs: i.Intent.Inputs}
 	paths := make([]string, 0, len(source.Entries))
 	seen := map[string]bool{}

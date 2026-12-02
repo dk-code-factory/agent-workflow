@@ -162,6 +162,9 @@ class Engine:
         return self._call("inspect_run", payload)
 
 
+    def inspect_entry_plan_pure_v1(self, *, entry):
+        return self._call("inspect_entry_plan_pure_v1", entry)
+
     def inspect_workflow_reuse_v1(self, *, workflow):
         return self._call("inspect_workflow_reuse_v1", workflow)
 

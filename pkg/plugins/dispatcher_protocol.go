@@ -150,33 +150,43 @@ func dispatcherIdentity(p *CapturedPackage, skill string) (workflows.DispatchPac
 // call it independently; client fields cannot attest bytes to the controller.
 // Normal Admission rejects host-bound skills; the dispatcher route uses this.
 func CaptureDispatchAdmission(intent DispatchIntent) (*workflows.PackageSource, error) {
-	if err := intent.Validate(); err != nil {
-		return nil, err
-	}
-	original, err := Capture(intent.Scope.OriginalRoot)
+	_, derived, err := captureDispatchPackages(intent)
 	if err != nil {
 		return nil, err
 	}
-	a, err := dispatcherIdentity(original, intent.Scope.Skill)
-	if err != nil {
-		return nil, err
-	}
-	derived, err := Capture(intent.DerivedRoot)
-	if err != nil {
-		return nil, err
-	}
-	b, err := dispatcherIdentity(derived, intent.Scope.Skill)
-	if err != nil {
-		return nil, err
-	}
-	if a.Digest != intent.Scope.OriginalDigest || a.HostDigest != intent.Scope.HostDigest || b.Digest != intent.DerivedDigest || b.HostDigest != a.HostDigest || b.Name != a.Name || b.Version != a.Version || b.EngineVersion != a.EngineVersion {
-		return nil, fmt.Errorf("dispatcher source, host or derived package identity differs")
-	}
+
 	binding, _ := derived.Binding(intent.Scope.Skill)
 	source := derived.admission(binding)
 	provenance := intent.Scope.Provenance()
 	source.Binding.Dispatch = &provenance
 	return source, nil
+}
+
+// captureDispatchPackages retains both exact captures for cold cross-entry checks.
+func captureDispatchPackages(intent DispatchIntent) (*CapturedPackage, *CapturedPackage, error) {
+	if err := intent.Validate(); err != nil {
+		return nil, nil, err
+	}
+	original, err := Capture(intent.Scope.OriginalRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	a, err := dispatcherIdentity(original, intent.Scope.Skill)
+	if err != nil {
+		return nil, nil, err
+	}
+	derived, err := Capture(intent.DerivedRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	b, err := dispatcherIdentity(derived, intent.Scope.Skill)
+	if err != nil {
+		return nil, nil, err
+	}
+	if a.Digest != intent.Scope.OriginalDigest || a.HostDigest != intent.Scope.HostDigest || b.Digest != intent.DerivedDigest || b.HostDigest != a.HostDigest || b.Name != a.Name || b.Version != a.Version || b.EngineVersion != a.EngineVersion {
+		return nil, nil, fmt.Errorf("dispatcher source, host or derived package identity differs")
+	}
+	return original, derived, nil
 }
 
 // Internal engine operations. Callbacks select no shell, controller
@@ -233,6 +243,8 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 	}
 	var result any
 	switch call.Operation {
+	case "inspect_entry_plan_pure_v1":
+		return b.handleEntryPlanPure(ctx, call)
 	case "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates":
 		return b.handleWorkflow(ctx, call)
 	case "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
+	"path"
 	"slices"
 	"sort"
 	"unicode/utf8"
@@ -46,6 +48,10 @@ type CapturedPackage struct {
 	// Derived solely from validated descriptor/workflow declarations. This is
 	// build-planning provenance, not another part of the versioned file identity.
 	resourceFiles map[string]bool
+	// Per-workflow dependency provenance never changes the versioned manifest.
+	workflowFiles       map[string]map[string]bool
+	workflowCalls       map[string]map[string]bool
+	workflowDirectories map[string]map[string]bool
 }
 
 // Capture validates and retains the complete declared package closure in one
@@ -60,10 +66,22 @@ func Capture(root string) (*CapturedPackage, error) {
 
 func newCapturedPackage(descriptor *Descriptor, captured *collector) (*CapturedPackage, error) {
 	p := &CapturedPackage{
-		descriptor:    cloneDescriptor(*descriptor),
-		files:         make(map[string]file, len(captured.files)),
-		manifest:      PackageManifest{Version: PackageManifestVersion, Entries: make([]PackageEntry, 0, len(captured.files))},
-		resourceFiles: make(map[string]bool, len(captured.resourceFiles)),
+		descriptor:          cloneDescriptor(*descriptor),
+		files:               make(map[string]file, len(captured.files)),
+		manifest:            PackageManifest{Version: PackageManifestVersion, Entries: make([]PackageEntry, 0, len(captured.files))},
+		resourceFiles:       make(map[string]bool, len(captured.resourceFiles)),
+		workflowFiles:       make(map[string]map[string]bool, len(captured.workflowFiles)),
+		workflowCalls:       make(map[string]map[string]bool, len(captured.workflowCalls)),
+		workflowDirectories: make(map[string]map[string]bool, len(captured.workflowDirectories)),
+	}
+	for ref, files := range captured.workflowFiles {
+		p.workflowFiles[ref] = maps.Clone(files)
+	}
+	for ref, calls := range captured.workflowCalls {
+		p.workflowCalls[ref] = maps.Clone(calls)
+	}
+	for ref, roots := range captured.workflowDirectories {
+		p.workflowDirectories[ref] = maps.Clone(roots)
 	}
 	paths := make([]string, 0, len(captured.files))
 	for name := range captured.files {
@@ -147,6 +165,65 @@ func (p *CapturedPackage) Manifest() PackageManifest {
 // Raw descriptor and skill bytes participate through their file digests, so
 // metadata edits change identity even when their parsed meaning is unchanged.
 func (p *CapturedPackage) Digest() string { return p.digest }
+
+// workflowClosureEntries selects only dependencies recorded by the canonical
+// package collector, from already captured bytes. Shared/cached calls retain
+// their own dependency graph; unrelated descriptor resources are excluded.
+func (p *CapturedPackage) workflowClosureEntries(ref string) ([]PackageEntry, error) {
+	selected, visited, directories := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var visit func(string) error
+	visit = func(ref string) error {
+		if visited[ref] {
+			return nil
+		}
+		files, ok := p.workflowFiles[ref]
+		if !ok {
+			return fmt.Errorf("workflow closure was not captured")
+		}
+		visited[ref] = true
+		for name := range files {
+			selected[name] = true
+		}
+		for root := range p.workflowDirectories[ref] {
+			directories[root] = true
+		}
+		for child := range p.workflowCalls[ref] {
+			if err := visit(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit(ref); err != nil {
+		return nil, err
+	}
+	entries := []PackageEntry{}
+	directMatches, directoryMatches := 0, 0
+	for _, entry := range p.manifest.Entries {
+		if directories[entry.Path] && entry.Kind == "directory" {
+			directoryMatches++
+		}
+		include := selected[entry.Path]
+		if include {
+			directMatches++
+		}
+		// Ancestor lookup visits each manifest entry once, independently of how
+		// many workflows declare the same or overlapping resource directories.
+		for parent := entry.Path; !include; parent = path.Dir(parent) {
+			include = directories[parent]
+			if parent == "." {
+				break
+			}
+		}
+		if include {
+			entries = append(entries, entry)
+		}
+	}
+	if directMatches != len(selected) || directoryMatches != len(directories) {
+		return nil, fmt.Errorf("workflow closure source is missing")
+	}
+	return entries, nil
+}
 
 // Admission adapts this exact validated capture to provider-neutral engine data.
 // It never rewalks the installation or reuses a digest for transformed files.

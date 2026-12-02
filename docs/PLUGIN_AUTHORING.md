@@ -279,6 +279,68 @@ already-admitted queued work. Inspection alone admits no new session. The
 memory-only `clirunner.InspectPlan` API and standalone `plan-admission` CLI retain
 their separate effect-free inspection guarantee.
 
+For cold inspection of another existing entry in the same admitted package,
+use the separate versioned `inspect_entry_plan_pure_v1` operation:
+
+```python
+evidence = engine.inspect_entry_plan_pure_v1(entry={
+    "intent": intent,  # original configuration/preferences invocation scope
+    "entry": "dk-pr-fix",  # exact declared skill name, never a workflow path
+    "native_role": "configured-codex",  # optional existing workspace role
+})
+# Optional exact recapture comparison, using this operation's own proof identity:
+inspection = {"intent": intent, "entry": "dk-pr-fix",
+              "native_role": "configured-codex",
+              "expected_identity": evidence["identity"]}
+confirmed = engine.inspect_entry_plan_pure_v1(entry=inspection)
+```
+
+`intent` has the ordinary `DispatchIntent` wire shape. Its `scope` stays equal to
+the original host invocation, including its original skill. `inputs` projects
+the proposed target plan's ordinary inputs; `secret_refs` contains references
+only. Both full packages, the original host closure, actual workspace `agents.yml`
+and its declared assets are independently recaptured. Every original catalog
+skill binding must remain unchanged in the derived package. The target must
+exist under the same name/path/workflow binding in both catalogs. Foreign
+packages, workflow paths, traversal, undeclared entries and catalog rebinding
+are rejected. The target's original transitive workflow, native-definition and
+declared helper/resource closure must retain identical membership, content and
+modes, including declared directories. `target_digest` binds that exact closure
+and target binding. Ordinary captured resource specialization outside the target
+closure remains supported; for example, a private derived deployment copy may
+omit an unused bundled
+`agents.yml` template/resource while retaining the complete original catalog
+and target workflow closure. Workspace assets still cannot overlap package
+paths; their path resolution retains the existing capture semantics.
+
+The response has `version: 1`, `kind: dispatcher-entry-plan-pure-v1`, `identity`,
+`status`, `caller_skill`, `caller_digest`, `entry`, `target_digest`,
+`catalog_digest` and `plan`. Digests bind the original caller separately from
+the selected target, complete captures, configuration, role and proposed inputs.
+Paths, credential references, source bytes, prompt and input values stay private.
+`plan` is the redacted structural projection with an empty legacy `identity`,
+`kind: dispatcher-entry-structural-plan-v1`,
+`selection_binding: captured-cross-entry-inspection-only` and
+`execution_authority: none`. The outer proof uses a separate identity domain;
+it cannot satisfy session or enclosing workflow execution identity comparisons.
+No operation switches the original scope or starts the inspected entry.
+
+`status` is `structurally_admitted`, `pending` or `unsupported`. Runtime-dependent
+boundaries remain pending when structural binding succeeds. A known structural
+rejection remains unsupported even when another boundary is pending.
+Missing required root inputs or secret references
+remain unsupported with the shared inspector's diagnostic, such as
+`unresolved_workflow_inputs` or `missing_secret_reference`. A repository-only
+request need not invent a PR or staged runtime request. An unsupported report
+can retain an exact inspection identity when classified captures, workspace
+configuration and engine build identity are verified; this binds the diagnostic
+and captures, never execution readiness. Development, dirty or unrecorded engine
+builds retain diagnostic evidence without an outer proof identity.
+Classification/identity failures omit that identity, and an expected identity
+then rejects. The operation never ensures a controller,
+opens controller state, reads credential values, launches helpers/providers or
+containers, writes configuration or publishes.
+
 Use the separate versioned `inspect_plan_pure_v1` operation for structural
 admission before controller startup:
 
