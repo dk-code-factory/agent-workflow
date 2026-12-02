@@ -220,7 +220,7 @@ func replacementHookPhase(parent context.Context, operation func(context.Context
 }
 
 func TestReplacementHookPhaseContextBoundary(t *testing.T) {
-	ledger, err := OpenLedger(t.TempDir())
+	ledger, err := OpenLedger(fixtureDirectory(t))
 	if err != nil {
 		t.Fatal(err)
 	}
