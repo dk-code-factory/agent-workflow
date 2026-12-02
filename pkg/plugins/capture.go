@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"sort"
 	"unicode/utf8"
@@ -46,6 +47,9 @@ type CapturedPackage struct {
 	// Derived solely from validated descriptor/workflow declarations. This is
 	// build-planning provenance, not another part of the versioned file identity.
 	resourceFiles map[string]bool
+	// Per-workflow dependency provenance never changes the versioned manifest.
+	workflowFiles map[string]map[string]bool
+	workflowCalls map[string]map[string]bool
 }
 
 // Capture validates and retains the complete declared package closure in one
@@ -64,6 +68,14 @@ func newCapturedPackage(descriptor *Descriptor, captured *collector) (*CapturedP
 		files:         make(map[string]file, len(captured.files)),
 		manifest:      PackageManifest{Version: PackageManifestVersion, Entries: make([]PackageEntry, 0, len(captured.files))},
 		resourceFiles: make(map[string]bool, len(captured.resourceFiles)),
+		workflowFiles: make(map[string]map[string]bool, len(captured.workflowFiles)),
+		workflowCalls: make(map[string]map[string]bool, len(captured.workflowCalls)),
+	}
+	for ref, files := range captured.workflowFiles {
+		p.workflowFiles[ref] = maps.Clone(files)
+	}
+	for ref, calls := range captured.workflowCalls {
+		p.workflowCalls[ref] = maps.Clone(calls)
 	}
 	paths := make([]string, 0, len(captured.files))
 	for name := range captured.files {
@@ -147,6 +159,46 @@ func (p *CapturedPackage) Manifest() PackageManifest {
 // Raw descriptor and skill bytes participate through their file digests, so
 // metadata edits change identity even when their parsed meaning is unchanged.
 func (p *CapturedPackage) Digest() string { return p.digest }
+
+// workflowClosureEntries selects only dependencies recorded by the canonical
+// package collector, from already captured bytes. Shared/cached calls retain
+// their own dependency graph; unrelated descriptor resources are excluded.
+func (p *CapturedPackage) workflowClosureEntries(ref string) ([]PackageEntry, error) {
+	selected, visited := map[string]bool{}, map[string]bool{}
+	var visit func(string) error
+	visit = func(ref string) error {
+		if visited[ref] {
+			return nil
+		}
+		files, ok := p.workflowFiles[ref]
+		if !ok {
+			return fmt.Errorf("workflow closure was not captured")
+		}
+		visited[ref] = true
+		for name := range files {
+			selected[name] = true
+		}
+		for child := range p.workflowCalls[ref] {
+			if err := visit(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit(ref); err != nil {
+		return nil, err
+	}
+	entries := []PackageEntry{}
+	for _, entry := range p.manifest.Entries {
+		if selected[entry.Path] {
+			entries = append(entries, entry)
+		}
+	}
+	if len(entries) != len(selected) {
+		return nil, fmt.Errorf("workflow closure source is missing")
+	}
+	return entries, nil
+}
 
 // Admission adapts this exact validated capture to provider-neutral engine data.
 // It never rewalks the installation or reuses a digest for transformed files.

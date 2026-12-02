@@ -303,8 +303,12 @@ and its declared assets are independently recaptured. Every original catalog
 skill binding must remain unchanged in the derived package. The target must
 exist under the same name/path/workflow binding in both catalogs. Foreign
 packages, workflow paths, traversal, undeclared entries and catalog rebinding
-are rejected. Ordinary captured resource specialization remains supported; for
-example, a private derived deployment copy may omit an unused bundled
+are rejected. The target's original transitive workflow, native-definition and
+declared helper/resource closure must retain identical membership, content and
+modes, including declared directories. `target_digest` binds that exact closure
+and target binding. Ordinary captured resource specialization outside the target
+closure remains supported; for example, a private derived deployment copy may
+omit an unused bundled
 `agents.yml` template/resource while retaining the complete original catalog
 and target workflow closure. Workspace assets still cannot overlap package
 paths; their path resolution retains the existing capture semantics.
@@ -326,10 +330,12 @@ boundaries remain pending. Missing required root inputs or secret references
 remain unsupported with the shared inspector's diagnostic, such as
 `unresolved_workflow_inputs` or `missing_secret_reference`. A repository-only
 request need not invent a PR or staged runtime request. An unsupported report
-can retain an exact inspection identity when classified captures and workspace
-configuration are verified; this binds the diagnostic and captures, never
-execution readiness. Classification/identity failures omit that identity, and
-an expected identity then rejects. The operation never ensures a controller,
+can retain an exact inspection identity when classified captures, workspace
+configuration and engine build identity are verified; this binds the diagnostic
+and captures, never execution readiness. Development, dirty or unrecorded engine
+builds retain diagnostic evidence without an outer proof identity.
+Classification/identity failures omit that identity, and an expected identity
+then rejects. The operation never ensures a controller,
 opens controller state, reads credential values, launches helpers/providers or
 containers, writes configuration or publishes.
 

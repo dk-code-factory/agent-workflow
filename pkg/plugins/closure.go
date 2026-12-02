@@ -26,11 +26,22 @@ type collector struct {
 	active        map[string]bool
 	loaded        map[string]*workflows.Workflow
 	open          func(*os.Root, string) (*os.File, error)
-	total         int
+	// Private provenance from the same canonical traversal that captures files.
+	// Direct dependencies and call edges avoid expanding shared closures here.
+	workflowFiles   map[string]map[string]bool
+	workflowCalls   map[string]map[string]bool
+	currentWorkflow string
+	total           int
 }
 
 func newCollector(root string) *collector {
-	return &collector{root: root, files: map[string]file{}, active: map[string]bool{}, loaded: map[string]*workflows.Workflow{}, open: openSourceFile}
+	return &collector{root: root, files: map[string]file{}, active: map[string]bool{}, loaded: map[string]*workflows.Workflow{}, open: openSourceFile, workflowFiles: map[string]map[string]bool{}, workflowCalls: map[string]map[string]bool{}}
+}
+
+func (c *collector) workflowDependency(name string) {
+	if c.currentWorkflow != "" {
+		c.workflowFiles[c.currentWorkflow][name] = true
+	}
 }
 func localPath(name string) (string, error) {
 	if name == "" || strings.ContainsAny(name, "\\\x00") || strings.Contains(name, "${{") || path.IsAbs(name) {
@@ -52,6 +63,7 @@ func (c *collector) read(name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.workflowDependency(name)
 	if f, ok := c.files[name]; ok {
 		if !f.mode.IsRegular() {
 			return nil, fmt.Errorf("%s: requires a regular file of at most 32 MiB", name)
@@ -187,6 +199,7 @@ func (c *collector) resourcePath(name string, allowRoot bool) error {
 		}
 		if e.IsDir() {
 			name := filepath.ToSlash(rel)
+			c.workflowDependency(name)
 			if _, exists := c.files[name]; exists {
 				return nil
 			}
@@ -223,6 +236,7 @@ func (c *collector) agent(name string) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	if info.IsDir() {
+		c.workflowDependency(name)
 		entries, err := os.ReadDir(filepath.Join(c.root, filepath.FromSlash(name)))
 		if err != nil {
 			return err
@@ -315,6 +329,12 @@ func (c *collector) workflow(ref string, depth int) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", ref, err)
 	}
+	if c.currentWorkflow != "" {
+		if c.workflowCalls[c.currentWorkflow] == nil {
+			c.workflowCalls[c.currentWorkflow] = map[string]bool{}
+		}
+		c.workflowCalls[c.currentWorkflow][canonical] = true
+	}
 	return c.visit(canonical, depth)
 }
 func (c *collector) visit(ref string, depth int) error {
@@ -333,6 +353,10 @@ func (c *collector) visit(ref string, depth int) error {
 	if len(c.loaded) >= 201 {
 		return fmt.Errorf("%s: closure exceeds 201 workflows", ref)
 	}
+	parent := c.currentWorkflow
+	c.currentWorkflow = ref
+	c.workflowFiles[ref] = map[string]bool{}
+	defer func() { c.currentWorkflow = parent }()
 	data, err := c.read(ref)
 	if err != nil {
 		return err

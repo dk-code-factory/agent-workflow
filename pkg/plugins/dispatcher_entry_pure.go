@@ -97,6 +97,14 @@ func InspectDispatchEntryPlanPure(ctx context.Context, i DispatchEntryPlanIntent
 	if err != nil || !reflect.DeepEqual(a, b) {
 		return nil, fmt.Errorf("dispatcher inspection target binding differs")
 	}
+	originalClosure, err := original.workflowClosureEntries(a.Workflow)
+	if err != nil {
+		return nil, fmt.Errorf("dispatcher inspection original target closure unavailable")
+	}
+	derivedClosure, err := derived.workflowClosureEntries(b.Workflow)
+	if err != nil || !reflect.DeepEqual(originalClosure, derivedClosure) {
+		return nil, fmt.Errorf("dispatcher inspection target dependency closure differs")
+	}
 	source := derived.admission(b)
 	request, _, err := captureDispatchPlanSource(ctx, bound, source)
 	if err != nil {
@@ -110,7 +118,11 @@ func InspectDispatchEntryPlanPure(ctx context.Context, i DispatchEntryPlanIntent
 	plan.Identity = ""
 	plan.Kind = "dispatcher-entry-structural-plan-v1"
 	plan.SelectionBinding = "captured-cross-entry-inspection-only"
-	p := &DispatchEntryPlanEvidence{Version: 1, Kind: "dispatcher-entry-plan-pure-v1", Status: "unsupported", CallerDigest: entryPlanDigest(i.Intent.Scope.Provenance()), CallerSkill: i.Intent.Scope.Skill, Entry: i.Entry, TargetDigest: entryPlanDigest(b), CatalogDigest: entryPlanDigest(derived.Descriptor().Skills), Plan: plan}
+	target := struct {
+		Binding Skill
+		Closure []PackageEntry
+	}{b, originalClosure}
+	p := &DispatchEntryPlanEvidence{Version: 1, Kind: "dispatcher-entry-plan-pure-v1", Status: "unsupported", CallerDigest: entryPlanDigest(i.Intent.Scope.Provenance()), CallerSkill: i.Intent.Scope.Skill, Entry: i.Entry, TargetDigest: entryPlanDigest(target), CatalogDigest: entryPlanDigest(derived.Descriptor().Skills), Plan: plan}
 	if report.Pending {
 		p.Status = "pending"
 	} else if report.Admitted {
@@ -118,7 +130,7 @@ func InspectDispatchEntryPlanPure(ctx context.Context, i DispatchEntryPlanIntent
 	}
 	// Never turn classification/identity failures into a reusable proof. A valid
 	// unsupported report can still bind exact prospective structural evidence.
-	if report.ConfigDigest != "" {
+	if report.ConfigDigest != "" && report.EngineIdentity == "verified_from_build_metadata" {
 		p.Identity = entryPlanDigest(struct {
 			Evidence       *DispatchEntryPlanEvidence
 			Intent         DispatchIntent

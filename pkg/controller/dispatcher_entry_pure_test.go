@@ -258,8 +258,46 @@ func TestDispatcherInstalledCrossEntryPureEvidence(t *testing.T) {
 				if _, err := call(map[string]any{"expected_identity": baseline.Identity}); err == nil {
 					t.Fatal("freshly captured target code drift escaped proof comparison")
 				}
+				if _, err := call(nil); err == nil {
+					t.Fatal("fresh target substitution accepted without an expected proof")
+				}
 				if err := os.WriteFile(mainPath, mainBytes, 0644); err != nil {
 					t.Fatal(err)
+				}
+				derived, err = plugins.Capture(derivedRoot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"workflows/agents/leaf.yaml", "workflows/helpers/action.py"} {
+					file := filepath.Join(derivedRoot, name)
+					originalBytes := mustReadDispatcherFile(t, file)
+					info, err := os.Stat(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, change := range []string{"content", "mode"} {
+						if change == "content" {
+							err = os.WriteFile(file, append(append([]byte{}, originalBytes...), []byte("\n# substituted target dependency\n")...), info.Mode().Perm())
+						} else {
+							err = os.Chmod(file, info.Mode().Perm()^0100)
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						derived, err = plugins.Capture(derivedRoot)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := call(nil); err == nil {
+							t.Fatal("fresh native/helper target dependency replacement accepted", name, change)
+						}
+						if err := os.WriteFile(file, originalBytes, info.Mode().Perm()); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Chmod(file, info.Mode().Perm()); err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
 				derived, err = plugins.Capture(derivedRoot)
 				if err != nil {
