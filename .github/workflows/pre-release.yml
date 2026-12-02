@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.3' # Match go.mod toolchain and images/pins.json.
+          go-version-file: go.mod
           cache: false
       - uses: ./.github/actions/go-cache
         with:
@@ -45,7 +45,7 @@ jobs:
           save-build: 'true'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '26.13.0'
+          node-version-file: images/pins.json
       - run: test "$(go env GOOS)/$(go env GOARCH)" = '${{ matrix.platform }}'
       - name: Check complete Go dependency locks before tests and packaging
         run: make go-locks-check
@@ -140,7 +140,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.3' # Match go.mod toolchain and images/pins.json.
+          go-version-file: go.mod
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=
       - uses: ./.github/actions/ui-checks
         with:
@@ -153,7 +153,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.3' # Match go.mod toolchain and images/pins.json.
+          go-version-file: go.mod
       - name: Check existing namespace fixture prerequisites
         run: |
           python3 -I -S -B -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
@@ -183,7 +183,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.3' # Match go.mod toolchain and images/pins.json.
+          go-version-file: go.mod
       - name: Install Podman when selected
         if: matrix.runtime == 'podman'
         run: sudo apt-get update && sudo apt-get install -y podman
