@@ -128,8 +128,12 @@ func componentFileSHA(p *CapturedPackage, ref string) string {
 
 // Component skill directories must already be in the selected captured package.
 // Resolve reference spelling without opening any external path or credential.
-func componentSkillSources(p *CapturedPackage, root, ref string, inputs map[string]any) ([]workflows.NativePlanSkill, error) {
+func componentSkillSources(ctx context.Context, p *CapturedPackage, root, ref, classification string, inputs map[string]any) ([]workflows.NativePlanSkill, error) {
 	raw, err := p.ReadFile(ref)
+	if err != nil {
+		return nil, err
+	}
+	inputs, err = workflows.ResolveNativeComponentInputs(ctx, raw, classification, inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +215,7 @@ func InspectDispatchComponentControls(ctx context.Context, i DispatchComponentIn
 	if err != nil {
 		return nil, fmt.Errorf("component_workspace_capture_failed")
 	}
-	skills, err := componentSkillSources(derived, i.Intent.DerivedRoot, ref, i.Inputs)
+	skills, err := componentSkillSources(ctx, derived, i.Intent.DerivedRoot, ref, i.InputsClassification, i.Inputs)
 	if err != nil {
 		return nil, err
 	}

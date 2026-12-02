@@ -29,6 +29,46 @@ func OwnNativeComponentInputs(classification string, inputs map[string]any) (map
 	return owned.Inputs, nil
 }
 
+// ResolveNativeComponentInputs resolves partial controls with the production
+// declaration/default/type resolver over captured workflow bytes. This supplies
+// skill-source discovery with the same defaults as component inspection; it is
+// not task-payload validation or workflow admission.
+func ResolveNativeComponentInputs(ctx context.Context, workflow []byte, classification string, supplied map[string]any) (map[string]any, error) {
+	owned, err := OwnNativeComponentInputs(classification, supplied)
+	if err != nil {
+		return nil, err
+	}
+	w, err := Parse(workflow)
+	if err != nil {
+		return nil, fmt.Errorf("invalid_component_workflow")
+	}
+	return resolveNativeComponentInputs(newNativePlanInputMaterialization(ctx), w.On.WorkflowCall, owned)
+}
+
+func resolveNativeComponentInputs(m *nativePlanInputMaterialization, declaration *WorkflowCall, supplied map[string]any) (map[string]any, error) {
+	// Required execution-only inputs may be absent; referenced control values
+	// still have to resolve later. Preserve explicit null versus absent values.
+	var call *WorkflowCall
+	if declaration != nil {
+		copy := *declaration
+		copy.Inputs = make(map[string]Input, len(copy.Inputs))
+		for name, spec := range declaration.Inputs {
+			spec.Required = false
+			copy.Inputs[name] = spec
+		}
+		copy.Secrets = nil
+		call = &copy
+	}
+	resolved, err := m.resolveRootInputs(call, supplied)
+	if err != nil {
+		return nil, err
+	}
+	if nativePlanCredentialMaterial(resolved) {
+		return nil, fmt.Errorf("input_identity_unverified")
+	}
+	return resolved, nil
+}
+
 // InspectComponentControls keeps the original package envelope intact while
 // examining a component already reachable from its captured entry. Missing
 // execution-only required inputs are permitted; no task-message validation or
@@ -69,7 +109,7 @@ func (c *NativePlanCapture) InspectComponentControls(ctx context.Context, entry 
 		return nil, fmt.Errorf("unsupported_component_shape")
 	}
 	coordinate := fmt.Sprintf("%s/jobs/%s/steps/%d", ref, selected.Job, selected.Step)
-	result := &NativePlan{Sources: c.bundle, skillProjections: newNativePlanSkillProjections()}
+	result := &NativePlan{Sources: c.SourceManifest(), skillProjections: newNativePlanSkillProjections()}
 	hold := func(reason string, pending bool) (*NativePlan, error) {
 		result.Tasks = []NativePlanTask{{Coordinate: coordinate, Reason: reason, Pending: pending}}
 		return result, nil
@@ -77,20 +117,7 @@ func (c *NativePlanCapture) InspectComponentControls(ctx context.Context, entry 
 	if job.ForEach != nil || job.Repeat != nil || job.Container != nil {
 		return hold("unsupported_component_shape", false)
 	}
-	// Keep the production declaration/default/type resolver. Required execution
-	// inputs may be absent because only referenced controls are being inspected.
-	var call *WorkflowCall
-	if w.On.WorkflowCall != nil {
-		copy := *w.On.WorkflowCall
-		copy.Inputs = make(map[string]Input, len(copy.Inputs))
-		for name, spec := range w.On.WorkflowCall.Inputs {
-			spec.Required = false
-			copy.Inputs[name] = spec
-		}
-		copy.Secrets = nil
-		call = &copy
-	}
-	inputs, err := m.inputValues.resolveRootInputs(call, owned.Inputs)
+	inputs, err := resolveNativeComponentInputs(m.inputValues, w.On.WorkflowCall, owned.Inputs)
 	if err != nil {
 		return nil, err
 	}

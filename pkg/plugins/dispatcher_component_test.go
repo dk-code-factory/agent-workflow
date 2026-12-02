@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,105 @@ func componentInspect(t *testing.T, i DispatchComponentIntent) *DispatchComponen
 		t.Fatal(err)
 	}
 	return p
+}
+
+func componentDefaultSkillFixture(t *testing.T) DispatchComponentIntent {
+	t.Helper()
+	i := componentFixture(t)
+	for _, root := range []string{i.Intent.Scope.OriginalRoot, i.Intent.DerivedRoot} {
+		name := filepath.Join(root, i.Component)
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(string(raw), "inputs: {claim:", fmt.Sprintf("inputs: {selected: {type: skill, default: {directory: %q}}, subject: {type: string, required: true}, claim:", filepath.Join(root, "component-skills/review")), 1)
+		text = strings.Replace(text, "          output:", "          skill: {input: selected, arguments: 'Review ${{ inputs.subject }}', resources: [note.txt], evidence: {invocation: required}}\n          output:", 1)
+		put(t, root, i.Component, text)
+		put(t, root, "workflows/reviewer.yaml", "name: reviewer\ndescription: Review task\nmodel: sonnet\ninstructions: Review\n")
+		put(t, root, "component-skills/review/SKILL.md", "---\nname: component-default\ndescription: Review one captured task\n---\nRead note.txt.\n")
+		put(t, root, "component-skills/review/note.txt", "PRIVATE_DEFAULT_SKILL_RESOURCE\n")
+		d, err := ReadDescriptor(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Resources = append(d.Resources, "component-skills/")
+		writeDispatcherDescriptor(t, root, *d)
+	}
+	a, err := Capture(i.Intent.Scope.OriginalRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Capture(i.Intent.DerivedRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.Intent.Scope.OriginalDigest, i.Intent.DerivedDigest = a.Digest(), b.Digest()
+	i.OriginalComponentFileSHA256, i.DerivedComponentFileSHA256 = componentFileSHA(a, i.Component), componentFileSHA(b, i.Component)
+	i.Inputs["subject"] = "PRIVATE_DEFAULT_SKILL_ARGUMENT"
+	return i
+}
+
+func TestDispatchComponentControlsResolvesCapturedSkillDefaults(t *testing.T) {
+	componentVerifiedBuild(t)
+	i := componentDefaultSkillFixture(t)
+	implicit := componentInspect(t, i)
+	if implicit.Status != "controls_admitted" || implicit.Scoped == nil || implicit.Scoped.SkillStatus != "admitted" || implicit.TaskPayload != "not_validated" {
+		t.Fatal("omitted captured skill default was not admitted", implicit)
+	}
+	i.Inputs["selected"] = map[string]any{"directory": filepath.Join(i.Intent.DerivedRoot, "component-skills/review")}
+	explicit := componentInspect(t, i)
+	if explicit.Status != "controls_admitted" || explicit.Scoped == nil || explicit.Scoped.Identity != implicit.Scoped.Identity {
+		t.Fatal("identical explicit/default selections disagree", implicit, explicit)
+	}
+	raw, _ := json.Marshal(explicit)
+	for _, private := range []string{i.Intent.DerivedRoot, "PRIVATE_DEFAULT_SKILL_RESOURCE", "PRIVATE_DEFAULT_SKILL_ARGUMENT", "PRIVATE_TOKEN"} {
+		if strings.Contains(string(raw), private) {
+			t.Fatal("default source/input material escaped", private)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(i.Intent.Scope.Workspace, ".agent-workflow")); !os.IsNotExist(err) {
+		t.Fatal("default resolution opened state", err)
+	}
+}
+
+func TestDispatchComponentControlsHoldsInvalidSkillDefaultsAndInputs(t *testing.T) {
+	componentVerifiedBuild(t)
+	for _, variant := range []string{"explicit-null", "unknown-input", "foreign-default", "unadmitted-default", "missing-default"} {
+		t.Run(variant, func(t *testing.T) {
+			i := componentDefaultSkillFixture(t)
+			switch variant {
+			case "explicit-null":
+				i.Inputs["selected"] = nil
+			case "unknown-input":
+				i.Inputs["unknown"] = "PRIVATE_UNKNOWN_CONTROL"
+			case "unadmitted-default":
+				put(t, i.Intent.DerivedRoot, "component-skills/review/SKILL.md", "Not admitted skill metadata\n")
+			case "foreign-default", "missing-default":
+				selected := filepath.Join(i.Intent.DerivedRoot, "component-skills/missing")
+				if variant == "foreign-default" {
+					selected = filepath.Join(t.TempDir(), "never-read")
+				}
+				name := filepath.Join(i.Intent.DerivedRoot, i.Component)
+				raw, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, i.Intent.DerivedRoot, i.Component, strings.Replace(string(raw), filepath.Join(i.Intent.DerivedRoot, "component-skills/review"), selected, 1))
+			}
+			capture, err := Capture(i.Intent.DerivedRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i.Intent.DerivedDigest, i.DerivedComponentFileSHA256 = capture.Digest(), componentFileSHA(capture, i.Component)
+			proof, err := InspectDispatchComponentControls(t.Context(), i)
+			if err == nil && (proof.Status == "controls_admitted" || proof.Scoped != nil) {
+				t.Fatal("invalid default/control input gained a key", proof)
+			}
+			if err != nil && (strings.Contains(err.Error(), i.Intent.DerivedRoot) || strings.Contains(err.Error(), "PRIVATE_")) {
+				t.Fatal("default refusal exposed private source/input", err)
+			}
+		})
+	}
 }
 
 func TestDispatchComponentControlsSeparateProofAndPayload(t *testing.T) {
