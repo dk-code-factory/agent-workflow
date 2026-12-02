@@ -2,6 +2,7 @@ package prfix
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -148,54 +149,131 @@ func TestReplacementHookChangesAdmitNewReviewCycle(t *testing.T) {
 			req.Options["tasks"] = []any{"custom:review"}
 			req.Adapters = map[string]Adapter{"custom:review": reviewAdapter()}
 			configFile(t, "", map[string]any{"processes": map[string]any{"pr-fix": map[string]any{"hooks": map[string]any{}}}})
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			prepared, err := Prepare(ctx, root, provider, req)
-			if err != nil {
-				t.Fatal(err)
-			}
+			var prepared Prepared
+			replacementHookPhase(t.Context(), func(ctx context.Context) {
+				var err error
+				prepared, err = Prepare(ctx, root, provider, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
 			_, _, runtime := executeFixture(t, root, provider, prepared, &fakeSession{})
 			configFile(t, "", map[string]any{"processes": map[string]any{"pr-fix": map[string]any{"hooks": map[string]any{phase: []any{map[string]any{"instructions": "New hook for future cycles."}}}}}})
 			req.Run = prepared.LogicalRun
-			replacement, err := Prepare(ctx, root, provider, req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan, err := ReadPlan(replacement.Plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			previous, err := ReadPlan(prepared.Plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			live, err := runtime.live(ctx, plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			oldReview, _ := previous.Occurrence(previous.Groups["tasks"][0][0])
-			newReview, _ := plan.Occurrence(plan.Groups["tasks"][0][0])
-			if occurrenceFingerprint(previous.Snapshot, oldReview) == occurrenceFingerprint(live, newReview) {
-				t.Fatal("changed governing hook configuration did not invalidate review")
-			}
+			var replacement Prepared
+			var plan Plan
+			var newReview Occurrence
+			replacementHookPhase(t.Context(), func(ctx context.Context) {
+				var err error
+				replacement, err = Prepare(ctx, root, provider, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan, err = ReadPlan(replacement.Plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				previous, err := ReadPlan(prepared.Plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				live, err := runtime.live(ctx, plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldReview, _ := previous.Occurrence(previous.Groups["tasks"][0][0])
+				newReview, _ = plan.Occurrence(plan.Groups["tasks"][0][0])
+				if occurrenceFingerprint(previous.Snapshot, oldReview) == occurrenceFingerprint(live, newReview) {
+					t.Fatal("changed governing hook configuration did not invalidate review")
+				}
+			})
 			session := &fakeSession{}
 			ex, run, _ := executeFixture(t, root, provider, replacement, session)
 			if run.Outputs["selected_complete"] != true || session.calls["completion"] != 1 || session.calls[newReview.ID] != 1 || session.calls[plan.Groups[phase][0][0]] != 1 {
 				t.Fatal("replacement review or newly admitted hook did not complete", run.Outputs, session.calls)
 			}
-			ledger, err := runtime.ledger()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cycles int
-			err = ledger.db.QueryRowContext(ctx, "SELECT count(*) FROM reservations WHERE run=? AND kind='review'", plan.LogicalRun).Scan(&cycles)
-			ledger.Close()
-			if err != nil || cycles != 2 {
-				t.Fatal("replacement failed to retain both review cycles", cycles, err)
-			}
+			replacementHookPhase(t.Context(), func(ctx context.Context) {
+				ledger, err := runtime.ledger()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cycles int
+				err = ledger.db.QueryRowContext(ctx, "SELECT count(*) FROM reservations WHERE run=? AND kind='review'", plan.LogicalRun).Scan(&cycles)
+				ledger.Close()
+				if err != nil || cycles != 2 {
+					t.Fatal("replacement failed to retain both review cycles", cycles, err)
+				}
+			})
 			if _, err := resumeFixture(t, ex, run.ID, false); err != nil {
 				t.Fatal("replacement cache reuse failed", err)
 			}
+		})
+	}
+}
+
+// Fixture executions have independent deadlines. Preparation and inspection
+// phases each need their own budget, still subordinate to the test's lifetime.
+func replacementHookPhase(parent context.Context, operation func(context.Context)) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	operation(ctx)
+}
+
+func TestReplacementHookPhaseContextBoundary(t *testing.T) {
+	ledger, err := OpenLedger(fixtureDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ledger.Close() })
+	query := func(ctx context.Context) error {
+		var cycles int
+		return ledger.db.QueryRowContext(ctx, "SELECT count(*) FROM reservations").Scan(&cycles)
+	}
+	for _, ended := range []string{"canceled", "expired"} {
+		t.Run(ended, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var earlier context.Context
+			var want error
+			if ended == "canceled" {
+				replacementHookPhase(parent, func(ctx context.Context) {
+					earlier = ctx
+					if err := query(ctx); err != nil {
+						t.Fatal("initial phase query failed", err)
+					}
+				})
+				want = context.Canceled
+			} else {
+				expired, stop := context.WithDeadline(parent, time.Now().Add(-time.Second))
+				defer stop()
+				want = context.DeadlineExceeded
+				replacementHookPhase(expired, func(ctx context.Context) {
+					earlier = ctx
+					if err := query(ctx); !errors.Is(err, want) {
+						t.Fatal("query ignored expiry within its phase", err)
+					}
+				})
+			}
+			if err := query(earlier); !errors.Is(err, want) {
+				t.Fatal("query accepted an ended phase", err, want)
+			}
+			replacementHookPhase(parent, func(ctx context.Context) {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Minute {
+					t.Fatal("later phase lost its two-minute bound")
+				}
+				if err := query(ctx); err != nil {
+					t.Fatal("earlier phase prevented a valid later query", err)
+				}
+				cancel()
+				if err := query(ctx); !errors.Is(err, context.Canceled) {
+					t.Fatal("query ignored cancellation within its phase", err)
+				}
+			})
+			replacementHookPhase(parent, func(ctx context.Context) {
+				if err := query(ctx); !errors.Is(err, context.Canceled) {
+					t.Fatal("new phase ignored parent cancellation", err)
+				}
+			})
 		})
 	}
 }
