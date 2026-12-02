@@ -461,6 +461,48 @@ class RuntimeStartupTests(unittest.TestCase):
             self.assertEqual(output.getvalue().count('start/info/stop/restart/info/stop OK'), 2)
             self.assertFalse(list(Path(directory).iterdir()))
 
+    def test_cli_failed_restart_reports_tail_before_cleanup_and_preserves_failure(self):
+        for diagnostics_fail in [False, True]:
+            with self.subTest(diagnostics_fail=diagnostics_fail), tempfile.TemporaryDirectory() as directory:
+                host, patches = self.fake_host(directory)
+                failures = []
+                deleted = []
+                def popen(command, **kwargs):
+                    if host.processes:
+                        host.fail = 'start'
+                        host.daemon_log = b'old-restart-prefix' + b'x' * 8192 + b'\nfailed restart daemon tail\n'
+                    return host.popen(command, **kwargs)
+                real_diagnostics = runtime.DisposableRuntime._print_startup_diagnostics
+                def diagnostics(fixture, error):
+                    failures.append(error)
+                    if diagnostics_fail:
+                        raise OSError('diagnostic output failed')
+                    real_diagnostics(fixture, error)
+                with patches, patch.dict(os.environ, {'TMPDIR': directory}), \
+                     patch.object(runtime.subprocess, 'Popen', side_effect=popen), \
+                     patch.object(runtime.DisposableRuntime, '_print_startup_diagnostics', diagnostics), \
+                     patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                    def run(command, **kwargs):
+                        result = host.run(command, **kwargs)
+                        if command[:3] == ['sudo', 'rm', '-rf']:
+                            if not diagnostics_fail:
+                                self.assertIn('failed restart daemon tail', stderr.getvalue())
+                                self.assertNotIn('old-restart-prefix', stderr.getvalue())
+                            deleted.append(command[-1])
+                            shutil.rmtree(command[-1])
+                        return result
+                    with patch.object(runtime.subprocess, 'run', side_effect=run):
+                        with self.assertRaisesRegex(ValueError, 'failed to start.*exit 1') as raised:
+                            runtime.main(['--check', 'docker'])
+                    self.assertEqual(len(host.processes), 2)
+                    self.assertTrue(all(not p['running'] for p in host.processes.values()))
+                    self.assertEqual(len(deleted), 1)
+                    self.assertFalse(Path(deleted[0]).exists())
+                    self.assertEqual(len(failures), 1)
+                    self.assertIs(raised.exception, failures[0])
+                    if diagnostics_fail:
+                        self.assertIn('Startup diagnostics unavailable: OSError', raised.exception.__notes__)
+
     def test_cli_owned_paths_fit_docker_libnetwork_unix_socket_limit(self):
         real_fixture = runtime.DisposableRuntime
         sockets = []

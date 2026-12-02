@@ -198,7 +198,14 @@ def main(argv=None):
                 subprocess.run([name, 'info'], env=fixture.environment, check=True, capture_output=True, timeout=15)
                 spec = fixture.root / 'service.json'
                 control(spec, 'stop')
-                control(spec, 'start')
+                try:
+                    control(spec, 'start')
+                except BaseException as error:
+                    try:
+                        fixture._print_startup_diagnostics(error)
+                    except Exception as diagnostic_error:
+                        error.add_note('Startup diagnostics unavailable: ' + type(diagnostic_error).__name__)
+                    raise
                 subprocess.run([name, 'info'], env=fixture.environment, check=True, capture_output=True, timeout=15)
             print(name + ': start/info/stop/restart/info/stop OK', flush=True)
     finally:
