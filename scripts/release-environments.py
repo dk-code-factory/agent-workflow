@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set up tag-only release environments; credentials only travel through stdin."""
+"""Set up release environments or explicitly enable approved PR pre-release candidates."""
 import argparse
 import json
 from pathlib import Path
@@ -31,9 +31,11 @@ def pages(path, field):
             return result
         page += 1
 
-def configure(name, reviewer=None):
+def configure(name, reviewer=None, allow_pr=False):
     path = 'repos/' + REPO + '/environments/' + quote(name, safe='')
     current = api('GET', path, missing=True) or {}
+    if allow_pr and current.get('deployment_branch_policy') != {'protected_branches': False, 'custom_branch_policies': True}:
+        raise ValueError('PR migration requires existing custom deployment policies; reconcile the environment explicitly')
     rules = current.get('protection_rules', [])
     # Custom protection rules are not overwritten by the environment PUT API.
     body = {'deployment_branch_policy': {'protected_branches': False, 'custom_branch_policies': True},
@@ -51,11 +53,20 @@ def configure(name, reviewer=None):
             reviewers.append(entry)
         body['prevent_self_review'] = False
     existing = pages(path + '/deployment-branch-policies', 'branch_policies') if (current.get('deployment_branch_policy') or {}).get('custom_branch_policies') else []
-    if any(r.get('type') != 'tag' or r['name'] != 'v*' for r in existing):
+    allowed = {('tag', 'v*')}
+    pr_policy = ('branch', 'refs/pull/*/merge')
+    if name == 'pre-release':
+        allowed.add(pr_policy)
+    if allow_pr and name != 'pre-release':
+        raise ValueError('PR policies are only supported on pre-release')
+    if allow_pr and ('tag', 'v*') not in {(r.get('type'), r['name']) for r in existing}:
+        raise ValueError('PR migration requires the existing v* tag policy; reconcile the environment explicitly')
+    if any((r.get('type'), r['name']) not in allowed for r in existing):
         raise ValueError(name + ' has unrelated deployment policies; reconcile them explicitly before setup')
     api('PUT', path, body)
-    if not existing:
-        api('POST', path + '/deployment-branch-policies', {'name': 'v*', 'type': 'tag'})
+    required = {('tag', 'v*')} | ({pr_policy} if allow_pr else set())
+    for kind, pattern in sorted(required - {(r.get('type'), r['name']) for r in existing}):
+        api('POST', path + '/deployment-branch-policies', {'name': pattern, 'type': kind})
     return path
 
 def upload(name, path):
@@ -73,16 +84,23 @@ def upload(name, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--allow-pr-pre-release', action='store_true', help='explicitly add refs/pull/*/merge to pre-release while preserving existing protections')
     parser.add_argument('--replace-credentials', action='store_true')
     parser.add_argument('--codex-auth-file', type=Path, default=CODEX)
     parser.add_argument('--claude-token-file', type=Path, default=CLAUDE)
     args = parser.parse_args()
     if not args.apply:
-        print('Configure pre-release (two subscription secrets) and release-certification (dkropachev, self-review allowed); tag policies v*. Use --apply; existing secrets require --replace-credentials.')
+        print('Configure pre-release (two subscription secrets) and release-certification (dkropachev, self-review allowed); tag policies v*. Use --apply; opt-in --allow-pr-pre-release adds PR merges while preserving existing protections; existing secrets require --replace-credentials.')
         return
     info = api('GET', 'repos/' + REPO)
     if info['full_name'] != REPO or not info['permissions'].get('admin'):
         raise ValueError('repository administrator access required')
+    if args.allow_pr_pre_release:
+        if args.replace_credentials:
+            raise ValueError('enable PR access separately from explicit credential rotation')
+        configure('pre-release', allow_pr=True)
+        print('PR pre-release merge policy enabled; certification and credentials were not changed.')
+        return
     reviewer = api('GET', 'users/dkropachev')['id']
     path = configure('pre-release')
     configure('release-certification', reviewer)

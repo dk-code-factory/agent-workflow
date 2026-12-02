@@ -21,7 +21,10 @@ def require(ok, message):
     if not ok:
         raise ValueError(message)
 
-def authorize():
+def authorize(fresh=True):
+    if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':
+        from pr_prerelease import authorize as authorize_pr, identity
+        return authorize_pr() if fresh else identity()
     ref = os.environ.get('GITHUB_REF', '')
     require(os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_REPOSITORY') == REPO
             and os.environ.get('GITHUB_EVENT_NAME') == 'push' and re.fullmatch(r'refs/tags/v\d+\.\d+\.\d+', ref)
@@ -74,12 +77,12 @@ def private_write(path, value):
         stream.write(value)
 
 def setup(state, dist):
-    authorize()
+    origin = authorize()
     codex, claude = credentials(os.environ.get('CODEX_AUTH_JSON', ''), os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', ''))
     mask(codex)
     mask(claude)
     state.mkdir(mode=0o700)  # Exclusive ownership; never reuse ambient provider state.
-    private_write(state / "owner.json", json.dumps(authorize()))
+    private_write(state / "owner.json", json.dumps(origin))
     (state / 'codex').mkdir(mode=0o700)
     (state / 'claude').mkdir(mode=0o700)
     (state / 'home').mkdir(mode=0o700)
@@ -97,7 +100,7 @@ def setup(state, dist):
             and build['source_fingerprint'] == source_fingerprint(), 'archive does not match clean release candidate')
     subprocess.run(['npm', 'ci', '--prefix', str(package / 'bridge/claude'), '--ignore-scripts', '--no-audit', '--no-fund'], check=True)
     private_write(state / 'package', str(package))
-    private_write(state / 'origin.json', json.dumps(authorize()))
+    private_write(state / 'origin.json', json.dumps(origin))
 
 def provider_env(state):
     env = {k: v for k, v in os.environ.items() if k not in ['GH_TOKEN', 'GITHUB_TOKEN', 'CODEX_AUTH_JSON', 'CLAUDE_CODE_OAUTH_TOKEN',
@@ -227,7 +230,11 @@ def aggregate(state, dist, output):
               'records': sum([p['records'] for p in phases], []), 'runtime_recovery': sum([p['runtime_recovery'] for p in phases], []),
               'images': {a: json.loads((dist / ('worker-linux-' + a + '.json')).read_text())['image'] for a in ['amd64', 'arm64']}}
     from release_certification import validate_automated
-    validate_automated(report)
+    if origin.get('kind') == 'pull_request':
+        from release_certification import validate_coverage
+        validate_coverage(report)
+    else:
+        validate_automated(report)
     output.mkdir(parents=True, exist_ok=True)
     (output / 'automated-evidence.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
 
@@ -236,7 +243,7 @@ def cleanup(state):
         return
     # The state is created exclusively by setup, outside the checkout.
     require(state.resolve().parent == Path(os.environ['RUNNER_TEMP']).resolve() and state.name == 'release-provider-e2e', 'refusing cleanup outside owned runner state')
-    require(json.loads((state / 'owner.json').read_text()) == authorize(), 'refusing cleanup of another run or attempt')
+    require(json.loads((state / 'owner.json').read_text()) == authorize(fresh=False), 'refusing cleanup of another run or attempt')
     require(not any(state.glob('runtime-*')), 'refusing cleanup while disposable runtime state remains; shutdown was not confirmed')
     subprocess.run(['sudo', 'rm', '-rf', '--', str(state)], check=True)
 

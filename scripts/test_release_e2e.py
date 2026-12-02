@@ -635,6 +635,14 @@ class CertificationTests(unittest.TestCase):
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 self.validate(value)
 
+    def test_pr_evidence_cannot_be_certified_even_with_a_tag_shaped_ref(self):
+        for ref in ['refs/pull/42/merge', 'refs/tags/v' + self.policy['version']]:
+            report = copy.deepcopy(self.report)
+            report['origin'].update(kind='pull_request', ref=ref)
+            cert.validate_coverage(report, self.policy, self.commit, self.fingerprint)
+            with self.assertRaises(ValueError):
+                cert.validate_automated(report, self.policy, self.commit, self.fingerprint, self.env)
+
     def test_signed_report_cannot_change_automated_records_or_origin(self):
         for key in ['origin', 'records', 'runtime_recovery', 'images', 'candidate', 'source_fingerprint', 'reviewed']:
             signed=copy.deepcopy(self.report)

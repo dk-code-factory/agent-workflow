@@ -130,14 +130,63 @@ retain full matrix concurrency and keep their original non-canceling behavior.
 A manual `gh workflow run pre-release.yml --ref <candidate>` does not replace the
 release workflow's mandatory invocation on the exact signed candidate.
 
+## Labeled PR pre-release candidates
+
+Apply `ci:pre-release` to an open same-repository PR to run the release pipeline's
+full deterministic checks, reproducible archives, both fixture image builds and
+scans, followed by smoke/session and provider/runtime E2E. The label persists:
+trusted subsequent pushes and reopening the PR start a new candidate run. Remove
+and reapply the label to request a fresh run without a push. Ordinary unlabeled
+PR CI does not receive provider credentials. Fork PRs are excluded.
+
+Both the event sender and the person rerunning a workflow must currently have
+write, maintain or admin repository permission. Triage permission and
+`author_association` do not authorize provider calls. Validation pins the exact
+`refs/pull/<number>/merge` commit as `GITHUB_SHA`; it checks the live PR's label,
+open state, repository identities, head/base commits, mergeability and current
+merge ref. A newer run cancels an obsolete run for the same PR. Authorization is
+checked again after existing environment protections, immediately before credentials are
+materialized, and before each provider phase. Removed labels, closed PRs, changed
+commits and permission revocation stop further admission. Cleanup still removes
+owned credentials after admission is revoked. If GitHub has not computed the
+mergeability/ref yet, validation fails closed; retry the current candidate.
+
+Provider E2E uses the existing `pre-release` environment and all its configured
+approvals and protections. Applying the label as a verified repository writer is
+the explicit opt-in for candidate code to use provider credentials; review workflow
+and authorization changes before applying it. This mechanism does not add an
+approval requirement. Enabling PR access is an explicit administrator migration:
+
+```sh
+python3 scripts/release-environments.py --apply --allow-pr-pre-release
+```
+
+This adds only the branch rule `refs/pull/*/merge` alongside the existing `v*`
+tag rule on `pre-release`. Migration requires the existing custom deployment-policy
+mode and `v*` rule; reconcile other modes or policies explicitly before enabling it.
+Existing reviewers, self-review policy, timers, admin bypass preference, custom
+protection rules and credentials are preserved. GitHub documents the PR merge
+branch rule in [deployment branch restrictions](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+The flag does not change `release-certification`, which remains tag-only.
+Creating the label, applying this migration and running paid provider scenarios
+are separate operator actions; editing or testing this mechanism does not perform
+them or authorize local live calls.
+
+PR artifacts contain the merge candidate and a distinct `pull_request` origin.
+They provide testing evidence only. PR runs cannot request certification, attest
+or publish a release, and PR evidence is rejected by the release certifier even
+if its ref is changed to resemble a version tag. A signed version-tag run must
+produce its own immutable automated evidence.
+
 An administrator sets up the existing repository once with:
 
 ```sh
 python3 scripts/release-environments.py --apply
 ```
 
-This idempotently configures tag-only `v*` policies on `pre-release` and
-`release-certification`. The latter requires `dkropachev` and permits self-review.
+By default, this idempotently configures tag-only `v*` policies on `pre-release`
+and `release-certification`. A previously enabled PR policy on `pre-release` is
+preserved; the PR opt-in described above is required to add it. The latter requires `dkropachev` and permits self-review.
 Existing wait timers, reviewers, bypass preferences, custom protection rules and
 unrelated secrets are preserved. Conflicting deployment branch policies stop
 setup for explicit reconciliation. Existing credentials are preserved; explicit

@@ -2,26 +2,38 @@ name: Release
 on:
   push:
     tags: ['v*']
+  pull_request:
+    types: [labeled, synchronize, reopened]
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  # Unrelated label events must not cancel a candidate whose label persists.
+  group: release-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'ci:pre-release' && github.run_id || 'candidate' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate:
+    if: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci:pre-release') && (github.event.action != 'labeled' || github.event.label.name == 'ci:pre-release')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: git fetch origin main:refs/remotes/origin/main
+      - if: github.event_name == 'push'
+        run: git fetch origin main:refs/remotes/origin/main
       - name: Validate signed candidate and exact-commit main CI
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: python3 scripts/validate-release.py "$TAG" --phase candidate
+      - name: Authorize labeled immutable PR merge candidate
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/pr_prerelease.py
   checks:
     needs: validate
     uses: ./.github/workflows/pre-release.yml
@@ -148,16 +160,28 @@ jobs:
           sudo apt-get install -y podman uidmap slirp4netns
       - name: Verify disposable Docker and Podman services before provider calls
         run: python3 scripts/release_runtime.py --check docker podman
+      - name: Revalidate PR authorization after environment protections and before secrets
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/pr_prerelease.py
       - name: Materialize private subscription authentication
         env:
+          GH_TOKEN: ${{ github.token }}
           CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: python3 scripts/release_e2e.py setup --state "$RUNNER_TEMP/release-provider-e2e"
       - name: Smoke and resumable session E2E
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_e2e.py smoke --state "$RUNNER_TEMP/release-provider-e2e"
       - name: Full provider and disposable runtime recovery matrix
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_e2e.py matrix --state "$RUNNER_TEMP/release-provider-e2e"
       - name: Require complete sanitized evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_e2e.py aggregate --state "$RUNNER_TEMP/release-provider-e2e" --output dist/e2e
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -170,7 +194,7 @@ jobs:
         run: python3 scripts/release_e2e.py cleanup --state "$RUNNER_TEMP/release-provider-e2e"
   certify:
     needs: [archives, images, provider-e2e]
-    if: ${{ needs.archives.result == 'success' && needs.images.result == 'success' && needs.provider-e2e.result == 'success' }}
+    if: ${{ github.event_name == 'push' && needs.archives.result == 'success' && needs.images.result == 'success' && needs.provider-e2e.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: release-certification
     outputs:
@@ -200,6 +224,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   publish:
+    if: ${{ github.event_name == 'push' }}
     needs: [archives, images, provider-e2e, certify]
     runs-on: ubuntu-24.04
     permissions:

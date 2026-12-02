@@ -26,10 +26,18 @@ def validate_automated(report, policy=None, commit=None, fingerprint=None, envir
     fingerprint = fingerprint or source_fingerprint()
     environment = os.environ if environment is None else environment
     origin = report.get('origin', {})
-    require(origin.get('repository') == policy['repository'] and origin.get('workflow') == '.github/workflows/release.yml'
+    require(origin.get('kind') in [None, 'version_tag'] and origin.get('repository') == policy['repository'] and origin.get('workflow') == '.github/workflows/release.yml'
             and origin.get('ref') == 'refs/tags/v' + policy['version'] and str(origin.get('run_id')) == environment.get('GITHUB_RUN_ID')
             and re.fullmatch(r'[1-9][0-9]*', str(origin.get('run_attempt', '')))
             and int(origin['run_attempt']) <= int(environment.get('GITHUB_RUN_ATTEMPT', '0')), 'E2E evidence belongs to another workflow run or attempt')
+    return validate_coverage(report, policy, commit, fingerprint)
+
+
+def validate_coverage(report, policy=None, commit=None, fingerprint=None):
+    """Validate shared coverage; this does not authorize release certification."""
+    policy = policy or json.loads((ROOT / 'release/policy.json').read_text())
+    commit = commit or git('rev-parse', 'HEAD')
+    fingerprint = fingerprint or source_fingerprint()
     automated_policy = copy.deepcopy(policy)
     automated_policy['required_evidence'] = [r for r in policy['required_evidence'] if r['scenario'] != 'disposable-github-publication']
     require(len(report.get('records', [])) == len(automated_policy['required_evidence']), 'missing, duplicate or unexpected automated coverage')
