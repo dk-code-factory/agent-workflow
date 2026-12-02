@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify archive contents/checksums and pinned image metadata without providers."""
+"""Verify CLI/plugin release contents and checksums without providers."""
 import hashlib
 import json
 import re
@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 from guardian_assets import verify_guardians
 from plugin_package import plugin_files, verify_plugin
+from release_assets import release_asset_names, FINALIZATION_ASSETS, REQUIRED_AUDITS
 
 root = Path(sys.argv[1] if len(sys.argv) > 1 else "dist").resolve()
 source_root = Path(__file__).resolve().parents[1]
@@ -89,44 +90,16 @@ plugin_zip = root / ("agent-workflow-plugin-" + version + ".zip")
 if plugin_zip.name not in checksums:
     raise SystemExit("plugin ZIP missing from checksums")
 verify_plugin(plugin_zip, version)
-for image in (root / "worker-linux-amd64.json", root / "worker-linux-arm64.json"):
-    if not image.exists():
-        continue
-    value = json.loads(image.read_text())
-    if Path(value["archive"]).name != value["archive"] or value["archive"] not in checksums or image.name not in checksums:
-        raise SystemExit("unsafe or unchecked worker image artifact")
-    if digest_file(root / value["archive"]) != value["archive_sha256"]:
-        raise SystemExit("worker image archive checksum mismatch")
-    with tarfile.open(root / value["archive"]) as source:
-        names = set(source.getnames())
-        if "index.json" in names:
-            index = json.load(source.extractfile("index.json"))
-            if len(index["manifests"]) != 1:
-                raise SystemExit("expected one worker image manifest")
-            manifest_digest = index["manifests"][0]["digest"]
-            manifest_bytes = source.extractfile("blobs/" + manifest_digest.replace(":", "/")).read()
-            if "sha256:" + hashlib.sha256(manifest_bytes).hexdigest() != manifest_digest:
-                raise SystemExit("OCI manifest digest mismatch")
-            manifest = json.loads(manifest_bytes)
-            config_digest = manifest["config"]["digest"]
-            config = source.extractfile("blobs/" + config_digest.replace(":", "/")).read()
-        elif "manifest.json" in names:
-            manifest = json.load(source.extractfile("manifest.json"))
-            if len(manifest) != 1:
-                raise SystemExit("expected one Docker worker image")
-            config = source.extractfile(manifest[0]["Config"]).read()
-        else:
-            raise SystemExit("unknown worker image archive format")
-        if "sha256:" + hashlib.sha256(config).hexdigest() != value["image"]:
-            raise SystemExit("worker image identity does not match archive config")
-        config = json.loads(config)
-        if config["architecture"] != value["architecture"] or config["os"] != "linux":
-            raise SystemExit("worker image platform mismatch")
-        if str(config["config"].get("User", "")).split(":")[0] in ["", "0", "root"]:
-            raise SystemExit("worker image must default to non-root")
+# Fixture images remain internal CI inputs. A public release cannot include
+# their archives, metadata, scanner reports, registry inventory or provenance.
+asset_names = release_asset_names('v' + version) | FINALIZATION_ASSETS
+if any(p.name not in asset_names or not p.is_file() or p.is_symlink() for p in root.iterdir()):
+    raise SystemExit("unexpected release output; CI fixture images are not release assets")
 manifest_path = root / "release-manifest.json"
 if manifest_path.exists():
     manifest = json.loads(manifest_path.read_text())
+    if "registry" in manifest:
+        raise SystemExit("release manifest must not distribute a worker image registry")
     if manifest["repository"] != "dk-code-factory/agent-workflow" or not re.fullmatch(r"[0-9a-f]{40}", manifest["commit"]):
         raise SystemExit("release manifest identity mismatch")
     if not re.fullmatch(r"[0-9a-f]{64}", manifest["source_fingerprint"]):
@@ -146,10 +119,10 @@ if manifest_path.exists():
         platforms.add((build["os"], build["arch"]))
     if len(checked) != 4 or platforms != {(os, arch) for os in ["linux", "darwin"] for arch in ["amd64", "arm64"]}:
         raise SystemExit("release must contain all four CLI platforms")
-    for arch in ["amd64", "arm64"]:
-        if not (root / ("worker-linux-" + arch + ".json")).exists():
-            raise SystemExit("release worker platform missing")
     summary = json.loads((root / "vulnerability-summary.json").read_text())
-    if summary.get("all_checks_passed") is not True or len(summary.get("reports", [])) != 3 or any(r["exit_code"] != 0 for r in summary["reports"]):
+    reports = summary.get("reports", [])
+    if (summary.get("all_checks_passed") is not True or len(reports) != len(REQUIRED_AUDITS)
+            or {r.get("file") for r in reports} != REQUIRED_AUDITS
+            or any(r["exit_code"] != 0 or r["file"] not in checksums for r in reports)):
         raise SystemExit("release vulnerability audits did not pass")
 print(json.dumps({"verified_archives": checked, "published": False}))

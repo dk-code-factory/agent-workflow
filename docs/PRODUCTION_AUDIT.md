@@ -51,7 +51,7 @@ regression coverage from provider/platform certification.
 | Consistent backup/restore and recovery bundle | Exclusive owner; WAL snapshot, integrity/FK/schema checks, pre-restore copy, restored-work quarantine | Backup, unsupported-source, bundle credential-exclusion and maintenance ownership tests |
 | Publication exact reconciliation and caller preservation | Durable commit/push/PR intent; changed-base/head checks, two clean reviews/final checks retained | Lost push/create, cancellation, deleted branch, closed PR, hooks, conflicts and fake end-to-end publication tests |
 | One build identity and four archive targets | `internal/buildinfo`, release scripts; binary/examples/licenses/bridge lock/manifests | Local Linux/macOS amd64/arm64 archive builds and checksum/content verification; native extracted fake-provider smoke |
-| Pinned multi-architecture worker images | Digest-pinned bases, pinned Codex/SDK packages, no credentials, guardian/bridge labels | Local amd64/arm64 OCI builds; amd64 execution only |
+| Pinned multi-architecture CI fixture images | Digest-pinned bases, pinned Codex/SDK packages, no credentials, guardian/bridge labels | Local amd64/arm64 OCI builds; amd64 execution only |
 | Dependency inventories, checksums and vulnerability reports | Distribution inventory/SBOM and Go/npm audit scripts | Local reports passed; reports are time-dependent, not permanent security certification |
 | Deterministic CI across Linux architectures/runtimes and actual pinned SDK | Linux amd64/arm64 jobs, fake SDK gateway, Docker/Podman shell conformance, isolated filesystem job | Configuration is committed in the candidate tree. **Remote CI results are not recorded.** |
 | Separate real-provider/publication harness and safety guards | `cmd/workflow-conformance`, named manifests; refuses CI, explicit flags, matching build, private evidence outside Git | Guard/manifest/evidence-location tests. **Real scenarios were not run by this implementation work.** |
@@ -80,7 +80,7 @@ separate privileged CI job must pass before that conformance gate can close.
 
 1. Record passing remote Linux amd64/arm64 deterministic CI, isolated filesystem fault
    tests, genuine Docker and Podman runtime conformance.
-2. Execute the arm64 worker image and certify macOS VM-backed mounts/UID mapping
+2. Execute the arm64 CI fixture image and certify macOS VM-backed mounts/UID mapping
    and container owner-loss/runtime restart behavior. Native macOS guarantees
    remain limited to process groups.
 3. Obtain upstream Codex managed-policy/quiescence capability or leave it

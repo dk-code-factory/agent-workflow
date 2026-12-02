@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build/save digest-addressed worker images locally. No publication/model calls."""
+"""Build/save digest-addressed CI fixture images. No publication/model calls."""
 import argparse
 import hashlib
 import json
@@ -95,7 +95,7 @@ image = iid.read_text().strip()
 if not image.startswith("sha256:") or len(image) != 71:
     raise SystemExit("runtime did not produce a digest-addressed image")
 metadata = json.loads(subprocess.check_output([args.runtime, "image", "inspect", image], text=True))[0]
-expected = {"agent-workflow.guardian-protocol": pins["guardian_protocol"], "agent-workflow.bridge-protocol": pins["bridge_protocol"], "agent-workflow.claude-sdk": pins["claude_sdk"], "agent-workflow.codex-cli": pins["codex_cli"], "agent-workflow.npm-cli": pins["npm_cli"]}
+expected = {"agent-workflow.guardian-protocol": pins["guardian_protocol"], "agent-workflow.bridge-protocol": pins["bridge_protocol"], "agent-workflow.claude-sdk": pins["claude_sdk"], "agent-workflow.codex-cli": pins["codex_cli"]}
 for key, value in expected.items():
     if metadata["Config"]["Labels"].get(key) != value:
         raise SystemExit("worker image protocol label mismatch")

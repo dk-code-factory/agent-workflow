@@ -37,7 +37,7 @@ def validate_automated(report, policy=None, commit=None, fingerprint=None, envir
     value = dict(report, reviewed=True)
     validator().validate_evidence(value, automated_policy, commit, fingerprint)
     images = report.get('images', {})
-    require(set(images) == {'amd64', 'arm64'} and all(re.fullmatch(r'sha256:[0-9a-f]{64}', d) for d in images.values()), 'missing exact distribution image identities')
+    require(set(images) == {'amd64', 'arm64'} and all(re.fullmatch(r'sha256:[0-9a-f]{64}', d) for d in images.values()), 'missing exact CI fixture image identities')
     for row in report['records']:
         invocations = row.get('invocations', [])
         require(invocations and all(r.get('id') and r.get('provider') and r.get('version') == row['provider_versions'].get(r.get('provider')) for r in invocations), 'provider execution identities missing')
@@ -48,7 +48,7 @@ def validate_automated(report, policy=None, commit=None, fingerprint=None, envir
             require({'claude-sdk', 'codex-app-server'} <= {r['provider'] for r in invocations}, 'mixed coverage did not execute both providers')
     for row in report['records'] + report['runtime_recovery']:
         if row.get('runtime'):
-            require(row['image_digest'] == images[row['arch']], 'certified runtime used a different distribution image')
+            require(row['image_digest'] == images[row['arch']], 'certified runtime used a different CI fixture image')
     return report
 
 

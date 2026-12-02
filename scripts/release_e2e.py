@@ -154,7 +154,7 @@ def run_phase(state, dist, phase):
     env = provider_env(state)
     records, recovery = [], []
     image = json.loads((dist / 'worker-linux-amd64.json').read_text())
-    require(sha256(dist / image['archive']) == image['archive_sha256'], 'distribution image archive changed')
+    require(sha256(dist / image['archive']) == image['archive_sha256'], 'CI fixture image archive changed')
     codex = json.loads((state / 'codex/auth.json').read_text())
     secrets = list(strings(codex)) + [(state / 'claude-token').read_text()]
     from release_runtime import DisposableRuntime
@@ -165,7 +165,7 @@ def run_phase(state, dist, phase):
             if runtime:
                 subprocess.run([runtime, 'load', '--input', str(dist / image['archive'])], env=call_env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
                 inspected = json.loads(subprocess.check_output([runtime, 'image', 'inspect', image['image']], env=call_env))
-                require(inspected[0].get('Id', inspected[0].get('ID', '')).removeprefix('sha256:') == image['image'].removeprefix('sha256:'), 'runtime loaded a different distribution image')
+                require(inspected[0].get('Id', inspected[0].get('ID', '')).removeprefix('sha256:') == image['image'].removeprefix('sha256:'), 'runtime loaded a different CI fixture image')
             cfg = state / ('configuration-' + str(len(list(state.glob('configuration-*')))) + '.json')
             private_write(cfg, json.dumps(configuration(state, package, runtime, image['image'])))
             output = state / ('evidence-' + str(len(list(state.glob('evidence-*')))))
