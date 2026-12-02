@@ -1,0 +1,613 @@
+{
+  "repository": "https://github.com/dk-code-factory/cf-workflows",
+  "commit": "574bab6acc6e23e0421b6544a43e37b4eeec4995",
+  "source_directory": "cf_workflows/workflows/dk-pr-fix/",
+  "archive_sha256": "42472c547c4034634c9f0649d46fa90a951979e27cbdb24e7b026e85c76a2e07",
+  "files": {
+    "LICENSE": {
+      "sha256": "c9c1a0955ab365663dce7d5911c1d9e5aa13a1f497cebd5bbacc15bb353a1beb",
+      "bytes": 1078,
+      "mode": "100644"
+    },
+    "agents.yml": {
+      "sha256": "1b908fef92164ebc47556ebd12ee5490ccb46893c2363d402cf4456a46384929",
+      "bytes": 463,
+      "mode": "100644"
+    },
+    "closure.json": {
+      "sha256": "be31057676e05043f138d80c5679aacc9c46a92e70533d02cafc755138cd42ab",
+      "bytes": 12667,
+      "mode": "100644"
+    },
+    "fixtures/smoke.yaml": {
+      "sha256": "38524f60996a4c4fd02c7d7c118368165daedd7be73cd79fa809a94e585d83b4",
+      "bytes": 16907,
+      "mode": "100644"
+    },
+    "plugin.yaml": {
+      "sha256": "1148c07ca6ce10a2a822084ae65c5056a6037d99697a942192c2fe73b6a668e1",
+      "bytes": 4028,
+      "mode": "100644"
+    },
+    "request.example.json": {
+      "sha256": "b37cc9b392acae54178afa4e51a1822f72294cd10b8eef1b5c2e6d158ccdfd3f",
+      "bytes": 185,
+      "mode": "100644"
+    },
+    "skill-graph.json": {
+      "sha256": "232f35009ec2fef286e20c0f12b48702d9c9619549a8d6904e509be8db0ed0bb",
+      "bytes": 141710,
+      "mode": "100644"
+    },
+    "skill-specialization.yaml": {
+      "sha256": "4a3f6edae280834ea3c0707497336a91e97f7017e74f52c8269f124240bff62e",
+      "bytes": 7081,
+      "mode": "100644"
+    },
+    "skills/dk-alternatives-review/SKILL.md": {
+      "sha256": "94128734b229645ebe7f862346af7132ba22115876bfc3619b58b29aab1a0ce4",
+      "bytes": 1220,
+      "mode": "100644"
+    },
+    "skills/dk-asd-ste100/SKILL.md": {
+      "sha256": "b46c169308d4839bb0fd0401be2e0d527931835c9380096d53043ac9510df575",
+      "bytes": 1414,
+      "mode": "100644"
+    },
+    "skills/dk-ci-approve/SKILL.md": {
+      "sha256": "e1d2c01fc34c260ed7e92b43b4db7acbb40e223525b87d42b454c7e20c4276e0",
+      "bytes": 1730,
+      "mode": "100644"
+    },
+    "skills/dk-ci-flakes/SKILL.md": {
+      "sha256": "912bbcf651642b1ef20a7e61adace3d32b440dfd9d19e9b1386f58ef57aba219",
+      "bytes": 1687,
+      "mode": "100644"
+    },
+    "skills/dk-ci/SKILL.md": {
+      "sha256": "d0a0854b38bfae465481b8bda7c92bcf1da443fc7f4f9c477476127a6cc64837",
+      "bytes": 1610,
+      "mode": "100644"
+    },
+    "skills/dk-code-simplify/SKILL.md": {
+      "sha256": "fc0dd7d01e46ab81a5241f60a535da239ddba5105f413a7ff49313ef86d2a771",
+      "bytes": 1428,
+      "mode": "100644"
+    },
+    "skills/dk-commit-message/SKILL.md": {
+      "sha256": "3cff3682e932c63d6f33f0c1c14b4dea1d3237334f6a783adde0ac78f1202491",
+      "bytes": 1401,
+      "mode": "100644"
+    },
+    "skills/dk-commit-split/SKILL.md": {
+      "sha256": "351d89210e0b927560c7565f412471b61b1f2f0e8ab0aeff64aaf8b376813162",
+      "bytes": 1794,
+      "mode": "100644"
+    },
+    "skills/dk-config/SKILL.md": {
+      "sha256": "7c70d113596319fd9ced97e199a3e9799e081723f5571e965ad7a57963a5bcb0",
+      "bytes": 1624,
+      "mode": "100644"
+    },
+    "skills/dk-issue-alternatives/SKILL.md": {
+      "sha256": "104698ab34541eab995522657677780bc0b7ca8161b677610be61da010c33da6",
+      "bytes": 1581,
+      "mode": "100644"
+    },
+    "skills/dk-issue/SKILL.md": {
+      "sha256": "6d0aed9cb288c019720cf165fe69a9f843aa0c07af07be44010bed550547f141",
+      "bytes": 1641,
+      "mode": "100644"
+    },
+    "skills/dk-plain-english/SKILL.md": {
+      "sha256": "0903707ec03a851478749da97311e433629599abfa17f68219e71a37f0156918",
+      "bytes": 1401,
+      "mode": "100644"
+    },
+    "skills/dk-pr-alternatives/SKILL.md": {
+      "sha256": "89f00bf46e0ed24592204bb0d504b7926d3bada83e9c4b60a92f54b5861d5572",
+      "bytes": 1509,
+      "mode": "100644"
+    },
+    "skills/dk-pr-approvers/SKILL.md": {
+      "sha256": "25eabb399daf38d53a17aca86300cc8543580a6913e1bdf222e179e268da39a0",
+      "bytes": 1721,
+      "mode": "100644"
+    },
+    "skills/dk-pr-decisions/SKILL.md": {
+      "sha256": "7d4f35766ed776de9c18a9733d6b3d04e50e2aa3576c7702a7b62f10adcc2041",
+      "bytes": 1614,
+      "mode": "100644"
+    },
+    "skills/dk-pr-description/SKILL.md": {
+      "sha256": "47a971816376784124822caf57448fd9b0cc5c19466a8aa68c3dcf75f46a9704",
+      "bytes": 1587,
+      "mode": "100644"
+    },
+    "skills/dk-pr-feedback-address/SKILL.md": {
+      "sha256": "dee4b0bec6234a6de3870b4b95748e11cccca515e525460710ba500f95db814e",
+      "bytes": 1533,
+      "mode": "100644"
+    },
+    "skills/dk-pr-feedback-read/SKILL.md": {
+      "sha256": "4461d683363876b92ed060b302ddb479306d3b31067958b84f190665324573c1",
+      "bytes": 1207,
+      "mode": "100644"
+    },
+    "skills/dk-pr-feedback-reply/SKILL.md": {
+      "sha256": "a4c74e28821090725e52f9134662460b6369c4c227529994d5b1f62538ce2925",
+      "bytes": 1399,
+      "mode": "100644"
+    },
+    "skills/dk-pr-fix/SKILL.md": {
+      "sha256": "7db4ed182017730434d834eeeefcc4f3616a8e7ea79206d35ebbf4a2c1aba8a2",
+      "bytes": 1340,
+      "mode": "100644"
+    },
+    "skills/dk-pr-iter/SKILL.md": {
+      "sha256": "f65ee9476cd1f326c169e077d118407852c8a804d3e1f6ac326cde5e6b2346ae",
+      "bytes": 1546,
+      "mode": "100644"
+    },
+    "skills/dk-pr-publish/SKILL.md": {
+      "sha256": "fb10caa580829df36b825522fb5a92269746e6ba6f602aa5c9410e04d9844151",
+      "bytes": 1634,
+      "mode": "100644"
+    },
+    "skills/dk-pr-review-alternatives/SKILL.md": {
+      "sha256": "f524a64b3bafa8b344ec743afa50586f46f69c7bcb48ab5462d18378f3e1f56c",
+      "bytes": 1302,
+      "mode": "100644"
+    },
+    "skills/dk-pr-review-post/SKILL.md": {
+      "sha256": "7bef841295d9914ff3667b6b8cfee07cffa87986569f84fc686a9c128a28ae3b",
+      "bytes": 1520,
+      "mode": "100644"
+    },
+    "skills/dk-pr-review/SKILL.md": {
+      "sha256": "cd09f41d8785b89df097121660e29f345f4c8e6a2c1053ab7977965ca8cfb5a9",
+      "bytes": 1531,
+      "mode": "100644"
+    },
+    "skills/dk-pr-reviewers-run/SKILL.md": {
+      "sha256": "b514969ef6fea3b8ecfb952a76ac22156da08f10e71c2c57b416ac5f1aebe86d",
+      "bytes": 1653,
+      "mode": "100644"
+    },
+    "skills/dk-pr-split/SKILL.md": {
+      "sha256": "b6b95ecbc6eaec47ceee0b967a67cc8d8a7fdda080aec6ca43e4b7efb1c0fb05",
+      "bytes": 1810,
+      "mode": "100644"
+    },
+    "skills/dk-preferences/SKILL.md": {
+      "sha256": "7dbac2baada34e8272ff3ceeb37176253d3d4f32041ff24996accb76c02e5bc7",
+      "bytes": 1359,
+      "mode": "100644"
+    },
+    "skills/dk-repo-onboard/SKILL.md": {
+      "sha256": "6c7a7f8022a64202eb433182373bcab74264feae35607ba27564ac253c539919",
+      "bytes": 1444,
+      "mode": "100644"
+    },
+    "workflows/agents/audience.yaml": {
+      "sha256": "f0e77bf7a03c4fcebe21b2b0f5db040374606fbd6e3fdec71aa6e617105403de",
+      "bytes": 1819,
+      "mode": "100644"
+    },
+    "workflows/agents/configuration.yaml": {
+      "sha256": "f3bc72da061ea9b0e37e449f684b7eda5a393819eeae4308add3e032cd987bc0",
+      "bytes": 2044,
+      "mode": "100644"
+    },
+    "workflows/agents/fixer.yaml": {
+      "sha256": "078172565995d3e80819006436f3b85608c833ef54a7b8ed2e8e8952a7bf0cce",
+      "bytes": 2245,
+      "mode": "100644"
+    },
+    "workflows/agents/leaf.yaml": {
+      "sha256": "d918f6522bcd8c3fca259bb6b90b22b790cf3cc7ecadf47ca62204569eee5312",
+      "bytes": 2019,
+      "mode": "100644"
+    },
+    "workflows/agents/reviewer.yaml": {
+      "sha256": "8fe62fdf55e62afdbb308041b1cfcc18f53f6f7045a1d74c9880a9761a03dbd4",
+      "bytes": 1777,
+      "mode": "100644"
+    },
+    "workflows/agents/verifier.yaml": {
+      "sha256": "b8aa6800c412b45c8aabcc9dd96171b00a82aff3f64d77cc71d9acfb16dbb5e8",
+      "bytes": 1771,
+      "mode": "100644"
+    },
+    "workflows/alternatives-review.yml": {
+      "sha256": "dccca7901c2b7bca7dfb17ba569f5396a832d40ade6b2a7cbe0d6da66c40f645",
+      "bytes": 4117,
+      "mode": "100644"
+    },
+    "workflows/alternatives-stage.yml": {
+      "sha256": "a467c2ded07c3fa6096a72e7c27e60506c91e0727877c1da20e121f2bec05edd",
+      "bytes": 4163,
+      "mode": "100644"
+    },
+    "workflows/alternatives.yml": {
+      "sha256": "738ee5bdede2e69884fa0097c835fd59bf5475a1b6b939dc4a7fef4adb41d0b1",
+      "bytes": 1443,
+      "mode": "100644"
+    },
+    "workflows/approvers.yml": {
+      "sha256": "6ce4b71d2084e62dba1187afcb1966419b3858626c225412e6cca34aeb894e42",
+      "bytes": 4085,
+      "mode": "100644"
+    },
+    "workflows/asd-ste100.yml": {
+      "sha256": "b02e2d0d5822de53cefd93404fed2d17d6b75e96c14085955af270030b50f86c",
+      "bytes": 4070,
+      "mode": "100644"
+    },
+    "workflows/assess-clarify.yml": {
+      "sha256": "70140ec0ef3c6097764614392f493c139dc2c53148fef6d5a7c832b017444dac",
+      "bytes": 927,
+      "mode": "100644"
+    },
+    "workflows/assess-validate.yml": {
+      "sha256": "0e185ac537068f679c31925faa16e876309fda713d53251e529199d482e8c06a",
+      "bytes": 2753,
+      "mode": "100644"
+    },
+    "workflows/assess.yml": {
+      "sha256": "0ffc1c80b404b10826dc323f032ffe3d7d7352ade7e3fa5da35039d508ef902d",
+      "bytes": 3798,
+      "mode": "100644"
+    },
+    "workflows/batch.yml": {
+      "sha256": "2299a12062d435cd03092e3d9d9c75058cbe2c0b29d55c5459049f50c0ee9772",
+      "bytes": 1758,
+      "mode": "100644"
+    },
+    "workflows/ci-approve.yml": {
+      "sha256": "4bcade2ce47e85029a52d2bb6ca00834e6c72cebb4371afc0d59ebf451ba1129",
+      "bytes": 4338,
+      "mode": "100644"
+    },
+    "workflows/ci-pass.yml": {
+      "sha256": "73d88a321c8c9b92690f79d4a039c3bf154a1fde9494e8586932a8ff4a1035f8",
+      "bytes": 2721,
+      "mode": "100644"
+    },
+    "workflows/ci-poll.yml": {
+      "sha256": "f6b24c4c054f7cae6d5e192361fb347ed636fde3d8eb2970c5911693cbe7cde9",
+      "bytes": 1463,
+      "mode": "100644"
+    },
+    "workflows/ci.yml": {
+      "sha256": "ecfa29a3274e9a9f50b8f20e4244007072a9da5d7b6a499aa039f579d42c0b67",
+      "bytes": 2747,
+      "mode": "100644"
+    },
+    "workflows/code-simplify.yml": {
+      "sha256": "a652e09057c3fd66cf1e82f3217e573a56c159ac5bcb31a95f9e870a1c46ac2f",
+      "bytes": 6558,
+      "mode": "100644"
+    },
+    "workflows/commit-message.yml": {
+      "sha256": "f817c3dceff4d10487d786a3fa1fe0fbd356878116fb4d67d0cf8a7bfa0051ef",
+      "bytes": 3253,
+      "mode": "100644"
+    },
+    "workflows/commit-split.yml": {
+      "sha256": "85d63f90a197d968a3e69c663896600f66b61114ee232f74382e664ec41cd624",
+      "bytes": 2976,
+      "mode": "100644"
+    },
+    "workflows/config.yml": {
+      "sha256": "4f9df3ead62aaf9c5d162e70abf226dfd6268ae740d41b8decd0f5abbabf7eff",
+      "bytes": 1221,
+      "mode": "100644"
+    },
+    "workflows/configure-change.yml": {
+      "sha256": "4ef6b94a0b44506b3b8de9aa790404602f3841d34157f0decafc6a3f3d8998b8",
+      "bytes": 2288,
+      "mode": "100644"
+    },
+    "workflows/configure-explain.yml": {
+      "sha256": "1f7340ed3175ed0a0de87a242b89a82aa21c6f2d73048b7b2f11351f96903759",
+      "bytes": 1198,
+      "mode": "100644"
+    },
+    "workflows/configure-onboard.yml": {
+      "sha256": "8ec945ef829f3ba159136275066a9da7dca85de3d005dfb624a61364b8015049",
+      "bytes": 3895,
+      "mode": "100644"
+    },
+    "workflows/configure.yml": {
+      "sha256": "5e26917bdbfdd1e6291b20324fa1801e3eeed20f2537cd7157ce1788c811df45",
+      "bytes": 6499,
+      "mode": "100644"
+    },
+    "workflows/cycle.yml": {
+      "sha256": "ae883c457f78aff8f660c651b499b95acd26ee9df42d957f8a179f3d15afefdd",
+      "bytes": 2643,
+      "mode": "100644"
+    },
+    "workflows/decisions.yml": {
+      "sha256": "6fe34455c7ba93c753aea9ae378026aa5ad9ef9e57eb58367e88a734fd7238f3",
+      "bytes": 2621,
+      "mode": "100644"
+    },
+    "workflows/description.yml": {
+      "sha256": "2f489cac7f21b4f0cb8a0099483a6c0ec8bdb68b8162344d9fa80ee8000f00c7",
+      "bytes": 2758,
+      "mode": "100644"
+    },
+    "workflows/feedback-address.yml": {
+      "sha256": "593f537d133edf753fd84280ff024a22259ca40a679d8c2ca6455bec6f59ca91",
+      "bytes": 2170,
+      "mode": "100644"
+    },
+    "workflows/feedback-read.yml": {
+      "sha256": "44010a7772250ecdee6515b023411fa8a10fa7c5c60887d407b18fc612fcf99d",
+      "bytes": 1883,
+      "mode": "100644"
+    },
+    "workflows/feedback-reply.yml": {
+      "sha256": "0cca82a40c36a31cad4107a8473ceb5b61227bcc1a5c85fa720ac68cf69321b3",
+      "bytes": 1953,
+      "mode": "100644"
+    },
+    "workflows/flakes.yml": {
+      "sha256": "679ee76394ec167d228f8153de3f11393a50af3d11fc8be63f061cd2e2bc7235",
+      "bytes": 4270,
+      "mode": "100644"
+    },
+    "workflows/group.yml": {
+      "sha256": "1facc026da7ae54decf884eb4c058a6e624db0cf590f483444bfe688365703ef",
+      "bytes": 904,
+      "mode": "100644"
+    },
+    "workflows/helper.yml": {
+      "sha256": "d1a99ccd74dffa20595b0c07b32aeb3a8f12084afb59eaafd237bce5e6a80d74",
+      "bytes": 1238,
+      "mode": "100644"
+    },
+    "workflows/helpers/action.py": {
+      "sha256": "b89bb7ef0040c4840bf147f96122fa7e5a62cc4da8730061bc8712f5c44044cd",
+      "bytes": 22683,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/__init__.py": {
+      "sha256": "4470dc49ae07e465658d0ce09c79b4edd02fb71a0fedaf078123b1cb2017e81f",
+      "bytes": 87,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/alignment.py": {
+      "sha256": "7fab5bdf9361d4d84c77ae5fb6cb6fa4b1203f779bce3f17c5cde24cac26d837",
+      "bytes": 36502,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/alternatives.py": {
+      "sha256": "78f88edb1ca51516ea1f3d196dd6d25b26b7d9a03f117c3fdf2028e2e46efd9e",
+      "bytes": 77437,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/app.py": {
+      "sha256": "d331adeaa2bbdb5b3c4a6446ad1e92353f272ce2f9c9aac861d213c7404cb2f2",
+      "bytes": 76313,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/approvers.py": {
+      "sha256": "88bf9b483300ebe884adba2e6bcb396b26fe925cf3213e2ba7c8d6b71a7ddab3",
+      "bytes": 27444,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/capture.py": {
+      "sha256": "eab003567cf604cec6f7a2bf3a6c4da769902d569733eb744d33119e8fd3517a",
+      "bytes": 37930,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/ci.py": {
+      "sha256": "cd5c0ef33bcdc203d0a7e9a9b6a7f44ac457076d1edee80f4b652dafb6af010a",
+      "bytes": 46599,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/ci_retry.py": {
+      "sha256": "c6aa11d72c4efe9c45fb5240901967a782f134ecf02b581a91fe28cc3028b667",
+      "bytes": 20872,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/core.py": {
+      "sha256": "d3eaa26711eda9fc7a6987f785d22a597785bf5df620872c52a61dd0b32abd6c",
+      "bytes": 23026,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/decisions.py": {
+      "sha256": "826b611f4159706131c9ff320be710373b9c28005621c119d6d5d5b515cd98e4",
+      "bytes": 56816,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/drafting.py": {
+      "sha256": "0906ae892f1c54f973c2fd99b97a03328fb679f39cff73ee0dafc73e465c81e5",
+      "bytes": 47284,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/feedback.py": {
+      "sha256": "02dbce1a3e909a056fc64a4a7f51653bf9df4768ee8db8eeff7835923b37d88e",
+      "bytes": 30688,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/findings.py": {
+      "sha256": "10220a1aa7a4f29cb5b8e81d0983b4f19e32d05ed0aca51df9557c8dc9d33efd",
+      "bytes": 18520,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/flakes.py": {
+      "sha256": "a9ba99e401c63d446b752f662b58515457efde2557fa6f1794cca564e982a948",
+      "bytes": 19897,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/iteration.py": {
+      "sha256": "59da93997b27ef5e6e3d6c12cd07b8d31cfc2cb9554148561878c685bcaae1b8",
+      "bytes": 5067,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/preferences.py": {
+      "sha256": "a21dc456db155d88ce872444c99404a8daa0f5a544823fc36c57f1773a7b6a15",
+      "bytes": 5171,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/preparation.py": {
+      "sha256": "00684f84666aeefdfd422d79597c4ee88633a50c1898c4872ffea6a454635f90",
+      "bytes": 9310,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/prepare.py": {
+      "sha256": "22e3a52b7ee1bb9cf0db526a44e78eb9d350d72722ce8480e634c3328eb36291",
+      "bytes": 49671,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/prose.py": {
+      "sha256": "2727dbd9b53bffc5ea3e7c5590ce8c06e70a1ef939bee0acfed4dd1756ef4829",
+      "bytes": 36454,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/publication.py": {
+      "sha256": "cbcd9122e30524c2e87c4e3c864a9e131ad5aaed275e9a6ecc5a6f5507876205",
+      "bytes": 99309,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/publishing.py": {
+      "sha256": "0e09b6003bb8c5d0c7613584525bea73bffe6fc8adff9d71da70596db43d8173",
+      "bytes": 47067,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/registry.py": {
+      "sha256": "1537fe1635f8b84923ba34e99b55255795a17037de93823dd0110e858c05e8b1",
+      "bytes": 9297,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/responses.py": {
+      "sha256": "e11239e6bbba9a61ea13a8bd65b7f1220d32a52500f41dbc07d3810b7bad1d19",
+      "bytes": 25727,
+      "mode": "100644"
+    },
+    "workflows/helpers/prfix/splitting.py": {
+      "sha256": "42ea6155f1cd73cf391fa37861fbd0fb573a9e46ef26f9272535356dc0f2219a",
+      "bytes": 71274,
+      "mode": "100644"
+    },
+    "workflows/issue-alternatives.yml": {
+      "sha256": "99e0d2a131344868f284a285849ae5163f188087d1bf5ce7eb20704b8f0a7bdc",
+      "bytes": 3305,
+      "mode": "100644"
+    },
+    "workflows/issue.yml": {
+      "sha256": "22c9b9997b63fe3a56cd90bdb20842faa5da80d2dcfb8461b2779a22b7ce89db",
+      "bytes": 3298,
+      "mode": "100644"
+    },
+    "workflows/iter.yml": {
+      "sha256": "000df7e37fcbf868c14235e37432a595128e67c54fd92f2142d5a970981d684b",
+      "bytes": 5278,
+      "mode": "100644"
+    },
+    "workflows/main.yml": {
+      "sha256": "913414a8f117e983f4ea6d8c483952a0b4e4636217fabe8c25cd2bdf8385d40a",
+      "bytes": 14566,
+      "mode": "100644"
+    },
+    "workflows/native.yml": {
+      "sha256": "50076a545cbbcfdb71e28cf44dc0d604001ab01246b1f1f2c03ac071984a4d1f",
+      "bytes": 12223,
+      "mode": "100644"
+    },
+    "workflows/onboard.yml": {
+      "sha256": "bbcc0f7e7510c99f6fa222a56762114786bfae254c0d4dfc6aa2338801d5fe1d",
+      "bytes": 1062,
+      "mode": "100644"
+    },
+    "workflows/plain-english.yml": {
+      "sha256": "1581720597cb7f597d58e983fedf5270cae55788c60c286680f3abbbd51c2f20",
+      "bytes": 3942,
+      "mode": "100644"
+    },
+    "workflows/pr-alternatives.yml": {
+      "sha256": "71d3283db3720b6973baf429c53eb0d689ff60a49bebd22a5cba2b89cc487899",
+      "bytes": 3235,
+      "mode": "100644"
+    },
+    "workflows/pr-review-alternatives.yml": {
+      "sha256": "6090b7a3ca746b6bfcfd6a89a810539d65a1f94dcdc165761058110a4d6b4295",
+      "bytes": 3285,
+      "mode": "100644"
+    },
+    "workflows/pr-split.yml": {
+      "sha256": "140f6268b0cf4c8868fe9cb2e21e3f94c0d9d8438e8941d4a5ad1c75855e69a4",
+      "bytes": 3026,
+      "mode": "100644"
+    },
+    "workflows/preferences.yml": {
+      "sha256": "46a67e788a326364cec43ff5f479420555c68d57e59c8b370c0b56b9002979a7",
+      "bytes": 1072,
+      "mode": "100644"
+    },
+    "workflows/publication-barrier.yml": {
+      "sha256": "2595f9d243ab266d18876825212a5961c201c96f1d02ebfd28ab89ec91307927",
+      "bytes": 1522,
+      "mode": "100644"
+    },
+    "workflows/publication.yml": {
+      "sha256": "629e8472745fe56d9208eb47fc4500d7a7691902b4b12a9c21efe48b5e87ee76",
+      "bytes": 3182,
+      "mode": "100644"
+    },
+    "workflows/publish.yml": {
+      "sha256": "d22df551293d75322c3008199bd38e278f4d4e4c19a6d9dd78e18d7a899d5b29",
+      "bytes": 6990,
+      "mode": "100644"
+    },
+    "workflows/reconciliation.yml": {
+      "sha256": "f2852ac77b61375cd30067518140766a350f5a908430b4d54680c67fd1e4fcb9",
+      "bytes": 3352,
+      "mode": "100644"
+    },
+    "workflows/responses.yml": {
+      "sha256": "347b0b0f7352753946afbc6921a5350a63dd715aff567c4c5a4039688118239b",
+      "bytes": 2448,
+      "mode": "100644"
+    },
+    "workflows/review-post.yml": {
+      "sha256": "499ec354176785e1fadbd03bae4a3b505379af81498aa97571f07d3b52f2bb3e",
+      "bytes": 4327,
+      "mode": "100644"
+    },
+    "workflows/review.yml": {
+      "sha256": "5406d4c49afedc1a52e91593aa92ae29f3551ef1f1c30b8a17b5a4ad79e6b2de",
+      "bytes": 4568,
+      "mode": "100644"
+    },
+    "workflows/reviewers-run.yml": {
+      "sha256": "6ea89752803740586aa7653c93d60ce5f4c2761aa74bc0db5c0e930902dfab70",
+      "bytes": 4122,
+      "mode": "100644"
+    },
+    "workflows/splitting.yml": {
+      "sha256": "44eac306fd50f4211d67db704297419262c37a5eb075b9f34d95983ca25a2297",
+      "bytes": 1657,
+      "mode": "100644"
+    },
+    "workflows/stage.yml": {
+      "sha256": "fc5d94dd9cf3aeb4798f0c4e099f14b81285d7d279810c2caf5f7e0714cafb3b",
+      "bytes": 4612,
+      "mode": "100644"
+    },
+    "workflows/task.yml": {
+      "sha256": "e940b7ba150f53537ada6eca490e63e92bb7f13f7fa7e7ed612d9d292aba1dea",
+      "bytes": 3492,
+      "mode": "100644"
+    },
+    "workflows/validator/configuration-validator.yaml": {
+      "sha256": "18a1f4f6f4666caf138dd2d79af0a3754dc04fb02d9747b223645abb982e1236",
+      "bytes": 1137,
+      "mode": "100644"
+    }
+  }
+}

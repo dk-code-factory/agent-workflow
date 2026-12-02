@@ -12,6 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'github.com/dk-code-factory/agent-workflow/pkg/controller'
 REQUIRED = (
+    'TestDispatcherInstalledCrossEntryPureEvidence',
     'TestDispatcherInstalledScopedReuseEvidence',
     'TestDispatcherInstalledBoundSessionsResultsAndGates',
     'TestDispatcherInstalledHelperEnvelopeUsesActualController',
@@ -26,6 +27,7 @@ RELATED = (
     'TestDispatcherInstalledEnclosingWorkflowBindingAndRecovery',
 )
 REQUIRED_CHILDREN = {
+    'TestDispatcherInstalledCrossEntryPureEvidence': ('codex/dk-config', 'codex/dk-preferences', 'claude/dk-config', 'claude/dk-preferences'),
     'TestDispatcherInstalledScopedReuseEvidence': ('codex/subsidiary', 'codex/enclosing', 'claude/subsidiary', 'claude/enclosing'),
     'TestDispatcherInstalledEnclosingWorkflowBindingAndRecovery': ('typed-inputs', 'empty-inputs'),
 }
