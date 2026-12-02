@@ -48,8 +48,16 @@ status and the exact selected names. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
 telemetry service failure cannot invalidate successful tests. Use only complete
 successful Linux amd64 reports from one source commit to refresh the timing
-inventory; skipped tests do not provide passing runtime measurements. Local
-`make test-core` uses `go run ./cmd/test-runner --suite core` to schedule
+inventory; skipped tests do not provide passing runtime measurements.
+Refresh the inventory with `python3 scripts/refresh_test_timings.py --source-tree
+<full-measured-commit> --run-url <CI-run-url> <downloaded-report-files...>`.
+The command discovers current race tests without executing them, requires every
+test exactly once across the supplied shards, and rejects failed or incomplete
+reports before changing the inventory. It removes obsolete test names and skipped
+weights, and leaves other packages unchanged. Run it against the measured Go
+sources; local Go source changes require new reports.
+
+Local `make test-core` uses `go run ./cmd/test-runner --suite core` to schedule
 supporting Go packages and four workflow race shards in one bounded worker pool.
 Set `TEST_JOBS=1 WORKFLOW_TEST_SHARDS=1` to limit concurrency on a constrained host.
 For small temporary-filesystem quotas, set `TMPDIR` to a short private directory
