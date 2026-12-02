@@ -1,6 +1,6 @@
 # Maintained workflow syntax
 
-This reference targets engine 0.2.13. Validate generated definitions with the
+This reference targets engine 0.2.14. Validate generated definitions with the
 matching packaged engine. Use `exec -- <command>` via the plugin launcher.
 Flags precede positional arguments. Engine examples below omit that prefix.
 
