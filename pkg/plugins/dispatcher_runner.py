@@ -189,6 +189,9 @@ class Engine:
     def inspect_plan(self, *, session):
         return self._call("inspect_plan", session)
 
+    def inspect_component_controls_v1(self, *, component):
+        return self._call("inspect_component_controls_v1", component)
+
     def inspect_plan_reuse_v1(self, *, session):
         return self._call("inspect_plan_reuse_v1", session)
 

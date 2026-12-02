@@ -160,6 +160,10 @@ func inspectPlan(ctx context.Context, request PlanAdmissionRequest, build map[st
 	return inspectPlanSelection(ctx, request, build, false)
 }
 func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool) PlanAdmissionReport {
+	return inspectPlanSelectionComponent(ctx, request, build, runtimeOnly, nil)
+}
+
+func inspectPlanSelectionComponent(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool, component *workflows.NativeComponentSelection) PlanAdmissionReport {
 	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: planPolicyRevision, EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
 	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
 		report.EngineIdentity = "verified_from_build_metadata"
@@ -273,7 +277,12 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	if runtimeOnly {
 		return report
 	}
-	plan, err := capture.Inspect(ctx, request.Workflow)
+	var plan *workflows.NativePlan
+	if component == nil {
+		plan, err = capture.Inspect(ctx, request.Workflow)
+	} else {
+		plan, err = capture.InspectComponentControls(ctx, request.Workflow, *component)
+	}
 	if err != nil {
 		return failError(err)
 	}
@@ -399,7 +408,7 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 		report.Bound = false
 		report.Diagnostics = append(report.Diagnostics, "engine_identity_unverified")
 	}
-	if report.Bound && request.Envelope != nil {
+	if report.Bound && request.Envelope != nil && component == nil {
 		role, err := nativeTaskRole(cfg, cfg.NativeRole())
 		if err != nil {
 			return fail("unsupported_native_role")
