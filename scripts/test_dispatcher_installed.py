@@ -4,6 +4,9 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -131,17 +134,63 @@ class DispatcherInstalledGateTests(unittest.TestCase):
             gate.run_command([sys.executable, '-c', program], root=gate.ROOT,
                              environment=os.environ.copy(), timeout=5)
 
+    @unittest.skipUnless(hasattr(os, 'pidfd_open'), 'Linux process-exit observation')
     def test_timeout_kills_fixture_descendants(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            marker = Path(temporary) / 'survived'
-            child = f'import time; from pathlib import Path; time.sleep(.3); Path({str(marker)!r}).touch()'
-            parent = ('import subprocess, sys, time; '
-                      f'subprocess.Popen([sys.executable, "-c", {child!r}]); time.sleep(60)')
-            with self.assertRaisesRegex(gate.FixtureError, 'timed out'):
-                gate.run_command([sys.executable, '-c', parent], root=gate.ROOT,
-                                 environment=os.environ.copy(), timeout=.15)
-            time.sleep(.4)
-            self.assertFalse(marker.exists())
+        start_process = subprocess.Popen
+        cleanup_group = os.killpg
+
+        def probe():
+            with tempfile.TemporaryDirectory() as temporary:
+                ready = Path(temporary) / 'ready'
+                child = ('import os, time; from pathlib import Path; '
+                         f'p = Path({str(ready)!r}); '
+                         'p.with_suffix(".pending").write_text(str(os.getpid())); '
+                         'p.with_suffix(".pending").replace(p); time.sleep(60)')
+                parent = ('import subprocess, sys, time; '
+                          f'subprocess.Popen([sys.executable, "-c", {child!r}]); time.sleep(60)')
+                leader = None
+                child_fd = None
+
+                def launch(*args, **kwargs):
+                    nonlocal leader, child_fd
+                    leader = start_process(*args, **kwargs)
+                    deadline = time.monotonic() + 5
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertTrue(ready.exists(), 'descendant did not report readiness')
+                    child_fd = os.pidfd_open(int(ready.read_text()))
+                    self.assertEqual(select.select([child_fd], [], [], 0)[0], [],
+                                     'descendant exited before the timeout stimulus')
+                    # Start run_command's timeout only after the real child is alive.
+                    return leader
+
+                try:
+                    with patch.object(gate.subprocess, 'Popen', side_effect=launch):
+                        with self.assertRaisesRegex(gate.FixtureError, 'timed out'):
+                            gate.run_command([sys.executable, '-c', parent], root=gate.ROOT,
+                                             environment=os.environ.copy(), timeout=.15)
+                    self.assertEqual(select.select([child_fd], [], [], 2)[0], [child_fd],
+                                     'descendant survived timeout termination')
+                finally:
+                    try:
+                        if leader is not None:
+                            try:
+                                # Keep failure cleanup independent of the mutation below.
+                                cleanup_group(leader.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            leader.wait(timeout=2)
+                        if child_fd is not None:
+                            self.assertEqual(select.select([child_fd], [], [], 2)[0], [child_fd],
+                                             'owned descendant cleanup did not finish')
+                    finally:
+                        if child_fd is not None:
+                            os.close(child_fd)
+
+        probe()
+        with patch.object(gate.os, 'killpg', side_effect=os.kill):
+            with self.assertRaisesRegex(AssertionError, 'descendant survived timeout termination'):
+                probe()
 
     def test_expired_deadline_does_not_start_command(self):
         with patch.object(gate.subprocess, 'Popen') as start:
