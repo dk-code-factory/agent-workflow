@@ -23,8 +23,11 @@ test-native:
 .PHONY: ci-native-check
 CI_CHECK_JOBS ?= 2
 ci-native-check: go-locks-check
-	$(MAKE) --jobs=$(CI_CHECK_JOBS) --keep-going test-native check build
-check: release-tooling-test portable-prfix-test
+	$(MAKE) --jobs=$(CI_CHECK_JOBS) --keep-going test-native check-tools build
+# Standalone checks own the example helpers; CI already runs them in test-native.
+check: check-tools portable-prfix-test
+.PHONY: check-tools
+check-tools: release-tooling-test
 	go vet ./...
 	go run ./cmd/agent-workflow validate workflows/parallel-review.yml
 	go run ./cmd/agent-workflow validate workflows/classify.yml
