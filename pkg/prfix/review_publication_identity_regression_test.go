@@ -95,6 +95,9 @@ func TestResolutionObservationRequiresUnchangedHistoricalAnswer(t *testing.T) {
 }
 
 func TestLostPublishCheckpointPreservesHistoricalReplyReceipt(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	provider.discussionWrites = true
 	req.Options["tasks"] = []any{"dk-workflows:dk-pr-description"}

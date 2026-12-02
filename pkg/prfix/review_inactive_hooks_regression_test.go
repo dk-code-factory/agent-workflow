@@ -139,6 +139,9 @@ func TestAfterCycleReviewerDoesNotBlockEarlierFinalizerCI(t *testing.T) {
 }
 
 func TestReplacementHookChangesAdmitNewReviewCycle(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, phase := range []string{"before_cycle", "after_cycle"} {
 		t.Run(phase, func(t *testing.T) {
 			root, provider, req := fixture(t)

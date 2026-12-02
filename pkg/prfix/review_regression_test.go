@@ -90,6 +90,9 @@ func reviewAdapter() Adapter {
 }
 
 func TestIndependentReviewerLocalIDsRetainEveryOriginalObligation(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	req.Options["tasks"] = []any{map[string]any{"skill": "custom:review", "instructions": "First"}, map[string]any{"skill": "custom:review", "instructions": "Second"}, map[string]any{"skill": "dk-workflows:dk-pr-feedback-address"}}
 	req.Adapters = map[string]Adapter{"custom:review": reviewAdapter()}

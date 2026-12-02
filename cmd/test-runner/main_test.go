@@ -722,6 +722,19 @@ test "${FAIL_STAGE:-}" != "$STAGE" || exit 7
 	}
 }
 
+func TestPRFixRecoveryFixturesUseTwoParallelProcesses(t *testing.T) {
+	r := fixtureRunner(t)
+	r.execute = func(_ context.Context, args, _ []string, _ io.Writer) int {
+		if !slices.Contains(args, "-parallel=2") || !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") {
+			t.Fatalf("unbounded or uninstrumented fixture execution: %v", args)
+		}
+		return 0
+	}
+	if code := r.runTask(t.Context(), task{Package: prfixPackage}, false, ""); code != 0 {
+		t.Fatal(code)
+	}
+}
+
 func TestChecksHaveOneExampleHelperOwner(t *testing.T) {
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {

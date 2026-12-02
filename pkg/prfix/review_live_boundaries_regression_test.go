@@ -42,6 +42,9 @@ func TestMetadataDispatchRejectsNewlyObservedHead(t *testing.T) {
 }
 
 func TestRemovedReviewersCannotAuthorizeMerge(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	provider.mergeReady = true
 	req.Options["tasks"] = []any{"custom:review"}
@@ -102,6 +105,9 @@ func TestRemovedReviewersCannotAuthorizeMerge(t *testing.T) {
 }
 
 func TestReusedReviewHooksDoNotSkipNewFinalizer(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, phase := range []string{"before_cycle", "after_cycle"} {
 		t.Run(phase, func(t *testing.T) {
 			root, provider, req := fixture(t)

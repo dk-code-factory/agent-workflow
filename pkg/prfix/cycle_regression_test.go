@@ -165,6 +165,9 @@ func TestPublicationLockCancellationAndRelease(t *testing.T) {
 }
 
 func TestEveryReviewBlockAndFinalizerReviewGetsVerification(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, finalizersOnly := range []bool{false, true} {
 		t.Run(map[bool]string{false: "separated tasks", true: "finalizer reviewers"}[finalizersOnly], func(t *testing.T) {
 			root, provider, req := fixture(t)

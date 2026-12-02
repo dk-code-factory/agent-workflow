@@ -12,6 +12,9 @@ import (
 )
 
 func TestSplitPublicationUsesDisposableLocalGitAndReconcilesLostPush(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	ctx := context.Background()
 	bare := filepath.Join(t.TempDir(), "remote.git")
@@ -91,6 +94,9 @@ os.execv(os.environ['PRFIX_TEST_GIT'],[os.environ['PRFIX_TEST_GIT']]+args)
 	}
 }
 func TestMergeRequiresSeparateAuthorityAndLiveRepositoryRequirements(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, ready := range []bool{false, true} {
 		t.Run(map[bool]string{false: "blocked", true: "ready"}[ready], func(t *testing.T) {
 			root, provider, req := fixture(t)
@@ -145,6 +151,9 @@ func TestWrongAudienceFingerprintBlocksActualWrite(t *testing.T) {
 }
 
 func TestReplyAndNoReplyObligationsRefreshWithoutDuplicateAnswer(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	provider.discussionWrites = true
 	provider.ev.Comments = []map[string]any{{"id": float64(9), "body": "Please reply when verified.", "user": map[string]any{"login": "author"}}}
@@ -183,6 +192,9 @@ func TestReplyAndNoReplyObligationsRefreshWithoutDuplicateAnswer(t *testing.T) {
 	}
 }
 func TestRequiredNoReplyNeedsExactUserException(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, allowed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "blocked", true: "explicit-exception"}[allowed], func(t *testing.T) {
 			root, provider, req := fixture(t)

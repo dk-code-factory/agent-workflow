@@ -53,6 +53,9 @@ func (f *replyRecoveryProvider) InspectReply(_ context.Context, i Intent, receip
 }
 
 func TestAuthorizedSameBodyReplyReplacementIsLinkedAndReplaySafe(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, base, req := fixture(t)
 	base.discussionWrites = true
 	provider := &replyRecoveryProvider{base}

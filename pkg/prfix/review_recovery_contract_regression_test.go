@@ -204,6 +204,9 @@ func TestReviewRequestFailedResponseDiagnosticsSurviveInspection(t *testing.T) {
 }
 
 func TestNoReplacementDispositionSettlesObsoleteRequiredAnswerWithoutWrite(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, base, req := fixture(t)
 	base.discussionWrites = true
 	provider := &replyRecoveryProvider{base}
