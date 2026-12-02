@@ -52,83 +52,49 @@ jobs:
       - uses: ./.github/actions/native-checks
       - run: python3 scripts/build-release.py --platform '${{ matrix.platform }}' --smoke
       - run: python3 scripts/verify-release.py dist
-  native-prfix-race:
-    name: PR-fix race (${{ matrix.platform }}, ${{ matrix.shard }})
+  native-race:
+    name: Race (${{ matrix.suite }}, ${{ matrix.platform }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      # Manual checks share runner capacity with PRs. Tag-driven release checks
-      # retain the full matrix capacity and are never canceled by this policy.
+      # One pool shares the manual limit across all three expensive suites.
+      # Tag-driven release checks retain full capacity and every shard.
       max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
       matrix:
-        platform: [linux/amd64, linux/arm64]
-        shard: [0, 1, 2, 3, 4, 5]
         include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+          - {suite: prfix, platform: linux/amd64, runner: ubuntu-24.04, shard: 0, shards: 6}
+          - {suite: prfix, platform: linux/amd64, runner: ubuntu-24.04, shard: 1, shards: 6}
+          - {suite: prfix, platform: linux/amd64, runner: ubuntu-24.04, shard: 2, shards: 6}
+          - {suite: prfix, platform: linux/amd64, runner: ubuntu-24.04, shard: 3, shards: 6}
+          - {suite: prfix, platform: linux/amd64, runner: ubuntu-24.04, shard: 4, shards: 6}
+          - {suite: prfix, platform: linux/amd64, runner: ubuntu-24.04, shard: 5, shards: 6}
+          - {suite: workflows, platform: linux/amd64, runner: ubuntu-24.04, shard: 0, shards: 4}
+          - {suite: workflows, platform: linux/amd64, runner: ubuntu-24.04, shard: 1, shards: 4}
+          - {suite: workflows, platform: linux/amd64, runner: ubuntu-24.04, shard: 2, shards: 4}
+          - {suite: workflows, platform: linux/amd64, runner: ubuntu-24.04, shard: 3, shards: 4}
+          - {suite: clirunner, platform: linux/amd64, runner: ubuntu-24.04, shard: 0, shards: 2}
+          - {suite: clirunner, platform: linux/amd64, runner: ubuntu-24.04, shard: 1, shards: 2}
+          - {suite: prfix, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 0, shards: 6}
+          - {suite: prfix, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 1, shards: 6}
+          - {suite: prfix, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 2, shards: 6}
+          - {suite: prfix, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 3, shards: 6}
+          - {suite: prfix, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 4, shards: 6}
+          - {suite: prfix, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 5, shards: 6}
+          - {suite: workflows, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 0, shards: 4}
+          - {suite: workflows, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 1, shards: 4}
+          - {suite: workflows, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 2, shards: 4}
+          - {suite: workflows, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 3, shards: 4}
+          - {suite: clirunner, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 0, shards: 2}
+          - {suite: clirunner, platform: linux/arm64, runner: ubuntu-24.04-arm, shard: 1, shards: 2}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/race-shard
         with:
-          suite: prfix
+          suite: ${{ matrix.suite }}
           shard: ${{ matrix.shard }}
-          shards: 6
-          platform: ${{ matrix.platform }}
-  native-workflows-race:
-    name: Workflow race (${{ matrix.platform }}, ${{ matrix.shard }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      # Manual checks share runner capacity with PRs. Tag-driven release checks
-      # retain the full matrix capacity and are never canceled by this policy.
-      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
-      matrix:
-        platform: [linux/amd64, linux/arm64]
-        shard: [0, 1, 2, 3]
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/race-shard
-        with:
-          suite: workflows
-          shard: ${{ matrix.shard }}
-          shards: 4
-          platform: ${{ matrix.platform }}
-  native-clirunner-race:
-    name: CLI runner race (${{ matrix.platform }}, ${{ matrix.shard }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      # Manual checks share runner capacity with PRs. Tag-driven release checks
-      # retain the full matrix capacity and are never canceled by this policy.
-      max-parallel: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}
-      matrix:
-        platform: [linux/amd64, linux/arm64]
-        shard: [0, 1]
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/race-shard
-        with:
-          suite: clirunner
-          shard: ${{ matrix.shard }}
-          shards: 2
+          shards: ${{ matrix.shards }}
           platform: ${{ matrix.platform }}
   workflow-validation:
     name: Validate workflows and prepare UI
@@ -236,7 +202,7 @@ jobs:
   required:
     name: Pre-release Required
     if: always()
-    needs: [native, native-prfix-race, native-workflows-race, native-clirunner-race, workflow-validation, workflow-ui, filesystem-conformance, container-conformance]
+    needs: [native, native-race, workflow-validation, workflow-ui, filesystem-conformance, container-conformance]
     runs-on: ubuntu-24.04
     steps:
       - env:
