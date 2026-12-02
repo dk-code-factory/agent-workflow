@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
@@ -68,7 +69,9 @@ func TestDispatcherInstalledScopedNativeRoles(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(workspace, "phase.json"), raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-		return plugins.Dispatch(t.Context(), python, root, workspace, "scoped-original", "task", json.RawMessage(`{"request":"original"}`), os.Stderr, ops)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		return plugins.Dispatch(ctx, python, root, workspace, "scoped-original", "task", json.RawMessage(`{"request":"original"}`), os.Stderr, ops)
 	}
 	// Cold pure inspection: unchanged source/default yields Codex effort evidence;
 	// explicit Claude yields empty-tool policy, with no controller/state/effects.
