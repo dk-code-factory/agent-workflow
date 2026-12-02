@@ -387,9 +387,17 @@ func (e *Executor) validateContainerRecoveryRequest(ctx context.Context, ac Acti
 		if err != nil {
 			return err
 		}
-		if group != "" {
-			// Only grouped runs receive a capability. Its group and socket stay
-			// fixed, while each future hook receives another 64-character token.
+		identityOnly := false
+		if group == "" {
+			_, snap, err := store.Load(ctx, f.id)
+			if err != nil {
+				return err
+			}
+			identityOnly = snap.NativePlan != nil && snap.Package != nil && snap.Package.Dispatch != nil
+		}
+		if group != "" || identityOnly {
+			// Reserve the descriptor for grouped and native dispatcher helpers.
+			// Every future hook receives a fresh 64-character token.
 			reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: group}
 		}
 	}
@@ -473,7 +481,7 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 	var descriptor *taskStateDescriptor
 	if service != nil {
 		var revoke func()
-		descriptor, revoke, err = service.capability(ctx, phase)
+		descriptor, revoke, err = service.capability(ctx, phase, ac)
 		if err != nil {
 			return containerResponse{}, err
 		}

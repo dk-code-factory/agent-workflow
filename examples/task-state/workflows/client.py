@@ -30,10 +30,10 @@ class TaskState:
         """Use only the current hook's descriptor; never persist its token."""
         descriptor = request.get("task_state")
         if not isinstance(descriptor, dict):
-            raise TaskStateError("run requires an admitted task group")
+            raise TaskStateError("hook has no admitted task-state capability")
         self._path = descriptor["socket"]
         self._token = descriptor["token"]
-        self.group = descriptor["group"]
+        self.group = descriptor.get("group", "")
         self.timeout = timeout
 
     def call(self, operation, **fields):
