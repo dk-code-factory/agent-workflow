@@ -220,31 +220,40 @@ func TestProviderIdentityJournalPrecedesTurnCompletion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
+	identitySaved := make(chan struct{}, 1)
 	go func() {
-		_, err := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "claude", InvocationID: "original-message", Prompt: "not-a-provider-call"}}, nil)
+		_, err := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "claude", InvocationID: "original-message", Prompt: "not-a-provider-call"}}, func(event workflows.ProviderEvent) {
+			if event.Type == "provider_identity" {
+				identitySaved <- struct{}{}
+			}
+		})
 		done <- err
 	}()
-	report := evidence{ProviderVersions: map[string]string{}}
-	for len(report.Invocations) == 0 {
-		if err := collectObservations(root, &report); err != nil {
-			t.Fatal(err)
-		}
+	defer func() {
+		cancel()
 		select {
-		case err := <-done:
-			t.Fatalf("turn ended before retained observation: %v", err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(time.Millisecond):
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("fake turn failed to stop")
 		}
+	}()
+	select {
+	case <-identitySaved:
+	case err := <-done:
+		done <- err
+		t.Fatalf("turn ended before retained observation: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	report := evidence{ProviderVersions: map[string]string{}}
+	if err := collectObservations(root, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Invocations) != 1 {
+		t.Fatalf("original identity was not saved before its event: %+v", report)
 	}
 	if got := report.Invocations[0]; got.ID != "original-message" || got.Provider != "claude-sdk" || got.Version != "claude-agent-sdk@0.3.332" {
 		t.Fatalf("wrong original invocation: %+v", got)
-	}
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("fake turn failed to stop")
 	}
 	if err := saveObservation(runner.state, observedInvocation{"original-message", "claude-sdk", "other-version"}); err == nil {
 		t.Fatal("changed original identity accepted")
