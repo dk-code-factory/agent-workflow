@@ -273,6 +273,7 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	var roleWorkspace string
 	roleWorkspaceReady := false
+	var reuseRuntime *planReuseRuntimeBase
 	// Materialization gives every occurrence a separate definition struct but
 	// retains the exact immutable captured source bytes/path. Reuse capture's
 	// raw SHA instead of rehashing large repeated (including rejected) sources.
@@ -353,7 +354,11 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 			}
 		}
 		if evidence.Status == "admitted" {
-			evidence.ReuseEvidence = planOccurrenceReuse(request, cfg.Agents[cfg.NativeRole()], task, evidence, selected.RuntimeProfile, build, definitionSources)
+			if reuseRuntime == nil {
+				base := planReusableRuntime(request, cfg.Agents[cfg.NativeRole()], selected.RuntimeProfile, build, definitionSources)
+				reuseRuntime = &base
+			}
+			evidence.ReuseEvidence = planOccurrenceReuse(*reuseRuntime, task, evidence)
 		}
 		report.Occurrences = append(report.Occurrences, evidence)
 	}

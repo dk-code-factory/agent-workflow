@@ -312,7 +312,8 @@ func TestPlanReuseExternalIdentitiesRemainExplicitlyUnsupported(t *testing.T) {
 		{Execution: Execution{NetworkRuntime: "unresolved"}},
 		{Provider: "codex-app-server", Authentication: Authentication{Mode: "native"}},
 	} {
-		evidence := planOccurrenceReuse(request, role, task, occurrence, "profile", testPlanBuild(), nil)
+		base := planReusableRuntime(request, role, "profile", testPlanBuild(), nil)
+		evidence := planOccurrenceReuse(base, task, occurrence)
 		if evidence.Status != "unsupported" || evidence.Reason == "" || evidence.Identity != "" || evidence.RuntimeIdentity != "" {
 			t.Fatal("unresolved external identity gained reuse evidence", evidence)
 		}

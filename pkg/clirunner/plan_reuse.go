@@ -31,8 +31,10 @@ func planReuseDigest(value any) string {
 	if err != nil {
 		return ""
 	}
-	sum := sha256.Sum256(append([]byte(planReuseVersion+"\x00"), raw...))
-	return hex.EncodeToString(sum[:])
+	hash := sha256.New()
+	_, _ = hash.Write([]byte(planReuseVersion + "\x00"))
+	_, _ = hash.Write(raw)
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // Only the admitted materialization matters here. SourceDigest can include
@@ -56,33 +58,37 @@ func planScopedSkillIdentity(plan *workflows.SkillInvocation) string {
 	return planReuseDigest(copy)
 }
 
-func planOccurrenceReuse(request PlanAdmissionRequest, role Agent, task workflows.NativePlanTask, occurrence PlanOccurrenceEvidence, profile string, build map[string]string, sources map[string]workflows.AssetEntry) *PlanOccurrenceReuseEvidence {
-	e := &PlanOccurrenceReuseEvidence{Version: 1, Status: "unsupported", SkillStatus: "none"}
+// planReuseRuntimeBase is immutable and inspection-local. Resolve and hash the
+// selected role's shared instruction bytes and runtime references once, rather
+// than copying them into every occurrence's JSON preimage.
+type planReuseRuntimeBase struct {
+	identity string
+	reason   string
+}
+
+func planReusableRuntime(request PlanAdmissionRequest, role Agent, profile string, build map[string]string, sources map[string]workflows.AssetEntry) planReuseRuntimeBase {
+	unsupported := func(reason string) planReuseRuntimeBase { return planReuseRuntimeBase{reason: reason} }
 	// Captured YAML does not resolve/verify a managed manifest. Do not hash its
 	// path and pretend that it pins a resolved binary, policy or build profile.
 	if role.ManagedBuild != nil {
-		e.Reason = "managed_build_identity_unverified"
-		return e
+		return unsupported("managed_build_identity_unverified")
 	}
 	if role.Execution.NetworkRuntime != "" && role.Execution.Network == nil {
-		e.Reason = "network_runtime_identity_unverified"
-		return e
+		return unsupported("network_runtime_identity_unverified")
 	}
 	if role.Provider == "codex-app-server" && role.Authentication.Mode == "native" && role.Authentication.CredentialFile == "" {
-		e.Reason = "authentication_reference_unverified"
-		return e
+		return unsupported("authentication_reference_unverified")
 	}
 	if role.Provider == "claude-sdk" {
 		// This helper resolves only the declared/default variable name.
 		reference, err := claudeSDKCredentialReference(role.Authentication)
 		if err != nil {
-			e.Reason = "authentication_reference_unverified"
-			return e
+			return unsupported("authentication_reference_unverified")
 		}
 		role.Authentication.CredentialEnv = reference
 	}
 	// Resolve references without opening any file, credential or executable.
-	role.Workspace = occurrence.Workspace
+	role.Workspace = ""
 	for _, ref := range []*string{&role.Bridge, &role.Authentication.CredentialFile} {
 		if *ref != "" && !path.IsAbs(*ref) {
 			*ref = path.Join(request.Workspace, path.Dir(request.Config), *ref)
@@ -93,32 +99,43 @@ func planOccurrenceReuse(request PlanAdmissionRequest, role Agent, task workflow
 		var ok bool
 		bridge, ok = sources[planSourceReference(request, role.Bridge)]
 		if !ok {
-			e.Reason = "bridge_identity_unverified"
-			return e
+			return unsupported("bridge_identity_unverified")
 		}
 		sdk = sources[path.Join(path.Dir(planSourceReference(request, role.Bridge)), "node_modules/@anthropic-ai/claude-agent-sdk/package.json")]
 	}
-	// Resolved text replaces instruction-file selectors. Effective task controls
-	// replace role defaults; names, graph locations and raw with.input do not.
+	// Keep only shared resolved controls here. Role defaults for model, tools
+	// and grants are replaced by each occurrence's effective admitted controls.
 	role.Instructions = nil
-	role.Model, role.Tools, role.MCPGrants = occurrence.Model, occurrence.NativeTools, occurrence.BrokerGrants
+	role.Model, role.Tools, role.MCPGrants = "", nil, nil
 	if role.Execution.Mode == "" {
 		role.Execution.Mode = "local"
 	}
+	return planReuseRuntimeBase{identity: planReuseDigest(struct {
+		Role         Agent
+		Profile      string
+		Build        map[string]string
+		Policy       string
+		WorkerPolicy string
+		Bridge, SDK  workflows.AssetEntry
+	}{role, profile, build, planPolicyRevision, "standard-engine-defaults", bridge, sdk})}
+}
+
+func planOccurrenceReuse(base planReuseRuntimeBase, task workflows.NativePlanTask, occurrence PlanOccurrenceEvidence) *PlanOccurrenceReuseEvidence {
+	e := &PlanOccurrenceReuseEvidence{Version: 1, Status: "unsupported", SkillStatus: "none", Reason: base.reason}
+	if base.identity == "" {
+		return e
+	}
 	e.RuntimeIdentity = planReuseDigest(struct {
-		Role               Agent
-		Profile            string
-		Build              map[string]string
-		Policy             string
-		WorkerPolicy       string
-		Bridge, SDK        workflows.AssetEntry
-		Instructions       string
-		Effort             string
-		PolicyControls     *workflows.NativeTaskPolicy
-		Turns, TurnCeiling int
-		FormattingTool     bool
-		OutputDigest       string
-	}{role, profile, build, planPolicyRevision, "standard-engine-defaults", bridge, sdk, task.Definition.DeveloperInstructions, occurrence.Effort, occurrence.NativePolicy, occurrence.Turns, occurrence.TurnCeiling, occurrence.FormattingTool, occurrence.OutputDigest})
+		RuntimeBase              string
+		Instructions             string
+		Model, Effort, Workspace string
+		NativeTools              []string
+		BrokerGrants             []workflows.ToolGrant
+		PolicyControls           *workflows.NativeTaskPolicy
+		Turns, TurnCeiling       int
+		FormattingTool           bool
+		OutputDigest             string
+	}{base.identity, task.Definition.DeveloperInstructions, occurrence.Model, occurrence.Effort, occurrence.Workspace, occurrence.NativeTools, occurrence.BrokerGrants, occurrence.NativePolicy, occurrence.Turns, occurrence.TurnCeiling, occurrence.FormattingTool, occurrence.OutputDigest})
 	e.WorkspaceIdentity = planReuseDigest(occurrence.Workspace)
 	if occurrence.Skill == "selected" {
 		e.SkillStatus, e.SkillIdentity = "admitted", occurrence.scopedSkillIdentity
