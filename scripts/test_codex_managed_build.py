@@ -209,6 +209,22 @@ class ManagedSourceBuildTests(unittest.TestCase):
             os.link(internal, owned / "second-owned-name")
             BUILD.validate_cache(owned)
 
+    def test_group_members_accepts_opaque_process_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            entries = []
+            for pid, name, state, group in [(101, b"owned-\xfc) name", b"S", 7),
+                                             (102, b"other-\xff", b"R", 8),
+                                             (103, b"zombie", b"Z", 7)]:
+                entry = root / str(pid)
+                entry.mkdir()
+                (entry / "stat").write_bytes(str(pid).encode() + b" (" + name + b") " + state + b" 1 " + str(group).encode() + b" 0\n")
+                entries.append(entry)
+            entries.extend([root / "self", root / "104"])
+            with patch.object(Path, "iterdir", return_value=iter(entries)):
+                self.assertEqual(BUILD.group_members(7), [{"pid": 101, "state": "S"},
+                                                        {"pid": 103, "state": "Z"}])
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "owned Linux process-group monitor")
     def test_group_escalation_survives_leader_exit_and_preserves_other_group(self):
         with tempfile.TemporaryDirectory() as directory:
