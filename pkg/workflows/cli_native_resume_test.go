@@ -132,26 +132,22 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 				}
 				return nil, nil, 0, false
 			}
-			var controllerLog bytes.Buffer
-			var done chan error
-			var cancelController context.CancelFunc
+			var controllerLog nativeResumeLog
+			var child *nativeResumeChild
 			start := func(retained string) {
 				t.Helper()
 				args := []string{"controller", "--workspace", workspace, "--config", configPath}
 				if retained != "" {
 					args = append(args, "--admitted-run", retained)
 				}
-				controllerCtx, cancel := context.WithCancel(context.Background())
-				cancelController = cancel
-				cmd := exec.CommandContext(controllerCtx, binary, args...)
+				cmd := exec.Command(binary, args...)
 				cmd.Stdout, cmd.Stderr = &controllerLog, &controllerLog
-				if err := cmd.Start(); err != nil {
+				var err error
+				child, err = nativeResumeStartChild(cmd)
+				if err != nil {
 					t.Fatal(err)
 				}
-				done = make(chan error, 1)
-				go func() { done <- cmd.Wait() }()
-				deadline := time.Now().Add(10 * time.Second)
-				for {
+				err = child.awaitReady(func() bool {
 					address, err := os.ReadFile(filepath.Join(workspace, ".agent-workflow/controller.address"))
 					if err == nil {
 						transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -164,40 +160,31 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 						}
 						transport.CloseIdleConnections()
 						if err == nil && response.StatusCode == http.StatusOK {
-							break
+							return true
 						}
 					}
-					select {
-					case err := <-done:
-						t.Fatalf("controller: %v %s", err, &controllerLog)
-					default:
-					}
-					if time.Now().After(deadline) {
-						t.Fatalf("controller readiness: %s", &controllerLog)
-					}
-					time.Sleep(10 * time.Millisecond)
+					return false
+				}, 10*time.Second)
+				if err != nil {
+					t.Fatalf("%v: %s", err, &controllerLog)
 				}
 			}
 			stop := func() {
 				t.Helper()
-				if done == nil {
+				if child == nil {
 					return
 				}
-				if out, err := runCLI("stop", "--workspace", workspace); err != nil {
-					t.Errorf("stop: %v %s", err, out)
-				}
-				select {
-				case err := <-done:
+				err := child.stop(func() error {
+					out, err := runCLI("stop", "--workspace", workspace)
 					if err != nil {
-						t.Errorf("controller exit: %v %s", err, &controllerLog)
+						return fmt.Errorf("stock stop: %w %s", err, out)
 					}
-				case <-time.After(5 * time.Second):
-					cancelController()
-					<-done
-					t.Error("controller join deadline")
+					return nil
+				}, 5*time.Second, 5*time.Second)
+				if err != nil {
+					t.Errorf("controller cleanup: %v %s", err, &controllerLog)
 				}
-				cancelController()
-				done = nil
+				child = nil
 			}
 			t.Cleanup(stop)
 			start("")
@@ -367,28 +354,27 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 				t.Fatalf("answer: %v %s", err, out)
 			}
 			stop()
-			// This invocation must perform the real cold CLI discovery and start
-			// its stock recovery controller. Capture that exact daemon even when
-			// resume returns an error, before making assertions about the result.
-			out, err = runCLI("resume", "--workspace", workspace, "--config", configPath, projection.RunID)
-			pidfd, daemonErr := nativeResumeDaemonPIDFD(stateDir, binary, workspace)
-			if daemonErr != nil {
-				t.Fatalf("own cold controller: %v (resume: %v %s)", daemonErr, err, out)
-			}
+			// Register cleanup before launching: startup may fail before the socket
+			// locator exists. runCLI joins the launcher, so discovery/cleanup then
+			// cannot race a later fork. These are the exact stock bootstrap args.
+			const coldParallel = "4"
+			owner := &nativeResumeDaemonOwner{binary: binary, argv: []string{binary, "controller", "--workspace", workspace, "--config", configPath, "--parallel", coldParallel, "--admitted-run", projection.RunID}}
 			t.Cleanup(func() {
-				defer unix.Close(pidfd)
-				if out, err := runCLI("stop", "--workspace", workspace); err != nil {
-					t.Errorf("stop cold controller: %v %s", err, out)
-				}
-				poll := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
-				if n, err := unix.Poll(poll, 5000); err != nil || n != 1 {
-					// The pidfd refers only to the peer whose exact stock binary,
-					// workspace and command were checked below, without PID reuse.
-					_ = unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, 0)
-					_, _ = unix.Poll(poll, 5000)
-					t.Errorf("cold controller join deadline: %v", err)
+				err := owner.stop(func() error {
+					out, err := runCLI("stop", "--workspace", workspace)
+					if err != nil {
+						return fmt.Errorf("stock stop: %w %s", err, out)
+					}
+					return nil
+				}, 5*time.Second, 5*time.Second)
+				if err != nil {
+					t.Errorf("cold controller cleanup: %v", err)
 				}
 			})
+			out, err = runCLI("resume", "--workspace", workspace, "--config", configPath, "--parallel", coldParallel, projection.RunID)
+			if daemonErr := owner.discover(); daemonErr != nil || len(owner.pidfds) != 1 {
+				t.Fatalf("own cold controller: %d %v (resume: %v %s)", len(owner.pidfds), daemonErr, err, out)
+			}
 			if err != nil {
 				t.Fatalf("stock resume: %v %s", err, out)
 			}
@@ -405,54 +391,6 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 			}
 		})
 	}
-}
-
-func nativeResumeDaemonPIDFD(dir, binary, workspace string) (int, error) {
-	address, err := os.ReadFile(filepath.Join(dir, "controller.address"))
-	if err != nil {
-		return -1, err
-	}
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: strings.TrimSpace(string(address)), Net: "unix"})
-	if err != nil {
-		return -1, err
-	}
-	defer conn.Close()
-	raw, err := conn.SyscallConn()
-	if err != nil {
-		return -1, err
-	}
-	var credential *unix.Ucred
-	var credentialErr error
-	if err := raw.Control(func(fd uintptr) {
-		credential, credentialErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
-	}); err != nil {
-		return -1, err
-	}
-	if credentialErr != nil {
-		return -1, credentialErr
-	}
-	pid := int(credential.Pid)
-	fd, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		return -1, err
-	}
-	fail := func(err error) (int, error) { unix.Close(fd); return -1, err }
-	executable, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-	if err != nil {
-		return fail(err)
-	}
-	if executable != binary {
-		return fail(fmt.Errorf("controller peer executable differs"))
-	}
-	args, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return fail(err)
-	}
-	parts := strings.Split(string(args), "\x00")
-	if len(parts) < 5 || parts[0] != binary || parts[1] != "controller" || parts[2] != "--workspace" || parts[3] != workspace {
-		return fail(fmt.Errorf("controller peer workspace/command differs"))
-	}
-	return fd, nil
 }
 
 const nativeResumeCLIDispatcher = `import json
