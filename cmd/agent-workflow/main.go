@@ -399,7 +399,11 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	}
 	var cfg clirunner.Config
 	if retainedRun != "" {
-		cfg, err = retainedControllerConfig(ctx, dir, retainedRun)
+		// A healthy controller owns retained verification. In particular, a
+		// resume must not require an unconfigured inspection Load first.
+		if verb != "resume" || controller.NewClient(dir).Call(ctx, "GET", "/health", nil, nil) != nil {
+			cfg, err = retainedControllerConfig(ctx, dir, root, path, retainedRun)
+		}
 	} else {
 		cfg, err = clirunner.LoadConfig(path)
 	}
@@ -697,7 +701,7 @@ func pause(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
-func retainedControllerConfig(ctx context.Context, dir, run string) (clirunner.Config, error) {
+func retainedControllerConfig(ctx context.Context, dir, root, path, run string) (clirunner.Config, error) {
 	var cfg clirunner.Config
 	if len(run) != 32 || strings.Trim(run, "0123456789abcdef") != "" {
 		return cfg, fmt.Errorf("invalid admitted run id")
@@ -708,6 +712,25 @@ func retainedControllerConfig(ctx context.Context, dir, run string) (clirunner.C
 	}
 	defer store.Close()
 	_, snapshot, err := store.Load(ctx, run)
+	if errors.Is(err, workflows.ErrNativePlanExecutionDisabled) {
+		// Bootstrap only the actual configured engine, without starting workers
+		// or resolving credentials. Retained Roles become usable only after its
+		// complete owned-family verification succeeds. Legacy recovery does not
+		// require the current configuration and keeps the original Load path.
+		current, configErr := clirunner.LoadConfig(path)
+		if configErr != nil {
+			return cfg, configErr
+		}
+		executor := &workflows.Executor{Store: store, WorkspaceDir: root,
+			Agents:           &clirunner.Runner{Config: current, Workspace: root},
+			CommandExecution: current.CommandExecutionPolicy(),
+			Workers:          &workflows.WorkerManager{Store: store},
+		}
+		if err = executor.ConfigureNativePlanVerification(); err != nil {
+			return cfg, err
+		}
+		_, snapshot, err = store.Load(ctx, run)
+	}
 	if err != nil {
 		return cfg, err
 	}
