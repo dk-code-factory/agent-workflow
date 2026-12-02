@@ -196,7 +196,11 @@ the admitted workflow closure, helper implementations, native definitions and
 execution/provider configuration. Helpers can bind evidence to it without
 receiving configuration values. It is stable across recovery and unchanged
 replacement executions; changed configuration produces a different identity.
-Current runtime ownership stays separate on recovery.
+Current runtime ownership stays separate on recovery. Verified native dispatcher
+helpers can independently query their current hook's capability for the original
+root and admission binding with [`get_current_run`](TASK_STATE.md#authenticated-current-helper-identity).
+The query authenticates the hook and freshly verifies retained state; copied
+context or runtime-owner JSON alone does not establish current invocation identity.
 
 Responses always repeat `protocol` and `phase`. The phase contracts are:
 

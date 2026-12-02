@@ -21,8 +21,9 @@ beside its business `input`, with `socket`, `token` and `group`. The socket is
 mounted at `/engine-task-state/rpc.sock` through a read-only directory bind. The
 container runtime must support binding the controller host's Unix socket into
 the container. The socket exposes only `POST /v1` task-state RPCs; neither the
-database nor a general management API is mounted. Ungrouped runs receive no
-descriptor or endpoint.
+database nor a general management API is mounted. Verified native dispatcher-bound
+helpers also receive an identity-only descriptor when ungrouped; its `group` is
+omitted. Other ungrouped runs receive no descriptor or endpoint.
 
 The bearer token is unique to the current hook and carries its captured execution
 owner. Requests cannot supply another group, owner or generation. Every store
@@ -38,7 +39,8 @@ action identities, checkpoints or recovery bundles. Helpers must not echo or
 log the received token or include it in their business output/evidence.
 
 `bindings`, `validate_checkpoint` and `reconcile` hooks may call only `get_claim`,
-`get_budget` and `get_deadline`. Creation, completion, reservations, continuation,
+`get_budget` and `get_deadline`, plus `get_current_run` for verified native
+dispatcher helpers. Creation, completion, reservations, continuation,
 task reconciliation and group closure require the `execute` hook. Inspection
 does not initialize missing records. Ordinary container commands receive no
 token. Shared-container siblings share an OS security boundary: scripts running
@@ -51,6 +53,57 @@ library. Construct `TaskState(request)` inside a helper and call
 integers. The transport rejects unknown request fields, trailing documents,
 inactive capabilities and writes during read-only hooks. The client sends once:
 a timeout or disconnected response does not prove that a transaction failed.
+
+## Authenticated current helper identity
+
+An installed `action-v1` helper can call `state.call("get_current_run")` through
+the same socket. The request accepts only `operation`; it cannot select a run,
+root, context, owner or group. This read-only operation works in `bindings`,
+`execute`, `validate_checkpoint` and `reconcile`, including before the original
+start acknowledgement. It creates no task group, claim, event or reservation.
+Ungrouped identity-only capabilities grant no task-state reads or writes.
+
+The response has `version: 1` and these fields:
+
+| Field | Meaning and valid comparison |
+| --- | --- |
+| `phase` | Actual current engine hook phase. |
+| `original_action` | Original physical `run_id`, verified local `workflow` ref, job/step/iteration, attempt ID/number and generation. The workflow is the original physical definition, which can be a reusable child, rather than the enclosing entry. |
+| `runtime_owner` | Active execution's `run_id` and `generation`, independently fenced by the engine; no owner bearer is returned. |
+| `root_run_id` | Verified original admitted engine root. Compare with the root independently recorded from the original typed start/lookup. |
+| `native_plan_identity` | Exact existing configured whole-plan `expected_identity`, retained as `NativePlanSHA`. Compare only with the original whole-plan identity in that domain. |
+| `package`, `provenance` | Existing typed `DispatchProjection` package and original admission provenance. Compare with the independently retained original intent/projection. |
+
+The whole native identity already binds the captured sources, final typed inputs,
+package and admission envelope. Each query freshly verifies retained engine
+state, native ancestry and configured actual-engine comparisons, package assets,
+original admission and active fence/cancellation/finalization. Input values,
+secret references, credentials, source bytes and unrelated run data are absent.
+An ordinary plan or missing native dispatcher provenance cannot receive an
+invented native identity. Historical `get_claim.owner_run` remains the claim
+owner and supplies no current-invocation assertion.
+
+The original action can describe a past generation or physical child while a
+current recovery/validation owner differs. Same-root recovery preserves
+`root_run_id`; a fresh admission has a distinct root even when application labels,
+inputs or task names match. Do not require original and active generations to
+match. Component controls-only identity, pure inspection identity and
+`ActionContext.execution_fingerprint` are separate domains and cannot substitute
+for, or be equated with, `native_plan_identity`. This operation changes no
+whole-plan admission or execution authority and attests no result or coverage.
+
+The consumer must compare the response with its private original reservation
+before accepting scoped reuse keys or making writes. If the start acknowledgement
+is missing, resolve that original intent with the existing typed lookup; hold
+until the independently recovered root matches. Never latch a first helper's root
+or replace an uncertain reservation. A copied JSON context or old response is
+not authentication: query using the current hook's unpersisted capability.
+Bearer possession authenticates that hook within its existing container security
+boundary; do not forward or persist it. Missing, changed, revoked or ambiguous
+binding holds reuse. Revoked capabilities fail authentication; stale ownership,
+missing provenance or changed retained content fail the read. This read boundary
+is no future effect lease: consumer freshness, task-to-definition/assignment
+mapping, prior receipts and ordinary engine effect/recovery guards still apply.
 
 ## Operations
 

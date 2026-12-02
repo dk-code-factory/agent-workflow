@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,15 +27,16 @@ type taskStateServiceKey struct{}
 type taskStateDescriptor struct {
 	Socket string `json:"socket"`
 	Token  string `json:"token"`
-	Group  string `json:"group"`
+	Group  string `json:"group,omitempty"`
 }
 
 type taskStateCapability struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	cancel   context.CancelFunc
-	readOnly bool
-	revoked  bool
+	mu         sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	readOnly   bool
+	invocation *helperInvocation
+	revoked    bool
 }
 
 type taskStateService struct {
@@ -65,7 +67,15 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 		return nil, err
 	}
 	if group == "" {
-		return nil, nil
+		// Native installed dispatcher helpers need only identity, without
+		// creating a task group or obtaining task-state mutation authority.
+		_, snap, loadErr := store.Load(ctx, f.id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if snap.NativePlan == nil || snap.Package == nil || snap.Package.Dispatch == nil {
+			return nil, nil
+		}
 	}
 	// A short disposable path avoids Unix socket path limits when the workspace
 	// or engine state is deeply nested. Only this endpoint's directory is removed.
@@ -102,7 +112,7 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 	return s, nil
 }
 
-func (s *taskStateService) capability(ctx context.Context, phase string) (*taskStateDescriptor, func(), error) {
+func (s *taskStateService) capability(ctx context.Context, phase string, action ...ActionContext) (*taskStateDescriptor, func(), error) {
 	var bytes [32]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
 		return nil, nil, err
@@ -110,6 +120,9 @@ func (s *taskStateService) capability(ctx context.Context, phase string) (*taskS
 	token := hex.EncodeToString(bytes[:])
 	owned, cancel := context.WithCancel(ctx)
 	c := &taskStateCapability{ctx: owned, cancel: cancel, readOnly: phase != "execute"}
+	if len(action) == 1 {
+		c.invocation = &helperInvocation{helperCoordinate(action[0]), phase}
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -155,9 +168,16 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request TaskStateRequest
+	var document json.RawMessage
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
+	if err := decoder.Decode(&document); err != nil {
+		http.Error(w, "invalid task-state request", http.StatusBadRequest)
+		return
+	}
+	fields := json.NewDecoder(bytes.NewReader(document))
+	fields.DisallowUnknownFields()
+	if err := fields.Decode(&request); err != nil {
 		http.Error(w, "invalid task-state request", http.StatusBadRequest)
 		return
 	}
@@ -172,7 +192,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "inactive task-state capability", http.StatusUnauthorized)
 		return
 	}
-	if c.readOnly && !TaskStateReadOnly(request.Operation) {
+	if c.readOnly && request.Operation != "get_current_run" && !TaskStateReadOnly(request.Operation) {
 		http.Error(w, "task-state writes require the execute phase", http.StatusForbidden)
 		return
 	}
@@ -180,7 +200,19 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(r.Context(), cancel)
 	defer stop()
 	defer cancel()
-	result, err := s.store.TaskState(ctx, request)
+	var result any
+	var err error
+	if request.Operation == "get_current_run" {
+		// No selectors or application claims participate in this operation.
+		var keys map[string]json.RawMessage
+		if json.Unmarshal(document, &keys) != nil || len(keys) != 1 {
+			http.Error(w, "current-run identity accepts only operation", http.StatusBadRequest)
+			return
+		}
+		result, err = s.store.currentHelperRun(ctx, c.invocation)
+	} else {
+		result, err = s.store.TaskState(ctx, request)
+	}
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
