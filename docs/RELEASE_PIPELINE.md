@@ -64,8 +64,12 @@ For small temporary-filesystem quotas, set `TMPDIR` to a short private directory
 with sufficient space for concurrent fixtures. Unix socket fixtures also need
 their full socket paths to fit the operating system's path limit.
 `make test` adds four PR-fix shards to the same pool. `TEST_JOBS` limits concurrent
-Go test processes across all packages and shards (default four);
+Go test commands across all packages and shards (default four);
 `WORKFLOW_TEST_SHARDS` and `PRFIX_TEST_SHARDS` control the two shard counts.
+PR-fix race commands allow two parallel recovery fixtures. Each selected fixture
+runs its complete existing assertions in a private race-instrumented test
+process, preserving isolated environment and configuration changes. Direct
+`go test ./pkg/prfix` callers can use `-parallel=2` for the same process bound.
 The scheduler interleaves suites so they can overlap, waits for every scheduled
 test process, and reports failure if any process fails. `make test-support` runs
 supporting packages through the same Go scheduler, with fresh execution for CI.

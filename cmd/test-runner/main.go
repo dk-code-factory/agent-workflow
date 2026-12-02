@@ -368,6 +368,10 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 		timeout = "60m"
 	}
 	args := []string{"test", "-race", "-timeout", timeout, t.Package}
+	if t.Package == prfixPackage {
+		// Each parallel recovery fixture owns a separate instrumented process.
+		args = append(args, "-parallel=2")
+	}
 	if strings.HasSuffix(t.Package, "/pkg/plugins") {
 		// Plugin fixtures own separate stores but share the job's CPU and disk.
 		args = append(args, "-parallel=4")

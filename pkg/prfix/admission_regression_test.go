@@ -64,6 +64,9 @@ func TestInactiveHooksDoNotConsumeWorkerAdmission(t *testing.T) {
 }
 
 func TestChecklistEnvelopeAdmissionCoversSameSessionBoundary(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	prepared, err := Prepare(context.Background(), root, provider, req)
 	if err != nil {
@@ -110,6 +113,9 @@ func TestChecklistEnvelopeAdmissionCoversSameSessionBoundary(t *testing.T) {
 }
 
 func TestUnacceptedOptionalFixCannotDisposeOriginalFinding(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, state := range []string{"failed", "incomplete", "accepted"} {
 		t.Run(state, func(t *testing.T) {
 			root, provider, req := fixture(t)

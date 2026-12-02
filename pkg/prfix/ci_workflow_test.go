@@ -26,6 +26,9 @@ func ciReportFor(root string, p Plan, s Snapshot) (*CIReport, error) {
 	return &CIReport{Head: s.Head, Checks: ids, Evidence: []string{path}}, nil
 }
 func TestCIRepairCycleZeroReturnsThroughSelectedCleanup(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	req.Options["finalizers"] = []any{map[string]any{"skill": "dk-workflows:dk-ci"}, map[string]any{"skill": "dk-workflows:dk-commit-split"}}
 	provider.ci.Checks[0].Conclusion = "failure"
@@ -105,6 +108,9 @@ func TestCIRepairCycleZeroReturnsThroughSelectedCleanup(t *testing.T) {
 	}
 }
 func TestLostCIRerunResponseReconcilesWithoutSecondRerun(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	req.Options["finalizers"] = []any{map[string]any{"skill": "dk-workflows:dk-ci"}, map[string]any{"skill": "dk-workflows:dk-pr-publish"}}
 	req.Authorizations = map[string]Authorization{"iterate": {"user-ci", "Repair and rerun this PR's failed CI when eligible.", "chat:ci"}}

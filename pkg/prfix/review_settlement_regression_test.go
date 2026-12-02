@@ -37,6 +37,9 @@ func TestInactiveCIHooksDoNotRestoreOmittedCompletionDuties(t *testing.T) {
 }
 
 func TestFreshReplyAfterReplacementDoesNotAliasSupersededEffect(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	provider.discussionWrites = true
 	req.Authorizations = map[string]Authorization{"iterate": {"publish", "Fix and publish this PR.", "chat:publish"}}

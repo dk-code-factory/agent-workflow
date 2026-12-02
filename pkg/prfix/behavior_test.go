@@ -189,9 +189,15 @@ func TestNoAuthorityCannotPreparePublication(t *testing.T) {
 }
 
 func TestDefaultPlanExecutesAllDutiesWithFakeCIAndCleanup(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	testFinalizerDuties(t, false)
 }
 func TestEquivalentCustomCIFinalizerCanEstablishReadiness(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	testFinalizerDuties(t, true)
 }
 func testFinalizerDuties(t *testing.T, customCI bool) {
@@ -271,6 +277,9 @@ func testFinalizerDuties(t *testing.T, customCI bool) {
 }
 
 func TestOriginalFindingSurvivesEmptyChecklistOutputAndGetsSourcedDisposition(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	req.Options["tasks"] = []any{map[string]any{"skill": "custom:review"}, map[string]any{"skill": "dk-workflows:dk-pr-feedback-address"}}
 	req.Adapters = map[string]Adapter{"custom:review": {Identity: "custom:review", Version: "v1", Kind: "review", Cacheable: true, Procedure: [][]Pass{{{ID: "correctness", Role: "codex", Assignment: "Review only the pinned diff.", Evidence: []string{"original"}}}}}}
@@ -317,6 +326,9 @@ func TestOriginalFindingSurvivesEmptyChecklistOutputAndGetsSourcedDisposition(t 
 	}
 }
 func TestLaterConfiguredWorkFinishesBeforeAffectedReviewRepeats(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	req.Options["tasks"] = []any{map[string]any{"skill": "custom:review"}, map[string]any{"skill": "dk-workflows:dk-pr-feedback-address"}, map[string]any{"skill": "custom:tail"}}
 	req.Adapters = map[string]Adapter{

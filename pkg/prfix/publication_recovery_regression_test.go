@@ -96,6 +96,9 @@ func TestUntrackedSnapshotRejectsOversizedSparseFile(t *testing.T) {
 }
 
 func TestAlternateReplyIDsShareOneRetainedEffect(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, provider, req := fixture(t)
 	provider.discussionWrites = true
 	req.Options["tasks"] = []any{"dk-workflows:dk-pr-description"}
@@ -254,6 +257,9 @@ func (f *completedRequestProvider) InspectReviewRequest(_ context.Context, i Int
 }
 
 func TestUncertainReviewRequestNoResendRecoveryAndLostCheckpoint(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	root, base, req := fixture(t)
 	base.lose = true
 	provider := &completedRequestProvider{base}

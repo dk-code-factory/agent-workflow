@@ -607,6 +607,9 @@ func TestLostLifecycleCheckpointsReconcileWithoutDuplicateWorkers(t *testing.T) 
 	}
 }
 func TestUncertainPublicationAndReceiptCheckpointNeverDuplicateWrite(t *testing.T) {
+	if isolatedRecoveryFixture(t) {
+		return
+	}
 	for _, fault := range []string{"provider_response", "publish", "receipt"} {
 		t.Run(fault, func(t *testing.T) {
 			root, provider, req := fixture(t)
