@@ -111,6 +111,14 @@ type nativeResumeDaemonOwner struct {
 	pidfds map[int]int
 }
 
+func (o *nativeResumeDaemonOwner) registerCleanup(register func(func()), shutdown func() error, report func(error), grace, killWait time.Duration) {
+	register(func() {
+		if err := o.stop(shutdown, grace, killWait); err != nil {
+			report(err)
+		}
+	})
+}
+
 func nativeResumePollPIDFD(fd int, limit time.Duration) (bool, error) {
 	deadline := time.Now().Add(limit)
 	for {
@@ -314,6 +322,74 @@ func TestNativeResumeLifecycleBeforeSocketPublication(t *testing.T) {
 				t.Fatal("different executable daemon was stopped")
 			}
 		})
+	}
+}
+
+func TestNativeResumeLifecycleNegativeAssertionCleanup(t *testing.T) {
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+	root := t.TempDir()
+	binary := filepath.Join(root, "fixture-controller")
+	original, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, original, 0755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "negative-admission")
+	args := []string{"-test.run=^TestNativeResumeLifecycleProcess$", "--", "controller", "--workspace", root, "--parallel", "4"}
+	owner := &nativeResumeDaemonOwner{binary: binary, argv: append([]string{binary}, args...)}
+	var registered func()
+	var cleanupErr error
+	var child *nativeResumeChild
+	t.Cleanup(func() {
+		if registered != nil {
+			registered()
+		}
+		if child != nil {
+			if finished, _ := child.wait(0); !finished {
+				_ = child.stop(func() error { return os.WriteFile(marker+".stop", nil, 0600) }, time.Second, time.Second)
+			}
+		}
+	})
+	unexpectedAdmission := errors.New("negative resume unexpectedly admitted")
+	negativeCase := func() error {
+		owner.registerCleanup(func(cleanup func()) { registered = cleanup },
+			func() error { return os.WriteFile(marker+".stop", nil, 0600) },
+			func(err error) { cleanupErr = err }, time.Second, time.Second)
+		cmd := exec.Command(binary, args...)
+		cmd.Env = append(os.Environ(), "AW_NATIVE_RESUME_PROCESS=missing", "AW_NATIVE_RESUME_MARKER="+marker)
+		var err error
+		child, err = nativeResumeStartChild(cmd)
+		if err != nil {
+			return err
+		}
+		if err := child.awaitReady(func() bool { _, err := os.Stat(marker + ".ready"); return err == nil }, 5*time.Second); err != nil {
+			return err
+		}
+		// Model an unexpectedly admitted negative CLI case returning at its first
+		// assertion. Later positive-case setup is deliberately never reached.
+		return unexpectedAdmission
+	}
+	if err := negativeCase(); !errors.Is(err, unexpectedAdmission) {
+		t.Fatalf("negative-case fixture: %v", err)
+	}
+	if registered == nil {
+		t.Fatal("negative assertion has no registered cleanup")
+	}
+	if _, err := os.Stat(marker + ".address"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected address publication: %v", err)
+	}
+	start := time.Now()
+	registered()
+	if cleanupErr != nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("negative-assertion cleanup: %v", cleanupErr)
+	}
+	if finished, err := child.wait(time.Second); !finished || err != nil {
+		t.Fatalf("negative admission daemon not joined: %v", err)
+	}
+	if len(owner.pidfds) != 0 {
+		t.Fatal("negative admission pidfd not closed")
 	}
 }
 

@@ -205,6 +205,25 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 			if err := json.Unmarshal(out, &projection); err != nil || projection.RunID == "" {
 				t.Fatalf("projection: %v %s", err, out)
 			}
+			// Every resume can expose a startup regression, including negative
+			// configuration/asset cases. Register ownership before all of them;
+			// runCLI joins each launcher before assertions or cleanup can run.
+			const coldParallel = "4"
+			originalRoot := projection.RunID
+			owner := &nativeResumeDaemonOwner{binary: binary, argv: []string{binary, "controller", "--workspace", workspace, "--config", configPath, "--parallel", coldParallel, "--admitted-run", originalRoot}}
+			owner.registerCleanup(t.Cleanup, func() error {
+				out, err := runCLI("stop", "--workspace", workspace)
+				if err != nil {
+					return fmt.Errorf("stock stop: %w %s", err, out)
+				}
+				return nil
+			}, func(err error) { t.Errorf("cold controller cleanup: %v", err) }, 5*time.Second, 5*time.Second)
+			resume := func(extra ...string) ([]byte, error) {
+				t.Helper()
+				args := []string{"resume", "--workspace", workspace, "--config", configPath, "--parallel", coldParallel}
+				args = append(args, extra...)
+				return runCLI(append(args, originalRoot)...)
+			}
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				out, err = dispatch("status")
@@ -231,7 +250,7 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 			if err := os.Remove(configPath); err != nil {
 				t.Fatal(err)
 			}
-			if out, err := runCLI("resume", "--workspace", workspace, "--config", configPath, "--detach", projection.RunID); err != nil {
+			if out, err := resume("--detach"); err != nil {
 				t.Fatalf("healthy resume: %v %s", err, out)
 			}
 			stop()
@@ -264,7 +283,7 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 				if scenario == "changed" {
 					put(workspace, "runtime.yml", strings.Replace(config, "fixture-model", "different-model", 1))
 				}
-				if out, err := runCLI("resume", "--workspace", workspace, "--config", configPath, "--detach", projection.RunID); err == nil {
+				if out, err := resume("--detach"); err == nil {
 					t.Fatalf("%s config accepted: %s", scenario, out)
 				}
 				if checkpoint() != before {
@@ -316,7 +335,7 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if out, err := runCLI("resume", "--workspace", workspace, "--config", configPath, "--detach", projection.RunID); err == nil || !strings.Contains(err.Error(), "invalid_retained_native_plan") {
+				if out, err := resume("--detach"); err == nil || !strings.Contains(err.Error(), "invalid_retained_native_plan") {
 					t.Fatalf("%s asset accepted or failure replaced: %v %s", scenario, err, out)
 				}
 				if checkpoint() != before || completed.Load() != 1 {
@@ -354,24 +373,7 @@ func TestStockCLIResumeNativeInstalledHosts(t *testing.T) {
 				t.Fatalf("answer: %v %s", err, out)
 			}
 			stop()
-			// Register cleanup before launching: startup may fail before the socket
-			// locator exists. runCLI joins the launcher, so discovery/cleanup then
-			// cannot race a later fork. These are the exact stock bootstrap args.
-			const coldParallel = "4"
-			owner := &nativeResumeDaemonOwner{binary: binary, argv: []string{binary, "controller", "--workspace", workspace, "--config", configPath, "--parallel", coldParallel, "--admitted-run", projection.RunID}}
-			t.Cleanup(func() {
-				err := owner.stop(func() error {
-					out, err := runCLI("stop", "--workspace", workspace)
-					if err != nil {
-						return fmt.Errorf("stock stop: %w %s", err, out)
-					}
-					return nil
-				}, 5*time.Second, 5*time.Second)
-				if err != nil {
-					t.Errorf("cold controller cleanup: %v", err)
-				}
-			})
-			out, err = runCLI("resume", "--workspace", workspace, "--config", configPath, "--parallel", coldParallel, projection.RunID)
+			out, err = resume()
 			if daemonErr := owner.discover(); daemonErr != nil || len(owner.pidfds) != 1 {
 				t.Fatalf("own cold controller: %d %v (resume: %v %s)", len(owner.pidfds), daemonErr, err, out)
 			}
