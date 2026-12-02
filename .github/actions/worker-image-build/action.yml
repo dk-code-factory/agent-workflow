@@ -1,0 +1,20 @@
+name: Cached Docker worker image build
+description: Restore public BuildKit layers, then build and save the exact worker image.
+inputs:
+  arch:
+    description: Native Linux architecture, amd64 or arm64.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-build-cache
+        key: worker-build-v1-${{ runner.arch }}-${{ hashFiles('images/pins.json', 'images/worker.Dockerfile', 'images/codex/package-lock.json', 'bridge/claude/package-lock.json') }}-${{ github.sha }}
+        restore-keys: |
+          worker-build-v1-${{ runner.arch }}-${{ hashFiles('images/pins.json', 'images/worker.Dockerfile', 'images/codex/package-lock.json', 'bridge/claude/package-lock.json') }}-
+    - name: Build and save worker image with owned public build cache
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: python3 scripts/build-worker-image.py --runtime docker --arch "$ARCH" --build-cache "$RUNNER_TEMP/worker-build-cache"
