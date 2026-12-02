@@ -460,8 +460,10 @@ occurrence by its coordinate within that exact provenance. An occurrence's
 `version: 1`, `status: admitted` and nonempty `identity` identify resolved,
 structurally admitted relevant controls. This is application analysis evidence;
 it supplies no execution, recovery, credential-availability or live-conformance
-authority. Every start still requires the current exact pure and configured plan
-identities and the ordinary engine gates.
+authority. Every start still requires the current exact configured plan identity
+and the ordinary engine gates. Enclosing workflow starts also require the exact
+pure identity. Subsidiary sessions preserve their optional pure binding; when
+`expected_pure_identity` is supplied, the engine recaptures and compares it.
 
 The opaque `runtime_identity` binds the selected resolved provider/profile,
 engine build and policy, inherited execution controls, resolved role and task

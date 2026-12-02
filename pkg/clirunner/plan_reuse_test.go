@@ -306,14 +306,13 @@ func TestPlanReuseExternalIdentitiesRemainExplicitlyUnsupported(t *testing.T) {
 	request := nativePlanFixture()
 	report := inspectTestPlan(t, request)
 	occurrence := report.Occurrences[0]
-	task := workflows.NativePlanTask{Definition: &workflows.AgentDefinition{DeveloperInstructions: "resolved"}}
 	for _, role := range []Agent{
 		{ManagedBuild: &ManagedBuild{Manifest: "/private/manifest"}},
 		{Execution: Execution{NetworkRuntime: "unresolved"}},
 		{Provider: "codex-app-server", Authentication: Authentication{Mode: "native"}},
 	} {
 		base := planReusableRuntime(request, role, "profile", testPlanBuild(), nil)
-		evidence := planOccurrenceReuse(base, task, occurrence)
+		evidence := planOccurrenceReuse(base, planReuseDigest("resolved"), occurrence)
 		if evidence.Status != "unsupported" || evidence.Reason == "" || evidence.Identity != "" || evidence.RuntimeIdentity != "" {
 			t.Fatal("unresolved external identity gained reuse evidence", evidence)
 		}

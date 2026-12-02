@@ -120,14 +120,14 @@ func planReusableRuntime(request PlanAdmissionRequest, role Agent, profile strin
 	}{role, profile, build, planPolicyRevision, "standard-engine-defaults", bridge, sdk})}
 }
 
-func planOccurrenceReuse(base planReuseRuntimeBase, task workflows.NativePlanTask, occurrence PlanOccurrenceEvidence) *PlanOccurrenceReuseEvidence {
+func planOccurrenceReuse(base planReuseRuntimeBase, instructionIdentity string, occurrence PlanOccurrenceEvidence) *PlanOccurrenceReuseEvidence {
 	e := &PlanOccurrenceReuseEvidence{Version: 1, Status: "unsupported", SkillStatus: "none", Reason: base.reason}
 	if base.identity == "" {
 		return e
 	}
 	e.RuntimeIdentity = planReuseDigest(struct {
 		RuntimeBase              string
-		Instructions             string
+		InstructionsIdentity     string
 		Model, Effort, Workspace string
 		NativeTools              []string
 		BrokerGrants             []workflows.ToolGrant
@@ -135,7 +135,7 @@ func planOccurrenceReuse(base planReuseRuntimeBase, task workflows.NativePlanTas
 		Turns, TurnCeiling       int
 		FormattingTool           bool
 		OutputDigest             string
-	}{base.identity, task.Definition.DeveloperInstructions, occurrence.Model, occurrence.Effort, occurrence.Workspace, occurrence.NativeTools, occurrence.BrokerGrants, occurrence.NativePolicy, occurrence.Turns, occurrence.TurnCeiling, occurrence.FormattingTool, occurrence.OutputDigest})
+	}{base.identity, instructionIdentity, occurrence.Model, occurrence.Effort, occurrence.Workspace, occurrence.NativeTools, occurrence.BrokerGrants, occurrence.NativePolicy, occurrence.Turns, occurrence.TurnCeiling, occurrence.FormattingTool, occurrence.OutputDigest})
 	e.WorkspaceIdentity = planReuseDigest(occurrence.Workspace)
 	if occurrence.Skill == "selected" {
 		e.SkillStatus, e.SkillIdentity = "admitted", occurrence.scopedSkillIdentity
