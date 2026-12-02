@@ -5,13 +5,37 @@ package workflows
 // unchanged when changing production decoding behavior.
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 )
 
 type originalSnapshot295 Snapshot
 
-func (s originalSnapshot295) MarshalJSON() ([]byte, error) { return Snapshot(s).MarshalJSON() }
+// Frozen from ae7031210b8886be6bab54ab059f08291c6c548f, alongside the decoder.
+func (s originalSnapshot295) MarshalJSON() ([]byte, error) {
+	if s.Version != nativePlanSnapshotVersion {
+		return json.Marshal(snapshotJSON(s))
+	}
+	defs, err := compactNativeDefinitions(context.Background(), s.Definitions)
+	if err != nil {
+		return nil, err
+	}
+	alias := snapshotJSON(s)
+	alias.Definitions = nil
+	remaining := int64(maxNativeSnapshotBytes)
+	// Inspect the promoted envelope directly: reflection skips the private
+	// embedded alias, while encoding/json includes its exported fields.
+	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !nativeSnapshotWeight(reflect.ValueOf(defs), &remaining, 0) {
+		return nil, nativeSnapshotLimit()
+	}
+	wire := struct {
+		snapshotJSON
+		Definitions *nativeSnapshotDefinitions `json:"definitions"`
+	}{alias, defs}
+	return json.Marshal(wire)
+}
 
 func (s *originalSnapshot295) UnmarshalJSON(raw []byte) error {
 	var header struct {
