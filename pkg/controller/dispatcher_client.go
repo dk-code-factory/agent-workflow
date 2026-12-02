@@ -56,6 +56,9 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 		return &Server{Dir: dir, Store: store, Executor: e}, func() { store.Close() }, nil
 	}
 	inspect := func(ctx context.Context, i plugins.DispatchSessionIntent) (*plugins.DispatchPlanEvidence, error) {
+		if i.Purpose == "workflow" && i.ExpectedPureIdentity == "" {
+			return nil, fmt.Errorf("enclosing workflow requires exact pure plan identity")
+		}
 		if i.ExpectedPureIdentity != "" {
 			if i.Intent.Scope.Workspace != filepath.Clean(workspace) {
 				return nil, fmt.Errorf("dispatcher workspace differs")
@@ -73,7 +76,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			return nil, err
 		}
 		var result plugins.DispatchPlanEvidence
-		err := client.Call(ctx, "POST", "/dispatcher/inspect-plan", i, &result)
+		endpoint, payload, err := dispatcherBoundPayload("inspect-plan", i)
+		if err != nil {
+			return nil, err
+		}
+		err = client.Call(ctx, "POST", endpoint, payload, &result)
 		return &result, err
 	}
 	lookup := func(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
@@ -89,7 +96,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				Found    bool                          `json:"found"`
 				Retained *workflows.DispatchProjection `json:"retained"`
 			}
-			if err = client.Call(ctx, "POST", "/dispatcher/lookup-session", i, &result); err != nil {
+			endpoint, payload, payloadErr := dispatcherBoundPayload("lookup-session", i)
+			if payloadErr != nil {
+				return nil, payloadErr
+			}
+			if err = client.Call(ctx, "POST", endpoint, payload, &result); err != nil {
 				return nil, err
 			}
 			if !result.Found {
@@ -101,7 +112,7 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			return nil, err
 		}
 		defer close()
-		return s.LookupDispatcherSession(ctx, i)
+		return s.lookupDispatcherBound(ctx, i)
 	}
 
 	return plugins.DispatcherOperations{
@@ -135,7 +146,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				return nil, err
 			}
 			var result workflows.DispatchProjection
-			err = client.Call(ctx, "POST", "/dispatcher/start-session", i, &result)
+			endpoint, payload, err := dispatcherBoundPayload("start-session", i)
+			if err != nil {
+				return nil, err
+			}
+			err = client.Call(ctx, "POST", endpoint, payload, &result)
 			return &result, err
 		},
 		SessionResult: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchSessionResult, error) {
@@ -155,7 +170,7 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				return nil, err
 			}
 			defer close()
-			p, err := s.LookupDispatcherSession(ctx, read.Session)
+			p, err := s.lookupDispatcherBound(ctx, read.Session)
 			if err != nil {
 				return nil, err
 			}
@@ -163,6 +178,39 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				return nil, fmt.Errorf("dispatcher result run differs")
 			}
 			return s.Store.DispatchSessionResult(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+		},
+		WorkflowStatus: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error) {
+			if _, err := read.Session.WorkflowIntent(); err != nil {
+				return nil, err
+			}
+			s, close, err := open(ctx, read.Session)
+			if errors.Is(err, errDispatcherBoundaryController) {
+				if ensure == nil {
+					return nil, err
+				}
+				if err = ensure(ctx); err != nil {
+					return nil, err
+				}
+				endpoint, payload, err := dispatcherBoundReadPayload("workflow-status", read)
+				if err != nil {
+					return nil, err
+				}
+				var result workflows.DispatchWorkflowStatus
+				err = client.Call(ctx, "POST", endpoint, payload, &result)
+				return &result, err
+			}
+			if err != nil {
+				return nil, err
+			}
+			defer close()
+			p, err := s.lookupDispatcherBound(ctx, read.Session)
+			if err != nil {
+				return nil, err
+			}
+			if p.RunID != read.RunID {
+				return nil, fmt.Errorf("dispatcher workflow run differs")
+			}
+			return s.Store.DispatchWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
 		},
 		ReadGates: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchGateProjection, error) {
 			s, close, err := open(ctx, read.Session)
@@ -174,14 +222,18 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 					return nil, err
 				}
 				var result workflows.DispatchGateProjection
-				err = client.Call(ctx, "POST", "/dispatcher/read-gates", read, &result)
+				endpoint, payload, err := dispatcherBoundReadPayload("read-gates", read)
+				if err != nil {
+					return nil, err
+				}
+				err = client.Call(ctx, "POST", endpoint, payload, &result)
 				return &result, err
 			}
 			if err != nil {
 				return nil, err
 			}
 			defer close()
-			p, err := s.LookupDispatcherSession(ctx, read.Session)
+			p, err := s.lookupDispatcherBound(ctx, read.Session)
 			if err != nil {
 				return nil, err
 			}
@@ -195,4 +247,38 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			return &workflows.DispatchGateProjection{Version: 1, Session: p, PlanIdentity: read.Session.ExpectedIdentity, Gates: gates}, nil
 		},
 	}
+}
+
+// Dedicated enclosing endpoints retain distinct wire types while sharing the
+// existing controller admission, verification and one-shot journal.
+func dispatcherBoundPayload(operation string, i plugins.DispatchSessionIntent) (string, any, error) {
+	if i.Purpose != "workflow" {
+		return "/dispatcher/" + operation, i, nil
+	}
+	workflow, err := i.WorkflowIntent()
+	if err != nil {
+		return "", nil, err
+	}
+	endpoint := map[string]string{"inspect-plan": "inspect-workflow", "lookup-session": "lookup-workflow", "start-session": "start-workflow"}[operation]
+	if endpoint == "" {
+		return "", nil, fmt.Errorf("unsupported enclosing operation")
+	}
+	return "/dispatcher/" + endpoint, workflow, nil
+}
+
+func dispatcherBoundReadPayload(operation string, read plugins.DispatchSessionRead) (string, any, error) {
+	if read.Session.Purpose != "workflow" {
+		return "/dispatcher/" + operation, read, nil
+	}
+	workflow, err := read.Session.WorkflowIntent()
+	if err != nil {
+		return "", nil, err
+	}
+	if operation == "read-gates" {
+		operation = "read-workflow-gates"
+	}
+	if operation != "read-workflow-gates" && operation != "workflow-status" {
+		return "", nil, fmt.Errorf("unsupported enclosing read")
+	}
+	return "/dispatcher/" + operation, plugins.DispatchWorkflowRead{Workflow: workflow, RunID: read.RunID}, nil
 }

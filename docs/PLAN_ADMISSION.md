@@ -283,6 +283,12 @@ Complete declared role/configuration fields are preserved and compared, includin
 unused roles; no field is cleared to force equality. Configured authentication
 references remain symbolic until ordinary runtime admission.
 
+Installed host dispatchers expose the same binding through the dedicated
+[enclosing-workflow operations](PLUGIN_AUTHORING.md#bound-enclosing-workflows).
+Those operations use the workspace controller and original request journal;
+`run-plan` remains a separate standalone execution owner. Restricted enclosing
+root status does not export workflow outputs or establish application completion.
+
 Fresh envelopes require the actual engine's separate
 `NativePlanAdmissionVerifier.VerifyNativePlanAdmission` comparison. It checks
 the expected identity and complete source/configuration/role/execution controls

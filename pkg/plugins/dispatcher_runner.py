@@ -162,6 +162,24 @@ class Engine:
         return self._call("inspect_run", payload)
 
 
+    def inspect_workflow_pure_v1(self, *, workflow):
+        return self._call("inspect_workflow_pure_v1", workflow)
+
+    def inspect_workflow(self, *, workflow):
+        return self._call("inspect_workflow", workflow)
+
+    def lookup_workflow(self, *, workflow):
+        return self._call("lookup_workflow", workflow)
+
+    def start_workflow(self, *, workflow):
+        return self._call("start_workflow", workflow)
+
+    def workflow_status(self, *, workflow, run_id):
+        return self._call("workflow_status", {"workflow": workflow, "run_id": run_id})
+
+    def read_workflow_gates(self, *, workflow, run_id):
+        return self._call("read_workflow_gates", {"workflow": workflow, "run_id": run_id})
+
     def inspect_plan(self, *, session):
         return self._call("inspect_plan", session)
 

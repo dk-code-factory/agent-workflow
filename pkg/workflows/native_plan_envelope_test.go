@@ -529,3 +529,37 @@ func TestNativeEnvelopeChangedEngineRejectsRetryWithoutEffects(t *testing.T) {
 		t.Fatal("original uncertain occurrence lost", err)
 	}
 }
+
+// Ordered admission and snapshots retain the same resolved inputs, including
+// defaults and a call with no with/input fields.
+func TestNativeEnvelopeOrderedChildInputMaterialization(t *testing.T) {
+	for _, test := range []struct {
+		name, declaration, with string
+		want                    map[string]any
+	}{
+		{name: "empty", declaration: "{}", want: map[string]any{}},
+		{name: "default", declaration: "{inputs: {label: {type: string, default: retained}}}", want: map[string]any{"label": "retained"}},
+		{name: "explicit", declaration: "{inputs: {label: {type: string, default: retained}}}", with: "    with: {label: explicit}\n", want: map[string]any{"label": "explicit"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := "jobs:\n  calls:\n    uses: workflows/child.yml\n" + test.with + "    for-each: {items: [one, two], key: '${{ item }}', concurrency: 1}\n"
+			child := "on: {workflow_call: " + test.declaration + "}\njobs: {work: {steps: [{id: command, run: never-live, shell: sh}]}}\n"
+			e, store, _, boundary, request := envelopeBoundFixture(t, source, child)
+			run, err := e.Run(t.Context(), request)
+			if err != nil || run == nil || run.Status != RunStatusSucceeded || boundary.calls != 2 {
+				t.Fatal("typed child call failed", run, err, boundary.calls)
+			}
+			for _, item := range run.Jobs["calls"].Items {
+				_, snap, err := store.Load(t.Context(), item.ChildID)
+				if err != nil || !(len(snap.Inputs) == 0 && len(test.want) == 0 || JSONValuesEqual(snap.Inputs, test.want)) {
+					t.Fatal("child inputs differ from original call materialization", snap.Inputs, err)
+				}
+			}
+			before := boundary.calls
+			recovered, err := e.Resume(t.Context(), run.ID, nil, false)
+			if err != nil || recovered.Status != RunStatusSucceeded || boundary.calls != before {
+				t.Fatal("completed typed calls replayed", recovered, err, boundary.calls)
+			}
+		})
+	}
+}

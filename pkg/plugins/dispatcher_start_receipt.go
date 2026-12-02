@@ -66,6 +66,10 @@ func ReserveDispatchSessionStart(stateDir, phase string, i DispatchSessionIntent
 	}
 	defer root.Close()
 	name := i.Provenance().AdmissionRequestID() + ".receipt"
+	if i.Purpose == "workflow" {
+		key := sha256.Sum256([]byte(i.Intent.Scope.RequestID))
+		name = "dispatch-workflow-" + hex.EncodeToString(key[:]) + ".receipt"
+	}
 	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if os.IsExist(err) {
 		old, openErr := openSourceFile(root, name)

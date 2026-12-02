@@ -174,6 +174,60 @@ settings, and verifies retained package assets without consulting the old
 installation or running host code. Ordinary status behavior is unchanged.
 
 
+### Bound enclosing workflows
+
+Use the distinct enclosing-workflow operations when the installed entry runs
+its main graph, including helper-based completion and repeated or parallel
+native work. These operations share the existing workspace controller, capture,
+per-occurrence gates and durable admission journal; they start no second engine.
+The typed workflow envelope has no subsidiary purpose, correlation key or native
+result coordinate. Its optional `native_role` names an existing admitted workspace
+role and follows the same exact scoped-selection rules as subsidiary sessions:
+
+```python
+workflow = {"intent": intent}
+pure = engine.inspect_workflow_pure_v1(workflow=workflow)
+if not pure["bound"]:
+    raise ValueError(pure.get("diagnostics"))
+workflow["expected_pure_identity"] = pure["identity"]
+plan = engine.inspect_workflow(workflow=workflow)
+if not plan["bound"]:
+    raise ValueError(plan.get("diagnostics"))
+workflow["expected_identity"] = plan["identity"]
+found = engine.lookup_workflow(workflow=workflow)
+# A missing lookup alone never authorizes replay of an uncertain start.
+run = found["retained"] if found["found"] else engine.start_workflow(workflow=workflow)
+status = engine.workflow_status(workflow=workflow, run_id=run["run_id"])
+gates = engine.read_workflow_gates(workflow=workflow, run_id=run["run_id"])
+```
+
+Both identities are mandatory for start and retained reads. Configured inspection
+requires the pure identity and independently compares it before controller startup
+and again at controller admission. Current package, configuration, controls,
+workflow, inputs, secret references, workspace and original request must agree.
+Bound pending graphs retain their ordinary imminent-admission gates.
+
+The original enclosing request ID is the sole admission key. The engine derives
+its retained `purpose: workflow` provenance; caller-supplied purpose, correlation,
+admission ID and result coordinates reject. Subsidiary operations cannot admit
+this envelope. Separately correlated validation/configuration/clarification
+sessions keep their original keys and result semantics. Reusing a request with
+different bound content rejects. One-shot transport/admission receipts preserve
+uncertain starts across dispatcher reopen and controller restart; missing lookup
+never permits a replacement start.
+
+`lookup_workflow` returns the existing restricted run/package/provenance
+projection only after verifying the exact retained binding. `workflow_status`
+adds only `version`, `plan_identity`, `terminal` and `succeeded`, alongside that
+projection as `workflow`. These booleans describe the original root's engine
+lifecycle. They do not establish application completion, review or merge
+readiness, or publication authority. Helpers and application SQLite retain those
+independent predicates and their evidence. No workflow output, provider text,
+snapshot, credential or provider configuration is exposed. Status and original
+family gate reads work from owned captured bytes without current configuration
+or the old installation; unrelated roots and changed pure identities reject.
+The configured-boundary restriction for retained session reads also applies.
+
 ### Captured native sessions, results and questions
 
 The installed dispatcher also exposes `inspect_plan`, `lookup_session`,
