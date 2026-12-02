@@ -20,7 +20,11 @@ A stable version-tag push follows this order:
    separate jobs. Native jobs run `make ci-native-check`; all shards
    remain required. CI/CD does not execute macOS jobs.
    PR and pre-release race jobs share `.github/actions/race-shard` while
-   retaining their platform matrices, cache workloads and timing names.
+   retaining their platform coverage, cache workloads and timing names.
+   Pre-release uses one matrix for all 24 race shards so manual validations
+   share one race-job capacity limit across the three suites. Other native,
+   runtime and browser matrices keep their separate limits; tag-driven release
+   checks retain full matrix capacity.
 3. Build Linux and cross-built Darwin amd64/arm64 archives reproducibly and
    build, test and scan both worker images.
    Archive construction overlaps two platforms within the existing job. Each

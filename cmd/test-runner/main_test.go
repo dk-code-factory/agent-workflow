@@ -612,7 +612,7 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 			} `yaml:"matrix"`
 		} `yaml:"strategy"`
 	}
-	for _, name := range []string{"test.yml", "pre-release.yml"} {
+	for _, name := range []string{"test.yml"} {
 		t.Run(name, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(root, ".github/workflows", name))
 			if err != nil {
@@ -719,5 +719,76 @@ test "${FAIL_STAGE:-}" != "$STAGE" || exit 7
 				}
 			}
 		})
+	}
+}
+
+func TestPreReleaseRacePoolKeepsEverySuitePlatformAndShard(t *testing.T) {
+	root, err := repositoryRoot(mustWorkingDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".github/workflows/pre-release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		Suite, Platform, Runner string
+		Shard, Shards           int
+	}
+	type job struct {
+		Needs    []string
+		Steps    []ciStep
+		Strategy struct {
+			MaxParallel string `yaml:"max-parallel"`
+			Matrix      struct{ Include []row }
+		}
+	}
+	var workflow struct{ Jobs map[string]job }
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	pool, ok := workflow.Jobs["native-race"]
+	if !ok || !slices.Contains(workflow.Jobs["required"].Needs, "native-race") {
+		t.Fatal("shared race pool is not required")
+	}
+	if pool.Strategy.MaxParallel != "${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.matrix_parallelism) || 256 }}" {
+		t.Fatal("manual capacity or tag capacity changed", pool.Strategy.MaxParallel)
+	}
+	expected := map[string]bool{}
+	runners := map[string]string{}
+	for _, native := range workflow.Jobs["native"].Strategy.Matrix.Include {
+		runners[native.Platform] = native.Runner
+		for suite, count := range map[string]int{"prfix": 6, "workflows": 4, "clirunner": 2} {
+			for shard := range count {
+				expected[fmt.Sprintf("%s/%s/%d/%d", native.Platform, suite, shard, count)] = true
+			}
+		}
+	}
+	if len(expected) != 24 {
+		t.Fatal("native platforms changed", runners)
+	}
+	for _, selected := range pool.Strategy.Matrix.Include {
+		key := fmt.Sprintf("%s/%s/%d/%d", selected.Platform, selected.Suite, selected.Shard, selected.Shards)
+		if !expected[key] || selected.Runner != runners[selected.Platform] {
+			t.Fatal("unexpected, duplicated or wrongly hosted shard", selected)
+		}
+		delete(expected, key)
+	}
+	if len(expected) != 0 {
+		t.Fatal("missing race shards", expected)
+	}
+	var action *ciStep
+	for i := range pool.Steps {
+		if pool.Steps[i].Uses == "./.github/actions/race-shard" {
+			action = &pool.Steps[i]
+		}
+	}
+	if action == nil {
+		t.Fatal("race pool does not execute the shared race action")
+	}
+	for _, name := range []string{"suite", "shard", "shards", "platform"} {
+		if action.With[name] != "${{ matrix."+name+" }}" {
+			t.Fatal("race selection is not forwarded", name, action.With)
+		}
 	}
 }
