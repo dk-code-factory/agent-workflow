@@ -37,6 +37,44 @@ var nativeRoleNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 var nativePlanCredential = regexp.MustCompile(`(?i)(sk-(?:ant-)?[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|bearer[ \t]+[a-z0-9._~-]{12,})`)
 
+// This negative-only check is coupled to every alternative in nativePlanCredential.
+// Re-prove these required prefixes whenever that pattern changes. Only wholly
+// ASCII text without a prefix can skip the original regexp; a prefix proves
+// nothing about the suffix, and non-ASCII (including invalid UTF-8) defers to it.
+func nativePlanCredentialPossiblePrefix(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] >= 128 {
+			return true
+		}
+		rest := value[i:]
+		switch value[i] | 0x20 {
+		case 's':
+			if len(rest) >= 3 && strings.EqualFold(rest[:3], "sk-") {
+				return true
+			}
+		case 'g':
+			if len(rest) >= 4 && (rest[1]|0x20) == 'h' && rest[3] == '_' {
+				switch rest[2] | 0x20 {
+				case 'p', 'o', 'u', 's', 'r':
+					return true
+				}
+			}
+			if len(rest) >= 11 && strings.EqualFold(rest[:11], "github_pat_") {
+				return true
+			}
+		case '-':
+			if len(rest) >= 11 && strings.EqualFold(rest[:11], "-----BEGIN ") {
+				return true
+			}
+		case 'b':
+			if len(rest) >= 6 && strings.EqualFold(rest[:6], "bearer") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func nativePlanCredentialMaterial(value any) bool {
 	var inspect func(any, int) bool
 	inspect = func(value any, depth int) bool {
@@ -54,7 +92,7 @@ func nativePlanCredentialMaterial(value any) bool {
 			}) < 0 {
 				return false
 			}
-			return nativePlanCredential.MatchString(value)
+			return nativePlanCredentialPossiblePrefix(value) && nativePlanCredential.MatchString(value)
 		case []string:
 			for _, item := range value {
 				if inspect(item, depth+1) {
