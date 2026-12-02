@@ -444,6 +444,62 @@ receive an empty fixture template that needs cases for the imported behavior.
 Use `plugin test` to execute the authored fixtures. These commands do not claim
 live host activation or provider acceptance.
 
+### Scoped occurrence evidence for application reuse
+
+`engine.inspect_plan_reuse_v1(session=session)` and
+`engine.inspect_workflow_reuse_v1(workflow=workflow)` provide an opt-in, cold
+projection for application task-reuse analysis. Both enforce the same enclosing
+scope and independent installed capture as their pure v1 counterparts. They
+never invoke controller callbacks, open state, read credential values, probe a
+provider, or execute a configured command. The existing pure/configured APIs and
+their identities keep their original wire contracts.
+
+The response has `version: 1`, `kind: dispatcher-plan-reuse-v1`, an unchanged
+pure-v1 projection in `provenance`, and separate `occurrences`. Match each
+occurrence by its coordinate within that exact provenance. An occurrence's
+`version: 1`, `status: admitted` and nonempty `identity` identify resolved,
+structurally admitted relevant controls. This is application analysis evidence;
+it supplies no execution, recovery, credential-availability or live-conformance
+authority. Every start still requires the current exact pure and configured plan
+identities and the ordinary engine gates.
+
+The opaque `runtime_identity` binds the selected resolved provider/profile,
+engine build and policy, inherited execution controls, resolved role and task
+instruction bytes, effective model/effort/tools/broker grants/turns/output policy,
+sandbox/permission controls, and declared authentication and bridge references.
+Captured bridge bytes and available SDK metadata are included. Instruction-file
+selectors are replaced by their resolved bytes. `workspace_identity` binds the
+resolved occurrence workspace. Only digests are returned; references, absolute
+paths, instruction/argument text and credential values are excluded.
+
+For a selected admitted skill, `skill_status: admitted` and `skill_identity`
+bind its applicable materialized entry and selected resources (content and mode),
+profile, arguments, child prompts/resources and resolved controls. They exclude
+invocation IDs, occurrence coordinates, the materialization owner, original
+capture directory/package roots, and unused source files. Unrelated skill-table
+entries and their order do not contribute. `skill_status: none` explicitly
+identifies an ordinary native occurrence. Relevant runtime or skill changes
+invalidate the combined `identity`; unrelated role/source/input/skill changes,
+selection reordering and new enclosing requests leave it stable.
+
+Task prompts, task input values and application dependency/result freshness are
+application responsibilities. They are deliberately absent from the scoped
+identity; include their relevant semantics in the application's complete reuse
+key. The whole configuration, source closure, request and exact plan provenance
+remain available separately in `provenance` and must not be discarded for
+admission. Do not use global role/selected-skill identities or `controls_digest`
+as substitutes for the scoped component: they retain enclosing provenance or
+rendered task-input coupling.
+
+Pending and unverified occurrences have explicit `status` values and no reuse
+identity. Resolved but unsupported identities use `status: unsupported` with a
+reason and no reuse key. In v1, managed-build manifests, uncaptured bridge
+identity, unresolved network runtime identity, and native Codex authentication
+without an explicit credential-file reference hold this way. Inspection does not
+resolve these prerequisites through ambient discovery. Applications must hold
+reuse when evidence is missing, pending, unsupported, unverified or outside the
+exact current scope; equality alone never proves a task result is reusable.
+
 ## Build a portable marketplace
 
 ```sh

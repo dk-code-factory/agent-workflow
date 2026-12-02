@@ -26,8 +26,10 @@ def event(action, name=None, **extra):
 def passing_events(names=gate.REQUIRED):
     events = [event('start')]
     for name in names:
-        events += [event('run', name), event('output', name, Output='fixture ran\n'),
-                   event('pass', name)]
+        events += [event('run', name), event('output', name, Output='fixture ran\n')]
+        for child in gate.REQUIRED_CHILDREN.get(name, ()):
+            events += [event('run', f'{name}/{child}'), event('pass', f'{name}/{child}')]
+        events.append(event('pass', name))
     return events + [event('pass')]
 
 
@@ -61,10 +63,6 @@ class DispatcherInstalledGateTests(unittest.TestCase):
             gate.verify_events(encode(passing_events()), expected)
         events = passing_events(names)
         parent = gate.RELATED[1]
-        for child in gate.REQUIRED_CHILDREN[parent]:
-            index = events.index(event('pass', parent))
-            events[index:index] = [event('run', f'{parent}/{child}'),
-                                  event('pass', f'{parent}/{child}')]
         gate.verify_events(encode(events), expected)
         for child in gate.REQUIRED_CHILDREN[parent]:
             reduced = [item for item in events if item.get('Test') != f'{parent}/{child}']

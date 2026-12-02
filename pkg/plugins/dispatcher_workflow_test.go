@@ -58,7 +58,7 @@ func TestDispatcherWorkflowScopeAndUncertainStart(t *testing.T) {
 	if _, err = bridge.handle(t.Context(), dispatchProtocolCall(t, "lookup_workflow", workflow)); err != nil || starts != 1 {
 		t.Fatal("reopen lookup sent another start", err, starts)
 	}
-	for _, operation := range []string{"inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session"} {
+	for _, operation := range []string{"inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session"} {
 		if _, err = bridge.handle(t.Context(), dispatchProtocolCall(t, operation, i)); err == nil {
 			t.Fatal("subsidiary operation accepted enclosing purpose", operation)
 		}

@@ -46,7 +46,7 @@ func (b *dispatcherBridge) handleWorkflow(ctx context.Context, call dispatcherCa
 	} else if err := decodeDispatchPayload(call.Payload, &workflow); err != nil {
 		return nil, err
 	}
-	operation := map[string]string{"inspect_workflow_pure_v1": "inspect_plan_pure_v1", "inspect_workflow": "inspect_plan", "lookup_workflow": "lookup_session", "start_workflow": "start_session", "workflow_status": "workflow_status", "read_workflow_gates": "read_gates"}[call.Operation]
+	operation := map[string]string{"inspect_workflow_reuse_v1": "inspect_plan_reuse_v1", "inspect_workflow_pure_v1": "inspect_plan_pure_v1", "inspect_workflow": "inspect_plan", "lookup_workflow": "lookup_session", "start_workflow": "start_session", "workflow_status": "workflow_status", "read_workflow_gates": "read_gates"}[call.Operation]
 	if operation == "" {
 		return nil, fmt.Errorf("unsupported enclosing workflow operation")
 	}

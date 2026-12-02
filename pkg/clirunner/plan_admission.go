@@ -77,6 +77,10 @@ type PlanOccurrenceEvidence struct {
 	Skill            string                      `json:"skill"`
 	CatalogSelection string                      `json:"catalog_selection,omitempty"`
 	SelectedSkill    *PlanSkillEvidence          `json:"selected_skill,omitempty"`
+
+	// Application reuse evidence is separate from exact execution binding.
+	ReuseEvidence       *PlanOccurrenceReuseEvidence `json:"-"`
+	scopedSkillIdentity string                       `json:"-"`
 }
 
 // PlanSkillEvidence exposes structural controls and classified asset identities.
@@ -159,6 +163,9 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	fail := func(code string) PlanAdmissionReport {
 		report.Admitted, report.Bound, report.Identity = false, false, ""
+		for n := range report.Occurrences {
+			report.Occurrences[n].ReuseEvidence = nil
+		}
 		if code == "input_identity_unverified" || code == "source_identity_unverified" {
 			report.ConfigDigest = ""
 			report.Sources = nil
@@ -345,6 +352,9 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 				report.Bound = false
 			}
 		}
+		if evidence.Status == "admitted" {
+			evidence.ReuseEvidence = planOccurrenceReuse(request, cfg.Agents[cfg.NativeRole()], task, evidence, selected.RuntimeProfile, build, definitionSources)
+		}
 		report.Occurrences = append(report.Occurrences, evidence)
 	}
 	if ctx.Err() != nil {
@@ -448,6 +458,7 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 			e.Reason = "unsupported_workspace_controls"
 			return e
 		}
+		e.scopedSkillIdentity = planScopedSkillIdentity(admitted)
 		e.Skill, e.Workspace = "selected", admitted.Workspace
 		e.Model, e.Effort = admitted.Model, admitted.Effort
 		e.SelectedSkill = &PlanSkillEvidence{Identity: planDigest(admitted), Binding: admitted.Binding, Profile: admitted.Profile, ArgumentsDigest: planDigest(admitted.Arguments), ChildrenDigest: planDigest(admitted.Children), Resources: append([]string{}, admitted.Resources...), EffectiveTools: append([]string{}, admitted.EffectiveTools...), ResolvedEffort: admitted.ResolvedEffort, ContinuationRequiresEvidence: admitted.ContinuationRequiresEvidence}
