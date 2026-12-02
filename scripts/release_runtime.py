@@ -174,7 +174,7 @@ def main(argv=None):
     # tempfile honors TMPDIR; GitHub runners also provide RUNNER_TEMP.
     parent = os.environ.get('TMPDIR') or os.environ.get('RUNNER_TEMP')
     environment = {k:v for k,v in os.environ.items() if k in ['PATH','HOME','USER','LOGNAME','XDG_RUNTIME_DIR','LANG']}
-    state = Path(tempfile.mkdtemp(prefix='runtime-startup-check-', dir=parent))
+    state = Path(tempfile.mkdtemp(prefix='rc-', dir=parent))
     try:
         for name in args.check:
             with DisposableRuntime(state, name, environment, startup_diagnostics=True) as fixture:

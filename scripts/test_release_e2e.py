@@ -369,6 +369,32 @@ class RuntimeStartupTests(unittest.TestCase):
             self.assertEqual(output.getvalue().count('start/info/stop/restart/info/stop OK'), 2)
             self.assertFalse(list(Path(directory).iterdir()))
 
+    def test_cli_owned_paths_fit_docker_libnetwork_unix_socket_limit(self):
+        real_fixture = runtime.DisposableRuntime
+        sockets = []
+        class Fixture:
+            def __init__(self, state, name, environment, startup_diagnostics=False):
+                # Use actual tempfile-generated state and runtime basenames,
+                # projected under the GitHub Ubuntu runner's temporary path.
+                fixture = real_fixture(state, name, environment, startup_diagnostics=startup_diagnostics)
+                self.root = fixture.root
+                self.environment = fixture.environment
+                sockets.append(Path('/home/runner/work/_temp') / state.name / self.root.name / 'exec/libnetwork/0123456789ab.sock')
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.root.rmdir()
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {'TMPDIR': directory}), \
+             patch.object(runtime, 'DisposableRuntime', Fixture), \
+             patch.object(runtime, 'control'), \
+             patch.object(runtime.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
+             patch('sys.stdout', new_callable=io.StringIO):
+            runtime.main(['--check', 'docker'])
+        self.assertEqual(len(sockets), 1)
+        # Linux sockaddr_un.sun_path has 108 bytes including the trailing NUL.
+        self.assertLessEqual(len(os.fsencode(sockets[0])), 107)
+
     def test_cli_preserves_state_if_fixture_shutdown_fails(self):
         roots = []
         class Fixture:
