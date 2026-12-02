@@ -20,6 +20,11 @@ def control(path, action):
     env = service_environment(spec)
     if action == 'stop':
         pid = spec.get('pid')
+        # sudo may still be the recorded launcher when startup fails before
+        # the API is ready. The private pidfile identifies dockerd itself;
+        # its command line must still pass the ownership check below.
+        if spec['runtime'] == 'docker' and (root / 'service.pid').exists():
+            pid = int((root / 'service.pid').read_text())
         if pid:
             cmdline = Path('/proc/' + str(pid) + '/cmdline')
             if cmdline.exists():
@@ -42,18 +47,34 @@ def control(path, action):
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise ValueError(spec['runtime'] + ' disposable runtime service failed to start')
-        if spec['runtime'] == 'docker' and (root / 'service.pid').exists() and (root / 'api.sock').exists():
+        if spec['runtime'] == 'docker' and (root / 'service.pid').exists():
             spec['pid'] = int((root / 'service.pid').read_text())
             path.write_text(json.dumps(spec))
+        if spec['runtime'] == 'docker' and (root / 'api.sock').exists():
             subprocess.run(['sudo', 'chown', str(os.getuid()) + ':' + str(os.getgid()), str(root / 'api.sock')], check=True, capture_output=True)
-        result = subprocess.run([spec['runtime'], 'info'], env=env, capture_output=True, timeout=5)
-        if result.returncode == 0:
-            spec['pid'] = int((root / 'service.pid').read_text()) if spec['runtime'] == 'docker' else process.pid
-            path.write_text(json.dumps(spec))
-            return
-        time.sleep(.2)
-    control(path, 'stop')
-    raise ValueError('disposable runtime service did not become ready')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            result = subprocess.run([spec['runtime'], 'info'], env=env, capture_output=True, timeout=min(5, remaining))
+        except subprocess.TimeoutExpired:
+            # A slow first probe is expected while the private daemon starts.
+            # Retry only within the original readiness deadline.
+            pass
+        else:
+            if result.returncode == 0:
+                spec['pid'] = int((root / 'service.pid').read_text()) if spec['runtime'] == 'docker' else process.pid
+                path.write_text(json.dumps(spec))
+                return
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(.2, remaining))
+    error = ValueError('disposable runtime service did not become ready')
+    try:
+        control(path, 'stop')
+    except BaseException as cleanup_error:
+        error.add_note('Disposable runtime cleanup failed: ' + str(cleanup_error))
+    raise error
 
 
 class DisposableRuntime:

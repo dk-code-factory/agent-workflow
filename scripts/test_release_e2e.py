@@ -30,6 +30,12 @@ class FakeRuntimeHost:
         self.calls = []
         self.fail = None
         self.next_pid = 200
+        self.clock = 0
+        self.info_timeouts = 0
+        self.info_never_ready = False
+        self.probe_timeouts = []
+        self.separate_launcher = False
+        self.socket_ready = True
 
     def path(self, value):
         value = str(value)
@@ -63,6 +69,12 @@ class FakeRuntimeHost:
             self.firewall.discard(pid)
             self.path('/proc/' + str(pid) + '/cmdline').unlink()
         elif command == ['docker', 'info']:
+            self.probe_timeouts.append(kwargs['timeout'])
+            if self.info_timeouts or self.info_never_ready:
+                if self.info_timeouts:
+                    self.info_timeouts -= 1
+                self.clock += kwargs['timeout']
+                raise subprocess.TimeoutExpired(command, kwargs['timeout'])
             endpoint = kwargs['env']['DOCKER_HOST']
             ready = any(p['running'] and p['endpoint'] == endpoint for p in self.processes.values())
             return subprocess.CompletedProcess(command, 0 if ready else 1)
@@ -80,7 +92,8 @@ class FakeRuntimeHost:
         pidfile = Path(command[command.index('--pidfile') + 1])
         endpoint = command[command.index('--host') + 1]
         pidfile.write_text(str(pid))
-        Path(endpoint.removeprefix('unix://')).touch()
+        if self.socket_ready:
+            Path(endpoint.removeprefix('unix://')).touch()
         cmdline = self.path('/proc/' + str(pid) + '/cmdline')
         cmdline.parent.mkdir(parents=True)
         cmdline.write_bytes(('dockerd\0' + str(pidfile.parent)).encode())
@@ -94,7 +107,11 @@ class FakeRuntimeHost:
             def poll(self):
                 return None if host.processes[pid]['running'] else 1
         process = Process()
-        process.pid = pid
+        process.pid = pid + 1000 if self.separate_launcher else pid
+        if self.separate_launcher:
+            launcher = self.path('/proc/' + str(process.pid) + '/cmdline')
+            launcher.parent.mkdir(parents=True)
+            launcher.write_bytes(b'sudo-monitor\0')
         return process
 
 
@@ -108,6 +125,72 @@ class RuntimeStartupTests(unittest.TestCase):
         stack.enter_context(patch.object(runtime.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name))
         stack.enter_context(patch.object(runtime, 'Path', side_effect=host.path))
         return host, stack
+
+    def test_first_info_timeout_is_retried_within_readiness_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            host.info_timeouts = 1
+            with patches, patch.object(runtime.time, 'monotonic', side_effect=lambda: host.clock), \
+                 patch.object(runtime.time, 'sleep', side_effect=lambda seconds: setattr(host, 'clock', host.clock + seconds)):
+                with runtime.DisposableRuntime(Path(directory), 'docker', {}):
+                    self.assertEqual(host.probe_timeouts, [5, 5])
+                    self.assertLess(host.clock, 45)
+                self.assertFalse(host.firewall)
+
+    def test_readiness_exhaustion_preserves_primary_error_when_stop_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            host.info_never_ready = True
+            host.fail = 'stop'
+            with patches, patch.object(runtime.time, 'monotonic', side_effect=lambda: host.clock), \
+                 patch.object(runtime.time, 'sleep', side_effect=lambda seconds: setattr(host, 'clock', host.clock + seconds)):
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                with self.assertRaisesRegex(ValueError, 'did not become ready') as raised:
+                    fixture.__enter__()
+                self.assertEqual(host.clock, 45)
+                self.assertGreater(host.probe_timeouts[-1], 0)
+                self.assertLess(host.probe_timeouts[-1], 5)
+                self.assertTrue(all(0 < timeout <= 5 for timeout in host.probe_timeouts))
+                self.assertTrue(any('cleanup failed' in note for note in raised.exception.__notes__))
+                self.assertTrue(host.firewall)
+                self.assertIn(fixture.bridge, host.bridges)
+                self.assertFalse(any(c[:3] == ['sudo', 'rm', '-rf'] for c in host.calls))
+                host.fail = None
+                fixture.__exit__(None, None, None)
+
+    def test_stop_uses_verified_daemon_pidfile_before_api_is_ready(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            host.separate_launcher = True
+            with patches:
+                with runtime.DisposableRuntime(Path(directory), 'docker', {}) as fixture:
+                    path = fixture.root / 'service.json'
+                    spec = json.loads(path.read_text())
+                    daemon_pid = int((fixture.root / 'service.pid').read_text())
+                    spec['pid'] = daemon_pid + 1000
+                    path.write_text(json.dumps(spec))
+                    (fixture.root / 'api.sock').unlink()
+                    runtime.control(path, 'stop')
+                    self.assertIn(['sudo', 'kill', '-TERM', str(daemon_pid)], host.calls)
+                    self.assertNotIn(['sudo', 'kill', '-TERM', str(spec['pid'])], host.calls)
+                    self.assertFalse(host.firewall)
+
+    def test_pidfile_does_not_authorize_killing_an_unrelated_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            with patches:
+                with runtime.DisposableRuntime(Path(directory), 'docker', {}) as fixture:
+                    pidfile = fixture.root / 'service.pid'
+                    daemon_pid = pidfile.read_text()
+                    foreign_pid = '9999'
+                    cmdline = host.path('/proc/' + foreign_pid + '/cmdline')
+                    cmdline.parent.mkdir(parents=True)
+                    cmdline.write_bytes(b'unrelated-daemon\0')
+                    pidfile.write_text(foreign_pid)
+                    with self.assertRaisesRegex(ValueError, 'no longer belongs'):
+                        runtime.control(fixture.root / 'service.json', 'stop')
+                    self.assertNotIn(['sudo', 'kill', '-TERM', foreign_pid], host.calls)
+                    pidfile.write_text(daemon_pid)
 
     def test_owned_bridge_survives_stop_restart_and_is_deleted_after_shutdown(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -241,6 +324,34 @@ class RuntimeStartupTests(unittest.TestCase):
                     runtime.main(['--check', 'docker'])
             self.assertEqual(roots[0].parent.parent, Path(directory))
             self.assertTrue(roots[0].is_dir())
+
+
+class ReleaseCleanupTests(unittest.TestCase):
+    def test_retained_runtime_prevents_outer_state_deletion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'release-provider-e2e'
+            retained = state / 'runtime-docker-owned'
+            retained.mkdir(parents=True)
+            (retained / 'service.json').write_text('{}')
+            (state / 'owner.json').write_text(json.dumps({'run': 'owned'}))
+            with patch.dict(os.environ, {'RUNNER_TEMP': directory}), \
+                 patch.object(e2e, 'authorize', return_value={'run': 'owned'}), \
+                 patch.object(e2e.subprocess, 'run') as run:
+                with self.assertRaisesRegex(ValueError, 'shutdown was not confirmed'):
+                    e2e.cleanup(state)
+                run.assert_not_called()
+                self.assertTrue((retained / 'service.json').exists())
+
+    def test_ordinary_owned_state_can_be_deleted_after_runtime_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / 'release-provider-e2e'
+            state.mkdir()
+            (state / 'owner.json').write_text(json.dumps({'run': 'owned'}))
+            with patch.dict(os.environ, {'RUNNER_TEMP': directory}), \
+                 patch.object(e2e, 'authorize', return_value={'run': 'owned'}), \
+                 patch.object(e2e.subprocess, 'run') as run:
+                e2e.cleanup(state)
+                run.assert_called_once_with(['sudo', 'rm', '-rf', '--', str(state)], check=True)
 
 
 class CertificationTests(unittest.TestCase):
