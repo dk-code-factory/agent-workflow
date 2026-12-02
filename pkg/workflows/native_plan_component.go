@@ -18,6 +18,17 @@ type NativeComponentSelection struct {
 	Skills         []NativePlanSkill
 }
 
+// OwnNativeComponentInputs classifies, bounds and copies plain JSON inputs
+// before any caller can encode or resolve them. In particular it rejects Go
+// objects with executable MarshalJSON methods without calling those methods.
+func OwnNativeComponentInputs(classification string, inputs map[string]any) (map[string]any, error) {
+	owned, err := nativePlanSelection([]NativePlanSelection{{Classification: classification, Inputs: inputs}})
+	if err != nil {
+		return nil, fmt.Errorf("input_identity_unverified")
+	}
+	return owned.Inputs, nil
+}
+
 // InspectComponentControls keeps the original package envelope intact while
 // examining a component already reachable from its captured entry. Missing
 // execution-only required inputs are permitted; no task-message validation or

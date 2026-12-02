@@ -165,6 +165,17 @@ func componentSkillSources(p *CapturedPackage, root, ref string, inputs map[stri
 }
 
 func InspectDispatchComponentControls(ctx context.Context, i DispatchComponentIntent) (*DispatchComponentEvidence, error) {
+	// Library callers do not pass through JSON decoding. Own both input graphs
+	// before Validate, hashing or skill-reference decoding can encode a value.
+	var err error
+	i.Inputs, err = workflows.OwnNativeComponentInputs(i.InputsClassification, i.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	i.Intent.Inputs, err = workflows.OwnNativeComponentInputs(i.InputsClassification, i.Intent.Inputs)
+	if err != nil {
+		return nil, err
+	}
 	ref, err := workflows.CanonicalLocalRef(i.Component)
 	if err != nil || ref != i.Component || !componentJobName.MatchString(i.Job) || i.Step < 1 || i.InputsClassification != "nonsecret" || !dispatchDigest(i.OriginalComponentFileSHA256) || !dispatchDigest(i.DerivedComponentFileSHA256) || i.ExpectedIdentity != "" && !dispatchDigest(i.ExpectedIdentity) {
 		return nil, fmt.Errorf("invalid_component_inspection")

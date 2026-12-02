@@ -95,6 +95,12 @@ func specializeInstalledComponent(t *testing.T, python, root string) (string, st
 		}
 		t.Fatal(err)
 	}
+	repeated := exec.CommandContext(ctx, python, "testdata/component-controls/materialize.py")
+	repeated.WaitDelay = 3 * time.Second
+	repeated.Stdin = bytes.NewReader(payload)
+	if again, err := repeated.Output(); err != nil || !bytes.Equal(output, again) {
+		t.Fatal("original full recipe materialization is not deterministic", err)
+	}
 	var materialized struct {
 		Documents map[string]any `json:"documents"`
 		Role      map[string]any `json:"role"`
@@ -139,6 +145,10 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	verify := exec.CommandContext(t.Context(), python, "testdata/component-controls/sync_materializer.py", "--check")
+	if output, err := verify.CombinedOutput(); err != nil {
+		t.Fatal("pinned interpreter integrity", err, string(output))
+	}
 	for _, host := range []string{"codex", "claude"} {
 		for _, selectedSkill := range []bool{false, true} {
 			variant := "ordinary"
@@ -174,8 +184,17 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 					job, input = specializeInstalledComponent(t, python, derived)
 				}
 				workspace := sessionWorkspace(t)
+				tools := t.TempDir()
+				marker := filepath.Join(tools, "called")
+				for _, name := range []string{"probe", "node", "codex", "claude", "gh", "docker", "curl"} {
+					if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\necho called >> '"+marker+"'\nexit 91\n"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("PATH", tools)
 				configPath := filepath.Join(workspace, "agents.yml")
-				config := string(mustReadDispatcherFile(t, configPath)) + "  codex:\n    provider: codex-app-server\n    model: gpt-5.4\n    authentication: {mode: native, credential-file: credential-reference-never-opened}\n"
+				config := strings.Replace(string(mustReadDispatcherFile(t, configPath)), "tools: [Read, Bash]", "tools: [Read]", 1) + "  codex:\n    provider: codex-app-server\n    model: gpt-5.4\n    authentication: {mode: native, credential-file: credential-reference-never-opened}\n"
+				config = strings.Replace(config, "    model:", "    command: "+filepath.Join(tools, "probe")+"\n    model:", 1)
 				if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -192,7 +211,7 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 					inputs[input] = map[string]any{"directory": filepath.Join(derived, "skill-inputs", input)}
 				}
 				phase := map[string]any{"derived_root": derived, "derived_digest": capture.Digest(), "component": "workflows/native.yml", "job": job, "step": 1, "inputs_classification": "nonsecret", "inputs": inputs, "original_component_file_sha256": fileSHA(original), "derived_component_file_sha256": fileSHA(derived)}
-				if host == "codex" && !selectedSkill {
+				if !selectedSkill {
 					phase["native_role"] = "codex"
 				}
 				ensures := 0
@@ -217,7 +236,7 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 					if json.Unmarshal(raw, &p) != nil {
 						t.Fatal("invalid component evidence", string(raw))
 					}
-					for _, private := range []string{original, derived, workspace, "COMPONENT_PRIVATE_ARGUMENTS", "COMPONENT_PRIVATE_REQUEST", "DISPATCH_FIXTURE_TOKEN", "credential-reference-never-opened"} {
+					for _, private := range []string{original, derived, workspace, "COMPONENT_PRIVATE_ARGUMENTS", "COMPONENT_PRIVATE_REQUEST", "COMPONENT_PRIVATE_RESOURCE", "DISPATCH_FIXTURE_TOKEN", "credential-reference-never-opened"} {
 						if strings.Contains(string(raw), private) {
 							t.Fatal("private material escaped", private)
 						}
@@ -256,6 +275,9 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 				if selectedSkill && baseline.Scoped.SkillStatus != "admitted" {
 					t.Fatal("specialized selected skill lost", baseline)
 				}
+				if (baseline.Provenance.OriginalComponentFileSHA256 == baseline.Provenance.DerivedComponentFileSHA256) == selectedSkill || (baseline.Provenance.OriginalClosureDigest == baseline.Provenance.DerivedClosureDigest) == selectedSkill {
+					t.Fatal("original/derived component source identities were conflated", baseline.Provenance)
+				}
 				phase["expected_identity"] = baseline.Identity
 				if again := inspect(); again.Identity != baseline.Identity {
 					t.Fatal("component recapture changed identity")
@@ -266,6 +288,11 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 					t.Fatal("relevant turns did not invalidate", changed)
 				}
 				inputs["turns"] = 3
+				inputs["definition"] = "unknown-component-definition"
+				if held := inspect(); held.Status == "controls_admitted" || held.Scoped != nil {
+					t.Fatal("unknown actual catalog definition gained a key", held)
+				}
+				inputs["definition"] = "reviewer"
 				if selectedSkill {
 					delete(inputs["task_input"].(map[string]any), "assignment")
 				} else {
@@ -284,8 +311,64 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 					t.Fatal("wrong independently expected derivative admitted")
 				}
 				phase["derived_digest"] = capture.Digest()
+				for _, challenge := range []string{"file-hash", "inline-yaml", "foreign-component", "catalog", "mode-drift"} {
+					var restore func()
+					switch challenge {
+					case "file-hash":
+						phase["derived_component_file_sha256"] = strings.Repeat("e", 64)
+						restore = func() { phase["derived_component_file_sha256"] = fileSHA(derived) }
+					case "inline-yaml":
+						phase["yaml"] = "jobs: {}"
+						restore = func() { delete(phase, "yaml") }
+					case "foreign-component":
+						phase["component"] = "workflows/configure-explain.yml"
+						restore = func() { phase["component"] = "workflows/native.yml" }
+					case "mode-drift":
+						name := filepath.Join(derived, "workflows/native.yml")
+						if err := os.Chmod(name, 0755); err != nil {
+							t.Fatal(err)
+						}
+						restore = func() {
+							if err := os.Chmod(name, 0644); err != nil {
+								t.Fatal(err)
+							}
+						}
+					case "catalog":
+						name := filepath.Join(derived, "plugin.yaml")
+						before := mustReadDispatcherFile(t, name)
+						d, err := plugins.ReadDescriptor(derived)
+						if err != nil {
+							t.Fatal(err)
+						}
+						d.Skills[0].Workflow = "workflows/native.yml"
+						raw, _ := yaml.Marshal(d)
+						if err := os.WriteFile(name, raw, 0644); err != nil {
+							t.Fatal(err)
+						}
+						changed, err := plugins.Capture(derived)
+						if err != nil {
+							t.Fatal(err)
+						}
+						phase["derived_digest"] = changed.Digest()
+						restore = func() {
+							if err := os.WriteFile(name, before, 0644); err != nil {
+								t.Fatal(err)
+							}
+							phase["derived_digest"] = capture.Digest()
+						}
+					}
+					if _, err := call(); err == nil {
+						t.Fatal("actual captured source challenge admitted", challenge)
+					}
+					restore()
+				}
 				if ensures != 0 {
 					t.Fatal("cold inspection invoked controller")
+				}
+				for _, effect := range []string{marker, filepath.Join(workspace, "provider-effects")} {
+					if _, err := os.Stat(effect); !os.IsNotExist(err) {
+						t.Fatal("cold inspection executed a configured command/provider", effect, err)
+					}
 				}
 				if _, err := os.Stat(filepath.Join(workspace, ".agent-workflow")); !os.IsNotExist(err) {
 					t.Fatal("cold inspection created state", err)
@@ -298,6 +381,22 @@ func TestDispatcherInstalledComponentControlsEvidence(t *testing.T) {
 				legacy := clirunner.InspectPlan(t.Context(), request)
 				if err := plugins.CompareDispatchPureIdentity(intent, legacy); err == nil {
 					t.Fatal("component proof satisfied execution comparison")
+				}
+				for _, proof := range []string{baseline.Identity, baseline.Scoped.Identity} {
+					for _, purpose := range []string{"workflow", "validation"} {
+						start := intent
+						start.ExpectedIdentity, start.ExpectedPureIdentity = proof, proof
+						if purpose != "workflow" {
+							start.Purpose, start.CorrelationKey = purpose, "component-proof"
+							start.ResultWorkflow, start.ResultJob, start.ResultStep = "workflows/native.yml", job, "task"
+						}
+						if _, err := ops.StartSession(t.Context(), start); err == nil {
+							t.Fatal("component proof started a bound workflow/session", purpose)
+						}
+					}
+				}
+				if ensures != 0 {
+					t.Fatal("component proof reached controller startup")
 				}
 			})
 		}

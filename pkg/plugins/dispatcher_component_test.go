@@ -115,7 +115,7 @@ func TestDispatchComponentControlsHoldsMissingAndRuntimeContexts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				guard := "inputs.task_input.unavailable == 'x'"
+				guard := "needs.helper.outputs.result == 'x'"
 				if variant == "deep-guard" {
 					guard = strings.Repeat("not ", 100) + "true"
 				}
@@ -149,9 +149,58 @@ func TestDispatchComponentControlsHoldsMissingAndRuntimeContexts(t *testing.T) {
 	}
 }
 
+type componentMarshalTrap struct{ calls *int }
+
+func (v componentMarshalTrap) MarshalJSON() ([]byte, error) {
+	*v.calls++
+	return []byte(`{"directory":"/never"}`), nil
+}
+
+func TestDispatchComponentControlsRejectsGoObjectsBeforeEncoding(t *testing.T) {
+	for _, target := range []string{"component", "intent", "unclassified", "coordinate"} {
+		t.Run(target, func(t *testing.T) {
+			i := componentFixture(t)
+			for _, root := range []string{i.Intent.Scope.OriginalRoot, i.Intent.DerivedRoot} {
+				name := filepath.Join(root, i.Component)
+				raw, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, root, i.Component, strings.Replace(string(raw), "inputs: {claim:", "inputs: {supplied: {type: skill}, claim:", 1))
+			}
+			a, err := Capture(i.Intent.Scope.OriginalRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := Capture(i.Intent.DerivedRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i.Intent.Scope.OriginalDigest, i.Intent.DerivedDigest = a.Digest(), b.Digest()
+			i.OriginalComponentFileSHA256, i.DerivedComponentFileSHA256 = componentFileSHA(a, i.Component), componentFileSHA(b, i.Component)
+			calls := 0
+			trap := componentMarshalTrap{calls: &calls}
+			if target == "intent" {
+				i.Intent.Inputs = map[string]any{"custom": trap}
+			} else {
+				i.Inputs["supplied"] = trap
+			}
+			if target == "unclassified" {
+				i.InputsClassification = ""
+			}
+			if target == "coordinate" {
+				i.Step = 0
+			}
+			if _, err := InspectDispatchComponentControls(t.Context(), i); err == nil || calls != 0 {
+				t.Fatalf("Go input executed or admitted: calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}
+
 func TestDispatchComponentControlsRejectsForeignSourceAndWire(t *testing.T) {
 	componentVerifiedBuild(t)
-	for _, variant := range []string{"original-file", "derived-file", "package", "foreign", "coordinate", "catalog", "inline-yaml", "foreign-scope", "case-alias", "duplicate"} {
+	for _, variant := range []string{"original-file", "derived-file", "package", "original-package", "file-drift", "mode-drift", "member-drift", "foreign", "coordinate", "catalog", "inline-yaml", "foreign-scope", "minted-scope", "case-alias", "duplicate"} {
 		t.Run(variant, func(t *testing.T) {
 			i := componentFixture(t)
 			switch variant {
@@ -161,6 +210,18 @@ func TestDispatchComponentControlsRejectsForeignSourceAndWire(t *testing.T) {
 				i.DerivedComponentFileSHA256 = strings.Repeat("c", 64)
 			case "package":
 				i.Intent.DerivedDigest = strings.Repeat("c", 64)
+			case "original-package":
+				i.Intent.Scope.OriginalDigest = strings.Repeat("c", 64)
+			case "file-drift":
+				put(t, i.Intent.DerivedRoot, i.Component, "jobs: {}\n")
+			case "mode-drift":
+				if err := os.Chmod(filepath.Join(i.Intent.DerivedRoot, i.Component), 0755); err != nil {
+					t.Fatal(err)
+				}
+			case "member-drift":
+				if err := os.Remove(filepath.Join(i.Intent.DerivedRoot, "workflows/reviewer.yaml")); err != nil {
+					t.Fatal(err)
+				}
 			case "foreign":
 				i.Component = "workflows/fix.yml"
 			case "coordinate":
@@ -193,12 +254,17 @@ func TestDispatchComponentControlsRejectsForeignSourceAndWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if variant == "foreign-scope" {
+			if variant == "foreign-scope" || variant == "minted-scope" {
 				var decoded map[string]any
 				if json.Unmarshal(raw, &decoded) != nil {
 					t.Fatal("bad fixture")
 				}
-				decoded["intent"].(map[string]any)["scope"].(map[string]any)["request_id"] = "foreign"
+				scope := decoded["intent"].(map[string]any)["scope"].(map[string]any)
+				if variant == "minted-scope" {
+					scope["original_digest"] = strings.Repeat("e", 64)
+				} else {
+					scope["request_id"] = "foreign"
+				}
 				raw, _ = json.Marshal(decoded)
 			}
 			if result, err := bridge.handle(t.Context(), dispatcherCall{Version: 1, Operation: "inspect_component_controls_v1", Payload: raw}); err == nil {
