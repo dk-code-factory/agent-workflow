@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -37,6 +38,7 @@ class FakeRuntimeHost:
         self.separate_launcher = False
         self.socket_ready = True
         self.daemon_log = b''
+        self.runroots = set()
 
     def path(self, value):
         value = str(value)
@@ -62,23 +64,27 @@ class FakeRuntimeHost:
             if any(p['running'] and p['bridge'] == bridge for p in self.processes.values()):
                 raise AssertionError('bridge deleted before daemon shutdown')
             del self.bridges[bridge]
-        elif command[:3] == ['sudo', 'kill', '-TERM']:
+        elif command[:3] == ['sudo', 'kill', '-TERM'] or command[:2] == ['kill', '-TERM']:
             if self.fail == 'stop':
                 raise subprocess.CalledProcessError(1, command)
             pid = int(command[-1])
             self.processes[pid]['running'] = False
             self.firewall.discard(pid)
             self.path('/proc/' + str(pid) + '/cmdline').unlink()
-        elif command == ['docker', 'info']:
+        elif command in [['docker', 'info'], ['podman', 'info']]:
             self.probe_timeouts.append(kwargs['timeout'])
             if self.info_timeouts or self.info_never_ready:
                 if self.info_timeouts:
                     self.info_timeouts -= 1
                 self.clock += kwargs['timeout']
                 raise subprocess.TimeoutExpired(command, kwargs['timeout'])
-            endpoint = kwargs['env']['DOCKER_HOST']
+            endpoint = kwargs['env']['DOCKER_HOST' if command[0] == 'docker' else 'CONTAINER_HOST']
             ready = any(p['running'] and p['endpoint'] == endpoint for p in self.processes.values())
             return subprocess.CompletedProcess(command, 0 if ready else 1)
+        elif command[:3] == ['sudo', 'rm', '-rf'] and command[-1] in self.runroots:
+            if any(p['running'] and p['runroot'] == command[-1] for p in self.processes.values()):
+                raise AssertionError('Podman runroot deleted before shutdown')
+            shutil.rmtree(command[-1])
         return subprocess.CompletedProcess(command, 0)
 
     def popen(self, command, **kwargs):
@@ -86,20 +92,29 @@ class FakeRuntimeHost:
         kwargs['stdout'].write(self.daemon_log)
         if '--bridge' in command and '--bip' in command:
             raise AssertionError('Docker rejects --bridge with --bip')
-        bridge = command[command.index('--bridge') + 1]
-        if self.bridges[bridge] != {'address': '172.29.0.1/24', 'up': True}:
+        bridge = command[command.index('--bridge') + 1] if '--bridge' in command else None
+        if bridge is not None and self.bridges[bridge] != {'address': '172.29.0.1/24', 'up': True}:
             raise AssertionError('bridge was not configured before daemon startup')
         pid = self.next_pid
         self.next_pid += 1
-        pidfile = Path(command[command.index('--pidfile') + 1])
-        endpoint = command[command.index('--host') + 1]
-        pidfile.write_text(str(pid))
+        if bridge is not None:
+            runroot = None
+            pidfile = Path(command[command.index('--pidfile') + 1])
+            root = pidfile.parent
+            endpoint = command[command.index('--host') + 1]
+            pidfile.write_text(str(pid))
+        else:
+            root = Path(command[command.index('--root') + 1]).parent
+            endpoint = command[-1]
+            runroot = Path(command[command.index('--runroot') + 1])
+            if len(os.fsencode(runroot)) > 50 or not runroot.is_dir():
+                raise AssertionError('Podman needs a private short runroot before startup')
         if self.socket_ready:
             Path(endpoint.removeprefix('unix://')).touch()
         cmdline = self.path('/proc/' + str(pid) + '/cmdline')
         cmdline.parent.mkdir(parents=True)
-        cmdline.write_bytes(('dockerd\0' + str(pidfile.parent)).encode())
-        self.processes[pid] = {'running': self.fail != 'start', 'bridge': bridge, 'endpoint': endpoint}
+        cmdline.write_bytes(('runtime\0' + str(root)).encode())
+        self.processes[pid] = {'running': self.fail != 'start', 'bridge': bridge, 'endpoint': endpoint, 'runroot': str(runroot) if runroot is not None else None}
         if self.fail != 'start':
             self.firewall.add(pid)
         else:
@@ -126,7 +141,84 @@ class RuntimeStartupTests(unittest.TestCase):
         stack.enter_context(patch.object(runtime.subprocess, 'Popen', side_effect=host.popen))
         stack.enter_context(patch.object(runtime.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name))
         stack.enter_context(patch.object(runtime, 'Path', side_effect=host.path))
+        mkdtemp = runtime.tempfile.mkdtemp
+        def allocate(*args, **kwargs):
+            path = mkdtemp(*args, **kwargs)
+            if kwargs.get('prefix') == 'rp-':
+                host.runroots.add(path)
+                # Final safety net for tests which intentionally retain state.
+                self.addCleanup(shutil.rmtree, path, True)
+            return path
+        stack.enter_context(patch.object(runtime.tempfile, 'mkdtemp', side_effect=allocate))
         return host, stack
+
+    def test_podman_short_runroot_is_private_and_survives_control_restart(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(prefix='px-', dir='/tmp') as xdg:
+            host, patches = self.fake_host(directory)
+            unrelated = Path(xdg) / 'unrelated'
+            unrelated.mkdir()
+            with patches, patch.dict(os.environ, {'XDG_RUNTIME_DIR': xdg}), patch.object(runtime.os, 'getuid', return_value=1001):
+                with runtime.DisposableRuntime(Path(directory), 'podman', {}) as fixture:
+                    runroot = fixture.runroot
+                    self.assertEqual(runroot.parent, Path(xdg))
+                    self.assertLessEqual(len(os.fsencode(runroot)), 50)
+                    self.assertEqual(runroot.stat().st_mode & 0o777, 0o700)
+                    self.assertNotEqual(runroot, unrelated)
+                    spec = fixture.root / 'service.json'
+                    command = json.loads(spec.read_text())['command']
+                    self.assertEqual(command[command.index('--runroot') + 1], str(runroot))
+                    for option in ['--root', '--tmpdir', '--network-config-dir']:
+                        self.assertIn(str(fixture.root), command[command.index(option) + 1])
+                    marker = runroot / 'restart-state'
+                    marker.write_text('private')
+                    runtime.control(spec, 'stop')
+                    self.assertEqual(marker.read_text(), 'private')
+                    runtime.control(spec, 'start')
+                    self.assertEqual(marker.read_text(), 'private')
+                    self.assertEqual(len(host.runroots), 1)
+                self.assertFalse(runroot.exists())
+                self.assertTrue(unrelated.exists())
+
+    def test_podman_long_multibyte_xdg_falls_back_to_short_tmp_runroot(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(prefix='\u00e9' * 17 + '-', dir='/tmp') as xdg:
+            host, patches = self.fake_host(directory)
+            self.assertLess(len(xdg), 38)
+            self.assertGreater(len(os.fsencode(xdg)), 38)
+            with patches, patch.dict(os.environ, {'XDG_RUNTIME_DIR': xdg}), patch.object(runtime.os, 'getuid', return_value=1001):
+                with runtime.DisposableRuntime(Path(directory), 'podman', {}) as fixture:
+                    runroot = fixture.runroot
+                    self.assertEqual(runroot.parent, Path('/tmp'))
+                    self.assertLessEqual(len(os.fsencode(runroot)), 50)
+                self.assertFalse(runroot.exists())
+
+    def test_podman_failed_shutdown_retains_runroot_and_fixture_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            with patches, patch.dict(os.environ, {'XDG_RUNTIME_DIR': directory}), patch.object(runtime.os, 'getuid', return_value=1001):
+                fixture = runtime.DisposableRuntime(Path(directory), 'podman', {})
+                with self.assertRaises(subprocess.CalledProcessError):
+                    with fixture:
+                        runroot = fixture.runroot
+                        host.fail = 'stop'
+                self.assertTrue(runroot.is_dir())
+                self.assertTrue(fixture.root.is_dir())
+                self.assertIs(fixture.runroot, runroot)
+                self.assertFalse(any(c[:3] == ['sudo', 'rm', '-rf'] for c in host.calls))
+                host.fail = None
+                fixture.__exit__(None, None, None)
+                self.assertFalse(runroot.exists())
+
+    def test_podman_partial_startup_failure_removes_only_owned_runroot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            host.fail = 'start'
+            with patches, patch.dict(os.environ, {'XDG_RUNTIME_DIR': directory}), patch.object(runtime.os, 'getuid', return_value=1001):
+                fixture = runtime.DisposableRuntime(Path(directory), 'podman', {})
+                with self.assertRaisesRegex(ValueError, 'failed to start'):
+                    fixture.__enter__()
+                self.assertEqual(len(host.runroots), 1)
+                self.assertTrue(all(not Path(path).exists() for path in host.runroots))
+                self.assertIsNone(fixture.runroot)
 
     def test_startup_diagnostics_are_off_for_ordinary_fixtures(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -665,10 +757,15 @@ class SetupTests(unittest.TestCase):
                      patch.object(runtime.shutil,'which',side_effect=lambda x:'/usr/bin/'+x), \
                      patch.object(runtime.subprocess,'run'),patch.object(runtime.os,'getuid',return_value=1001):
                     with runtime.DisposableRuntime(Path(d),name,{'PATH':'/usr/bin'}) as fixture:
+                        if fixture.runroot is not None:
+                            self.addCleanup(shutil.rmtree, fixture.runroot, True)
                         spec=json.loads((fixture.root/'service.json').read_text())
                         command=spec['command']
-                        for option in (['--data-root','--exec-root','--pidfile','--host'] if name=='docker' else ['--root','--runroot']):
+                        for option in (['--data-root','--exec-root','--pidfile','--host'] if name=='docker' else ['--root','--tmpdir','--network-config-dir']):
                             self.assertIn(str(fixture.root),command[command.index(option)+1])
+                        if name=='podman':
+                            self.assertEqual(command[command.index('--runroot')+1], str(fixture.runroot))
+                            self.assertLessEqual(len(os.fsencode(fixture.runroot)), 50)
                         self.assertNotIn('build',command)
                         self.assertNotIn('login',command)
                     self.assertEqual([a for s,a in commands],['start','stop'])

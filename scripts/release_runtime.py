@@ -86,6 +86,7 @@ class DisposableRuntime:
         self.control = None
         self.bridge = 'awe2e' + self.root.name[-6:] if runtime == 'docker' else None
         self.bridge_owned = False
+        self.runroot = None
         self.startup_diagnostics = startup_diagnostics
 
     def __enter__(self):
@@ -131,7 +132,20 @@ class DisposableRuntime:
             if os.getuid() == 0:
                 raise ValueError('Podman E2E requires a non-root runner')
             endpoint = 'unix://' + str(root / 'api.sock')
-            command = [shutil.which('podman'), '--root', str(root / 'storage'), '--runroot', str(root / 'run'),
+            # Podman limits runroot to 50 bytes. Keep persistent fixture state
+            # here, but allocate its private runtime directory under a short parent.
+            parent = os.environ.get('XDG_RUNTIME_DIR', '')
+            if not parent or not Path(parent).is_absolute() or len(os.fsencode(parent)) > 38 or not Path(parent).is_dir():
+                parent = '/tmp'
+            try:
+                self.runroot = Path(tempfile.mkdtemp(prefix='rp-', dir=parent))
+            except OSError:
+                if parent == '/tmp':
+                    raise
+                self.runroot = Path(tempfile.mkdtemp(prefix='rp-', dir='/tmp'))
+            if len(os.fsencode(self.runroot)) > 50:
+                raise ValueError('owned Podman runroot exceeds 50 bytes')
+            command = [shutil.which('podman'), '--root', str(root / 'storage'), '--runroot', str(self.runroot),
                        '--storage-driver', 'vfs', '--tmpdir', str(root / 'tmp'), '--network-config-dir', str(root / 'networks'), 'system', 'service', '--time', '0', endpoint]
             selected = {'CONTAINER_HOST': endpoint, 'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_DATA_HOME': str(root / 'user-data')}
         self.environment.update(selected)
@@ -158,6 +172,9 @@ class DisposableRuntime:
             if self.bridge_owned:
                 subprocess.run(['sudo', 'ip', 'link', 'delete', self.bridge], check=True, capture_output=True)
                 self.bridge_owned = False
+            if self.runroot is not None:
+                subprocess.run(['sudo', 'rm', '-rf', '--', str(self.runroot)], check=True, capture_output=True)
+                self.runroot = None
             # Each service has exclusive storage, so release it before the next row.
             subprocess.run(['sudo', 'rm', '-rf', '--', str(self.root)], check=True, capture_output=True)
         except BaseException as cleanup_error:
