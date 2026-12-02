@@ -7,6 +7,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 // NativePlanEnvelope declares orchestration identities, never effect authority.
@@ -117,7 +119,13 @@ func (c *NativePlanCapture) packageSource(ctx context.Context) (*PackageSource, 
 		}
 	}
 	b, _, _, err := describeAssetSource(ctx, source.Entries)
-	if err != nil || b.ID != source.Binding.Digest {
+	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("package_identity_changed")
+	}
+	if b.ID != source.Binding.Digest {
 		return nil, fmt.Errorf("package_identity_changed")
 	}
 	return source, nil
@@ -129,7 +137,13 @@ func (c *NativePlanCapture) validateEnvelope(ctx context.Context, entry string, 
 	}
 	env := c.selection.Envelope
 	p, err := c.packageSource(ctx)
-	if err != nil || p != nil && p.Binding.Workflow != entry {
+	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			return err
+		}
+		return fmt.Errorf("invalid_package_envelope")
+	}
+	if p != nil && p.Binding.Workflow != entry {
 		return fmt.Errorf("invalid_package_envelope")
 	}
 	if root := all[entry]; root != nil && root.On.WorkflowCall != nil {

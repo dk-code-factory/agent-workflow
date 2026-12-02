@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
@@ -64,12 +65,23 @@ func recordedPlanEngine() bool {
 	return managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false"
 }
 
+// Verification diagnostics are fixed except for identifiable interrupted reads.
+func planVerificationError(err error) error {
+	if contextfailure.InterruptionOnly(err) {
+		return err
+	}
+	return invalidPlanVerification()
+}
+
 // Recompute with this process's real build metadata, never a supplied Build map
 // or a retained report. The protocol fixes fresh schema/classification labels;
 // CaptureNativePlan/InspectPlan still enforce bytes, paths and secret guards.
 func recapturePlanVerification(ctx context.Context, sources *workflows.NativePlanCapture, config, entry string) (*capturedPlan, error) {
-	if sources == nil || ctx.Err() != nil || !recordedPlanEngine() {
+	if sources == nil || !recordedPlanEngine() {
 		return nil, invalidPlanVerification()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	record := sources.Record()
 	request := PlanAdmissionRequest{
@@ -80,7 +92,7 @@ func recapturePlanVerification(ctx context.Context, sources *workflows.NativePla
 	}
 	capture, err := capturePlan(ctx, request)
 	if err != nil {
-		return nil, invalidPlanVerification()
+		return nil, planVerificationError(err)
 	}
 	return capture, nil
 }
@@ -92,7 +104,10 @@ func (c *capturedPlan) verificationRecord(ctx context.Context) (json.RawMessage,
 		return nil, invalidPlanVerification()
 	}
 	actual, err := recapturePlanVerification(ctx, c.sources, c.request.Config, c.request.Workflow)
-	if err != nil || actual.identity != c.identity || !reflect.DeepEqual(actual.build, c.build) {
+	if err != nil {
+		return nil, planVerificationError(err)
+	}
+	if actual.identity != c.identity || !reflect.DeepEqual(actual.build, c.build) {
 		return nil, invalidPlanVerification()
 	}
 	record := planVerificationRecord{Version: 1, Policy: planPolicyRevision, PlanSHA256: actual.identity, SourceSHA256: actual.sources.Record().Identity, Build: buildinfo.Metadata(), Config: actual.request.Config, Workflow: actual.request.Workflow}
@@ -112,7 +127,10 @@ func restorePlanVerification(ctx context.Context, sources *workflows.NativePlanC
 		return nil, invalidPlanVerification()
 	}
 	actual, err := recapturePlanVerification(ctx, sources, record.Config, record.Workflow)
-	if err != nil || actual.identity != record.PlanSHA256 || actual.sources.Record().Identity != record.SourceSHA256 {
+	if err != nil {
+		return nil, planVerificationError(err)
+	}
+	if actual.identity != record.PlanSHA256 || actual.sources.Record().Identity != record.SourceSHA256 {
 		return nil, invalidPlanVerification()
 	}
 	return actual, nil
@@ -171,7 +189,10 @@ func BindNativePlan(ctx context.Context, request PlanAdmissionRequest, expected 
 		return nil, invalidPlanVerification()
 	}
 	capture, err := capturePlan(ctx, request)
-	if err != nil || capture.identity != expected {
+	if err != nil {
+		return nil, planVerificationError(err)
+	}
+	if capture.identity != expected {
 		return nil, invalidPlanVerification()
 	}
 	raw, err := capture.verificationRecord(ctx)
@@ -198,8 +219,11 @@ func (r *Runner) NativePlanControls(ctx context.Context, source *workflows.Nativ
 // or retain a successful comparison across effects.
 func (r *Runner) AdmitNativePlanOccurrence(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, request workflows.AgentRequest) (workflows.AgentRequest, error) {
 	record, err := decodePlanVerificationRecord(raw)
-	if err != nil || ctx.Err() != nil || source == nil || !recordedPlanEngine() || !reflect.DeepEqual(record.Build, buildinfo.Metadata()) || record.SourceSHA256 != source.Identity() {
+	if err != nil || source == nil || !recordedPlanEngine() || !reflect.DeepEqual(record.Build, buildinfo.Metadata()) || record.SourceSHA256 != source.Identity() {
 		return request, invalidPlanVerification()
+	}
+	if err := ctx.Err(); err != nil {
+		return request, err
 	}
 	selection := source.Selection()
 	capture := &capturedPlan{sources: source, request: PlanAdmissionRequest{Config: record.Config, Workflow: record.Workflow, Workspace: selection.Workspace, Envelope: selection.Envelope, NativeRole: selection.NativeRole}}
@@ -262,7 +286,10 @@ func (r *Runner) VerifyNativePlan(ctx context.Context, source *workflows.NativeP
 // implementation contracts and occurrence witnesses do not exist at this gate.
 func (r *Runner) VerifyNativePlanAdmission(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
 	capture, err := restorePlanVerification(ctx, source, raw)
-	if err != nil || capture.request.Envelope == nil || run.NativePlanSHA != capture.identity || snap.NativePlan == nil || snap.NativePlan.SHA256 != capture.identity {
+	if err != nil {
+		return planVerificationError(err)
+	}
+	if capture.request.Envelope == nil || run.NativePlanSHA != capture.identity || snap.NativePlan == nil || snap.NativePlan.SHA256 != capture.identity {
 		return invalidPlanVerification()
 	}
 	controls, roles, policy, err := r.nativePlanControls(capture)
@@ -281,7 +308,7 @@ func (r *Runner) VerifyNativePlanAdmission(ctx context.Context, source *workflow
 func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, origin string) (workflows.NativePlanVerifier, error) {
 	capture, err := restorePlanVerification(ctx, source, raw)
 	if err != nil {
-		return nil, invalidPlanVerification()
+		return nil, planVerificationError(err)
 	}
 	controls, roles, policy, err := r.nativePlanControls(capture)
 	if err != nil {
@@ -304,8 +331,11 @@ func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *work
 		identity := capture.identity
 		engine := bytes.Clone(raw)
 		return workflows.NativePlanVerifierFunc(func(ctx context.Context, actual *workflows.NativePlanCapture, record json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
-			if ctx.Err() != nil || actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
+			if actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
 				return invalidPlanVerification()
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			return projection.Verify(ctx, run, snap)
 		}), nil
@@ -317,13 +347,16 @@ func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *work
 	identity := capture.identity
 	engine := bytes.Clone(raw)
 	return workflows.NativePlanVerifierFunc(func(ctx context.Context, actual *workflows.NativePlanCapture, record json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
-		if ctx.Err() != nil || actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
+		if actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
 			return invalidPlanVerification()
 		}
 		// Preserve the complete supported ordinary envelope; no field is erased to
 		// make a comparison pass. Other envelopes require their own trusted binding.
 		if snap.Parallel != 4 || snap.Package != nil || len(snap.Event) != 0 || snap.RequestID != "" || len(snap.SecretRefs) != 0 || len(snap.CredentialAliases) != 0 || len(snap.RequiredSecrets) != 0 || len(snap.ActionContracts) != 0 || !workflows.JSONValuesEqual(snap.Metadata, map[string]any{"origin_run_id": origin}) {
 			return invalidPlanVerification()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		return projection.Verify(ctx, run, snap)
 	}), nil
@@ -337,7 +370,10 @@ func NativePlanRunner(ctx context.Context, bound *workflows.NativePlanExecution)
 		return nil, invalidPlanVerification()
 	}
 	capture, err := restorePlanVerification(ctx, bound.Capture, bound.Engine)
-	if err != nil || capture.identity != bound.ExpectedIdentity || capture.request.Workflow != bound.Entry {
+	if err != nil {
+		return nil, planVerificationError(err)
+	}
+	if capture.identity != bound.ExpectedIdentity || capture.request.Workflow != bound.Entry {
 		return nil, invalidPlanVerification()
 	}
 	var cfg Config

@@ -3,6 +3,8 @@ package workflows
 import (
 	"context"
 	"fmt"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 var errNativePlanInputMaterializationLimit = fmt.Errorf("input_materialization_limit")
@@ -175,8 +177,8 @@ func (m *nativePlanInputMaterialization) resolveInputs(call *WorkflowCall, suppl
 func (m *nativePlanInputMaterialization) resolveRootInputs(call *WorkflowCall, supplied map[string]any) (map[string]any, error) {
 	resolved, err := m.resolveInputs(call, supplied)
 	if err != nil {
-		if m.ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
+		if contextfailure.InterruptionOnly(err) {
+			return nil, err
 		}
 		if err == errNativePlanInputMaterializationLimit {
 			return nil, err

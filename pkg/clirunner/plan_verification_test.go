@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -383,7 +384,12 @@ func TestPlanVerificationActualRecordedEngineAndCoherentMutationRefusals(t *test
 				sources = nil
 			}
 			changed, _ := json.Marshal(record)
-			if actual, err := restorePlanVerification(ctx, sources, changed); err == nil || actual != nil || err.Error() != "invalid_native_plan_verification" {
+			actual, err := restorePlanVerification(ctx, sources, changed)
+			if variant == "canceled" {
+				if actual != nil || !errors.Is(err, context.Canceled) {
+					t.Fatal("pure interruption lost its cause", err)
+				}
+			} else if err == nil || actual != nil || err.Error() != "invalid_native_plan_verification" {
 				t.Fatal("changed private protocol accepted or leaked", err)
 			}
 		})

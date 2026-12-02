@@ -33,9 +33,9 @@ func newNativePlanValidation(ctx context.Context) *nativePlanValidation {
 
 func (v *nativePlanValidation) schemas(w *Workflow) error {
 	return validateNamedSchemasWith(w, func(schema map[string]any) error {
-		cost, ok := nativePlanOutputWeight(v.materialization.ctx, schema, v.remaining)
-		if !ok {
-			return errNativePlanMaterializationLimit
+		cost, err := nativePlanOutputWeightChecked(v.materialization.ctx, schema, v.remaining)
+		if err != nil {
+			return err
 		}
 		v.remaining -= cost
 		return nil
@@ -61,6 +61,9 @@ func (v *nativePlanValidation) step(w *Workflow, step Step) error {
 		return fmt.Errorf("invalid output contract")
 	}
 	if reason != "" {
+		if v.materialization.interruption != nil {
+			return v.materialization.interruption
+		}
 		if step.Uses != "agent/run" {
 			return errNativePlanMaterializationLimit
 		}
@@ -155,6 +158,9 @@ func (v *nativePlanValidation) protocol(w *Workflow, job string, step Step) erro
 		output := map[string]any{"format": "json", "schema": raw}
 		cost, reason := v.materialization.outputWeight(w, output)
 		if reason != "" {
+			if v.materialization.interruption != nil {
+				return v.materialization.interruption
+			}
 			return errNativePlanMaterializationLimit
 		}
 		// This parser differs from agent output parsing, so use a distinct key.

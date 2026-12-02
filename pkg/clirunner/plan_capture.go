@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
@@ -44,7 +45,7 @@ func loadCapturedConfig(ctx context.Context, request PlanAdmissionRequest, sourc
 			return data, nil
 		}, &instructionBudget)
 		if err != nil {
-			if ctx.Err() != nil {
+			if contextfailure.InterruptionOnly(err) {
 				return cfg, nil, "canceled"
 			}
 			if missing {
@@ -89,10 +90,16 @@ func capturePlan(ctx context.Context, request PlanAdmissionRequest) (*capturedPl
 	// can exist. It always uses this engine's actual build metadata.
 	report := InspectPlan(ctx, request)
 	if !report.Bound {
+		if report.interruption != nil {
+			return nil, report.interruption
+		}
 		return nil, fmt.Errorf("plan_unadmitted")
 	}
 	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
 	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("invalid_plan_capture")
 	}
 	record := sources.Record()

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
@@ -157,7 +158,7 @@ func (e *Executor) validateActionRecovery(ctx context.Context, run string, snap 
 	}
 	for _, r := range latest {
 		if err := e.validateRetainedAction(ctx, r); err != nil {
-			if cancellationOnly(err) {
+			if contextfailure.InterruptionOnly(err) {
 				return err
 			}
 			return actionFailure(r.Context, err)
@@ -205,7 +206,7 @@ func (e *Executor) executeApplicationAction(ctx context.Context, step Step, ec e
 	fail := func(err error) (StepExecution, error) {
 		// Interrupted admission is not evidence drift. Once a mutation handler
 		// starts, its canceled response still leaves an uncertain external effect.
-		if !dispatched && cancellationOnly(err) {
+		if !dispatched && contextfailure.InterruptionOnly(err) {
 			return result, err
 		}
 		return result, actionFailure(ac, err)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 func nativePlanKeys[T any](values map[string]T) []string {
@@ -21,8 +23,8 @@ func nativePlanKeys[T any](values map[string]T) []string {
 // job.Uses. They are never joined relative to the calling workflow directory.
 func nativePlanClosure(ctx context.Context, files map[string][]byte, entry string, validation *nativePlanValidation) (map[string]*Workflow, error) {
 	all, err := loadWorkflowClosure(entry, func(ref string) (ResolvedRef, error) {
-		if ctx.Err() != nil {
-			return ResolvedRef{}, fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return ResolvedRef{}, err
 		}
 		canonical, err := CanonicalLocalRef(ref)
 		if err != nil {
@@ -39,8 +41,8 @@ func nativePlanClosure(ctx context.Context, files map[string][]byte, entry strin
 			return nil, fmt.Errorf("invalid_workflow")
 		}
 		if err := validateWorkflow(w, validation.schemas, validation.step, validation.protocol, validation.references, nativePlanKeys(w.Jobs)); err != nil {
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("canceled")
+			if contextfailure.InterruptionOnly(err) {
+				return nil, err
 			}
 			if errors.Is(err, errNativePlanMaterializationLimit) {
 				return nil, errNativePlanMaterializationLimit
@@ -156,6 +158,9 @@ func nativePlanForwardedSkill(ctx context.Context, step Step, inputs, entryInput
 				continue
 			}
 			if err != nil {
+				if contextfailure.InterruptionOnly(err) {
+					return nil, err
+				}
 				return nil, fmt.Errorf("invalid_skill_resources")
 			}
 			bySource[source] = binding
@@ -177,10 +182,19 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 	envelope := len(envelopes) > 0 && envelopes[0]
 	result := &NativePlan{Sources: bundle, skillProjections: newNativePlanSkillProjections()}
 	budget := MaxHelperFiles
+	var observedDenial error
+	appendTask := func(task NativePlanTask) {
+		result.Tasks = append(result.Tasks, task)
+		// A pending value is unknown, not a known integrity failure. A string
+		// diagnostic produced by this inspection's interruption is not one either.
+		if observedDenial == nil && task.Reason != "" && !task.Pending && materialization.interruption == nil {
+			observedDenial = fmt.Errorf("%s", task.Reason)
+		}
+	}
 	var calls func(string, string, int, string, map[string]any, map[string]any) error
 	calls = func(ref, ancestry string, parent int, jobID string, inputs, supplied map[string]any) error {
-		if ctx.Err() != nil {
-			return fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		budget--
 		if budget < 0 {
@@ -207,8 +221,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				if budget < 0 {
 					return fmt.Errorf("occurrence_limit")
 				}
-				if ctx.Err() != nil {
-					return fmt.Errorf("canceled")
+				if err := ctx.Err(); err != nil {
+					return err
 				}
 				position := fmt.Sprintf("%s/%d", prefix, i+1)
 				reason := bindingReason
@@ -222,7 +236,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				// Entry static bindings retain their existing support; a called
 				// workflow cannot introduce another step-definition binding scope.
 				if ref != entry && step.Reuse != nil && reason == "" {
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: "unresolved_step_occurrence"})
+					appendTask(NativePlanTask{Coordinate: position, Reason: "unresolved_step_occurrence"})
 					continue
 				}
 				if !envelope && step.If != "" && step.Uses != "agent/run" {
@@ -230,10 +244,10 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					if unsupported == "" {
 						unsupported = "unresolved_step_occurrence"
 					}
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: unsupported})
+					appendTask(NativePlanTask{Coordinate: position, Reason: unsupported})
 				}
 				if step.Conversation != nil {
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: position, Reason: "unresolved_conversation"})
+					appendTask(NativePlanTask{Coordinate: position, Reason: "unresolved_conversation"})
 				}
 				if handler != "" {
 					if reason == "" && step.Uses == "agent/run" && step.With["input"] == nil {
@@ -273,6 +287,9 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 							task.Skill, err = nativePlanSkill(ctx, w, step, task, skills, inputs, workspace, result.skillProjections, skillText)
 						}
 						if err != nil {
+							if contextfailure.InterruptionOnly(err) {
+								return err
+							}
 							task.Reason = err.Error()
 						} else {
 							task.SkillBinding = nativePlanSkillBindingID(task.Skill.Binding)
@@ -284,7 +301,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 							task.Reason, task.Pending = "unresolved_condition", true
 						}
 					}
-					result.Tasks = append(result.Tasks, task)
+					appendTask(task)
 				}
 				for j, children := range [][]Step{step.Parallel, step.Sequence, step.OnResult, step.OnComplete, step.OnIncomplete, step.OnError, step.OnFailure, step.Finally} {
 					kind := []string{"", "", "onResult", "onComplete", "onIncomplete", "onError", "onFailure", "finally"}[j]
@@ -303,7 +320,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 			job := w.Jobs[id]
 			coordinate := ancestry + "/jobs/" + id
 			if !envelope && (job.If != "" || job.ForEach != nil || job.Repeat != nil || job.Container != nil) {
-				result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: "unresolved_job_occurrence"})
+				appendTask(NativePlanTask{Coordinate: coordinate, Reason: "unresolved_job_occurrence"})
 				continue
 			}
 			if envelope && job.Container != nil {
@@ -329,14 +346,14 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					err = fmt.Errorf("unresolved_occurrence_inputs")
 				}
 				if err != nil {
-					if ctx.Err() != nil {
-						return fmt.Errorf("canceled")
+					if contextfailure.InterruptionOnly(err) {
+						return err
 					}
 					reason := "unresolved_occurrence_inputs"
 					if errors.Is(err, errNativePlanInputMaterializationLimit) {
 						reason = errNativePlanInputMaterializationLimit.Error()
 					}
-					result.Tasks = append(result.Tasks, NativePlanTask{Coordinate: coordinate, Reason: reason, Pending: envelope && reason == "unresolved_occurrence_inputs"})
+					appendTask(NativePlanTask{Coordinate: coordinate, Reason: reason, Pending: envelope && reason == "unresolved_occurrence_inputs"})
 					continue
 				}
 				start := len(result.Tasks)
@@ -358,10 +375,10 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 		return nil
 	}
 	if err := calls(entry, entry, -1, "", entryInputs, suppliedInputs); err != nil {
-		return nil, err
+		return nil, errors.Join(observedDenial, err)
 	}
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("canceled")
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(observedDenial, err)
 	}
 	return result, nil
 }

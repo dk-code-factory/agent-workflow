@@ -65,7 +65,10 @@ func (v *executionFamilyVerifier) PrepareNativePlanVerification(ctx context.Cont
 		return verifier, nil
 	}
 	installed, err := prepare(v.installed)
-	if err != nil || installed == nil {
+	if err != nil {
+		return nil, nativePlanVerificationError(err)
+	}
+	if installed == nil {
 		return nil, nativePlanInvalid()
 	}
 	var current NativePlanVerifier
@@ -73,20 +76,28 @@ func (v *executionFamilyVerifier) PrepareNativePlanVerification(ctx context.Cont
 	// executor boundary/workspace checks still run independently for every member.
 	if old, ok := v.installed.(executorPlanVerifier); !ok || !sameNativePlanEngine(old.engine, v.current.engine) {
 		current, err = prepare(v.current)
-		if err != nil || current == nil {
+		if err != nil {
+			return nil, nativePlanVerificationError(err)
+		}
+		if current == nil {
 			return nil, nativePlanInvalid()
 		}
 	}
 	execution := &NativePlanExecution{Capture: capture, Engine: bytes.Clone(raw)}
 	return NativePlanVerifierFunc(func(ctx context.Context, actual *NativePlanCapture, engine json.RawMessage, run Run, snap Snapshot) error {
-		if ctx.Err() != nil || actual != capture || v.current.executor.checkCapturedNativePlanEnvelope(capture) != nil {
+		if actual != capture || v.current.executor.checkCapturedNativePlanEnvelope(capture) != nil {
 			return nativePlanInvalid()
 		}
-		if installed.VerifyNativePlan(ctx, actual, bytes.Clone(engine), run, snap) != nil {
-			return nativePlanInvalid()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if current != nil && current.VerifyNativePlan(ctx, actual, bytes.Clone(engine), run, snap) != nil {
-			return nativePlanInvalid()
+		if err := installed.VerifyNativePlan(ctx, actual, bytes.Clone(engine), run, snap); err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if current != nil {
+			if err := current.VerifyNativePlan(ctx, actual, bytes.Clone(engine), run, snap); err != nil {
+				return nativePlanVerificationError(err)
+			}
 		}
 		if run.ID == origin {
 			execution.Entry, execution.ExpectedIdentity = run.WorkflowRef, run.NativePlanSHA

@@ -95,8 +95,11 @@ func cloneNativeSnapshotSkill(plan *SkillInvocation) *SkillInvocation {
 }
 
 func (b *nativeSnapshotBuilder) binding(binding SkillBinding) (string, error) {
-	if binding.Assets == nil || b.ctx.Err() != nil {
+	if binding.Assets == nil {
 		return "", nativePlanInvalid()
+	}
+	if err := b.ctx.Err(); err != nil {
+		return "", err
 	}
 	b.references++
 	if b.references > maxNativeSnapshotReferences {
