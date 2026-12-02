@@ -28,14 +28,15 @@ type collector struct {
 	open          func(*os.Root, string) (*os.File, error)
 	// Private provenance from the same canonical traversal that captures files.
 	// Direct dependencies and call edges avoid expanding shared closures here.
-	workflowFiles   map[string]map[string]bool
-	workflowCalls   map[string]map[string]bool
-	currentWorkflow string
-	total           int
+	workflowFiles       map[string]map[string]bool
+	workflowCalls       map[string]map[string]bool
+	workflowDirectories map[string]map[string]bool
+	currentWorkflow     string
+	total               int
 }
 
 func newCollector(root string) *collector {
-	return &collector{root: root, files: map[string]file{}, active: map[string]bool{}, loaded: map[string]*workflows.Workflow{}, open: openSourceFile, workflowFiles: map[string]map[string]bool{}, workflowCalls: map[string]map[string]bool{}}
+	return &collector{root: root, files: map[string]file{}, active: map[string]bool{}, loaded: map[string]*workflows.Workflow{}, open: openSourceFile, workflowFiles: map[string]map[string]bool{}, workflowCalls: map[string]map[string]bool{}, workflowDirectories: map[string]map[string]bool{}}
 }
 
 func (c *collector) workflowDependency(name string) {
@@ -184,6 +185,21 @@ func (c *collector) resourcePath(name string, allowRoot bool) error {
 	}
 	if err = c.safe(name); err != nil {
 		return err
+	}
+	info, err := os.Lstat(filepath.Join(c.root, filepath.FromSlash(name)))
+	if err != nil {
+		return err
+	}
+	if info.IsDir() && c.currentWorkflow != "" {
+		// A declared directory owns its entire captured subtree. Store one root,
+		// rather than copying every member into each declaring workflow's set.
+		if c.workflowDirectories[c.currentWorkflow] == nil {
+			c.workflowDirectories[c.currentWorkflow] = map[string]bool{}
+		}
+		c.workflowDirectories[c.currentWorkflow][name] = true
+		previous := c.currentWorkflow
+		c.currentWorkflow = ""
+		defer func() { c.currentWorkflow = previous }()
 	}
 	// WalkDir does not follow links; read rejects links in all ancestor components.
 	return filepath.WalkDir(filepath.Join(c.root, filepath.FromSlash(name)), func(p string, e fs.DirEntry, err error) error {

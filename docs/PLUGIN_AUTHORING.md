@@ -326,7 +326,9 @@ it cannot satisfy session or enclosing workflow execution identity comparisons.
 No operation switches the original scope or starts the inspected entry.
 
 `status` is `structurally_admitted`, `pending` or `unsupported`. Runtime-dependent
-boundaries remain pending. Missing required root inputs or secret references
+boundaries remain pending when structural binding succeeds. A known structural
+rejection remains unsupported even when another boundary is pending.
+Missing required root inputs or secret references
 remain unsupported with the shared inspector's diagnostic, such as
 `unresolved_workflow_inputs` or `missing_secret_reference`. A repository-only
 request need not invent a PR or staged runtime request. An unsupported report

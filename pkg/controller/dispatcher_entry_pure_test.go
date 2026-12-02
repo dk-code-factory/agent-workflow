@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/clirunner"
@@ -204,7 +205,9 @@ func TestDispatcherInstalledCrossEntryPureEvidence(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(workspace, "entry-phase.json"), raw, 0600); err != nil {
 						t.Fatal(err)
 					}
-					return plugins.Dispatch(t.Context(), python, root, workspace, "original-repository-request", skill, request, os.Stderr, ops)
+					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+					defer cancel()
+					return plugins.Dispatch(ctx, python, root, workspace, "original-repository-request", skill, request, os.Stderr, ops)
 				}
 				inspect := func(phase map[string]any) plugins.DispatchEntryPlanEvidence {
 					t.Helper()

@@ -123,7 +123,7 @@ func InspectDispatchEntryPlanPure(ctx context.Context, i DispatchEntryPlanIntent
 		Closure []PackageEntry
 	}{b, originalClosure}
 	p := &DispatchEntryPlanEvidence{Version: 1, Kind: "dispatcher-entry-plan-pure-v1", Status: "unsupported", CallerDigest: entryPlanDigest(i.Intent.Scope.Provenance()), CallerSkill: i.Intent.Scope.Skill, Entry: i.Entry, TargetDigest: entryPlanDigest(target), CatalogDigest: entryPlanDigest(derived.Descriptor().Skills), Plan: plan}
-	if report.Pending {
+	if report.Pending && report.Bound {
 		p.Status = "pending"
 	} else if report.Admitted {
 		p.Status = "structurally_admitted"

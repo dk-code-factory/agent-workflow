@@ -237,6 +237,113 @@ jobs:
 	}
 }
 
+func TestCaptureWorkflowClosureSharesDirectDirectoryProvenance(t *testing.T) {
+	i, _ := entryPureFixture(t)
+	root := i.Intent.Scope.OriginalRoot
+	for n := range 3500 {
+		put(t, root, fmt.Sprintf("workflows/shared-helpers/member-%04d", n), "helper\n")
+	}
+	if err := os.MkdirAll(filepath.Join(root, "workflows/shared-helpers/empty"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// A similarly named descriptor resource must not enter the selected subtree.
+	put(t, root, "workflows/shared-helpers-other/outside", "unrelated\n")
+	put(t, root, "workflows/shared-native/reviewer.yaml", "name: reviewer\ndescription: Shared directory definition\ninstructions: Review\n")
+	d, err := ReadDescriptor(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Resources = append(d.Resources, "workflows/shared-helpers-other")
+	writeDispatcherDescriptor(t, root, *d)
+	var workflow strings.Builder
+	workflow.WriteString("on: {workflow_call: {}}\njobs:\n")
+	for n := range 180 {
+		name := fmt.Sprintf("workflows/direct-%03d.yml", n)
+		put(t, root, name, "on: {workflow_call: {}}\njobs: {helper: {steps: [{uses: docker://alpine:3, with: {entrypoint: sh, args: shared-helpers/member-0000}, files: [shared-helpers, shared-helpers]}]}, native: {steps: [{uses: agent/run, with: {agent: shared-native, prompt: Review}}]}}\n")
+		fmt.Fprintf(&workflow, "  direct%d: {uses: %s}\n", n, name)
+	}
+	put(t, root, "workflows/fix.yml", workflow.String())
+	descriptor, captured, err := loadCaptured(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := newCapturedPackage(descriptor, captured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, graph := range []struct {
+		files, directories map[string]map[string]bool
+	}{{captured.workflowFiles, captured.workflowDirectories}, {p.workflowFiles, p.workflowDirectories}} {
+		memberships := 0
+		for ref, files := range graph.files {
+			memberships += len(files) + len(graph.directories[ref])
+			if strings.HasPrefix(ref, "workflows/direct-") && (len(files) != 3 || !files["workflows/shared-native"] || !files["workflows/shared-native/reviewer.yaml"] || len(graph.directories[ref]) != 1 || !graph.directories[ref]["workflows/shared-helpers"]) {
+				t.Fatal("direct directory members multiplied across declaring workflows", ref, len(files), len(graph.directories[ref]))
+			}
+		}
+		t.Logf("180 direct directory users: %d retained direct/root memberships", memberships)
+		if memberships >= 800 {
+			t.Fatal("collector/captured provenance multiplied shared directory members", memberships)
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := p.workflowClosureEntries("workflows/fix.yml")
+	if err != nil || len(entries) != 3500+2+180+1+2 {
+		t.Fatal("direct shared directory closure lost exact captured membership", len(entries), err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Path, "workflows/shared-helpers-other") {
+			t.Fatal("directory prefix admitted unrelated resource", entry.Path)
+		}
+	}
+}
+
+func TestDispatchEntryPurePendingRequiresStructuralBinding(t *testing.T) {
+	savedCommit, savedDirty, savedFingerprint := buildinfo.Commit, buildinfo.Dirty, buildinfo.SourceFingerprint
+	t.Cleanup(func() {
+		buildinfo.Commit, buildinfo.Dirty, buildinfo.SourceFingerprint = savedCommit, savedDirty, savedFingerprint
+	})
+	buildinfo.Commit, buildinfo.Dirty, buildinfo.SourceFingerprint = strings.Repeat("a", 40), "false", strings.Repeat("b", 64)
+	for _, rejected := range []bool{false, true} {
+		t.Run(fmt.Sprint(rejected), func(t *testing.T) {
+			i, _ := entryPureFixture(t)
+			i.Intent.Inputs = map[string]any{"request": "prospective request"}
+			for _, root := range []string{i.Intent.Scope.OriginalRoot, i.Intent.DerivedRoot} {
+				put(t, root, "workflows/fix.yml", "on: {workflow_call: {inputs: {request: {type: string, required: true}}}}\njobs: {command: {steps: [{run: echo never-executed, shell: bash}]}, native: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: '${{ inputs.request }}'}}]}}\n")
+				if rejected {
+					put(t, root, "workflows/reviewer.yaml", "name: reviewer\ndescription: Review task\ninstructions: Review\ntool-policy: read-only\nreasoning-effort: high\n")
+				}
+			}
+			original, err := Capture(i.Intent.Scope.OriginalRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			derived, err := Capture(i.Intent.DerivedRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i.Intent.Scope.OriginalDigest, i.Intent.DerivedDigest = original.Digest(), derived.Digest()
+			p, err := InspectDispatchEntryPlanPure(t.Context(), i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := "pending"
+			if rejected {
+				expected = "unsupported"
+			}
+			if p.Status != expected || !p.Plan.Pending || len(p.Plan.Boundaries) != 1 || p.Plan.Bound == rejected || p.Plan.Admitted || p.Identity == "" || p.Plan.Identity != "" || p.Plan.ExecutionAuthority != "none" {
+				t.Fatal("runtime boundary concealed structural classification", p)
+			}
+			raw, _ := json.Marshal(p.Plan)
+			if rejected && !strings.Contains(string(raw), "unsupported_definition_controls") {
+				t.Fatal("mixed report lost native rejection", string(raw))
+			}
+		})
+	}
+}
+
 func TestDispatchEntryPurePreservesScopeAndMissingInputContract(t *testing.T) {
 	i, raw := entryPureFixture(t)
 	bridge, err := newDispatcherBridge(i.Intent.Scope, raw, dispatcherOperations{})
