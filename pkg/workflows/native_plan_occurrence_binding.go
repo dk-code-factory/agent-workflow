@@ -549,7 +549,10 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 		if !ok || err != nil || job.ForEach == nil || ref != h.ref {
 			return nativePlanInvalid()
 		}
-		if !JSONValuesEqual(admission.inputs, h.inputs) {
+		// Both sides retain the admitted, resolved inputs. Snapshot omitempty
+		// encoding can turn an empty input map into nil; no nonempty value may
+		// differ from the independent ordered admission record.
+		if !(len(admission.inputs) == 0 && len(h.inputs) == 0 || JSONValuesEqual(admission.inputs, h.inputs)) {
 			return nativePlanInvalid()
 		}
 		parents[member] = parentID

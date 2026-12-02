@@ -88,11 +88,21 @@ func (s *Server) captureDispatcherPlan(ctx context.Context, i plugins.DispatchSe
 // InspectDispatcherPlan compares the actual controller engine with independently
 // captured package/configuration bytes. No provider preflight or session starts.
 func (s *Server) InspectDispatcherPlan(ctx context.Context, i plugins.DispatchSessionIntent) (*plugins.DispatchPlanEvidence, error) {
+	if i.Purpose == "workflow" {
+		return nil, fmt.Errorf("enclosing workflow requires its typed operation")
+	}
 	evidence, _, _, err := s.captureDispatcherPlan(ctx, i)
 	return evidence, err
 }
 
 func (s *Server) LookupDispatcherSession(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
+	if i.Purpose == "workflow" {
+		return nil, fmt.Errorf("enclosing workflow requires its typed operation")
+	}
+	return s.lookupDispatcherBound(ctx, i)
+}
+
+func (s *Server) lookupDispatcherBound(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
 	if err := s.dispatcherSessionWorkspace(i); err != nil {
 		return nil, err
 	}
@@ -107,12 +117,36 @@ func (s *Server) LookupDispatcherSession(ctx context.Context, i plugins.Dispatch
 	if p.Provenance != i.Provenance() || p.Package.Digest != i.Intent.DerivedDigest || run.NativePlanSHA != i.ExpectedIdentity || snap.NativePlan == nil || snap.NativePlan.SHA256 != i.ExpectedIdentity || !workflows.JSONValuesEqual(snap.Inputs, i.Intent.Inputs) || !workflows.JSONValuesEqual(snap.SecretRefs, i.Intent.SecretRefs) {
 		return nil, fmt.Errorf("dispatcher correlation reused with different bound content")
 	}
+	if i.Purpose == "workflow" {
+		// Compare the original pure identity from owned captured bytes, without
+		// consulting current configuration or the removed installation on recovery.
+		bound, err := s.Store.DispatchSessionExecution(ctx, i.Provenance().AdmissionRequestID(), i.ExpectedIdentity)
+		if err != nil {
+			return nil, err
+		}
+		record := bound.Capture.Record()
+		if record.Selection.Envelope == nil {
+			return nil, fmt.Errorf("missing enclosing workflow envelope")
+		}
+		record.Selection.Envelope.BoundaryIdentity = ""
+		request := clirunner.PlanAdmissionRequest{NativeRole: record.Selection.NativeRole, SchemaVersion: 1, Config: "agents.yml", WorkspaceClassification: "nonsecret", Workspace: record.Selection.Workspace, Workflow: bound.Entry, Sources: record.Sources, InputsClassification: record.Selection.Classification, Inputs: record.Selection.Inputs, Skills: record.Selection.Skills, Envelope: record.Selection.Envelope}
+		if err := plugins.CompareDispatchPureIdentity(i, clirunner.InspectPlan(ctx, request)); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
 // StartDispatcherSession performs capture and comparison before deduplication,
 // then records a one-shot admission decision before any execution preparation.
 func (s *Server) StartDispatcherSession(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
+	if i.Purpose == "workflow" {
+		return nil, fmt.Errorf("enclosing workflow requires its typed operation")
+	}
+	return s.startDispatcherBound(ctx, i)
+}
+
+func (s *Server) startDispatcherBound(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
 	if err := s.dispatcherSessionWorkspace(i); err != nil {
 		return nil, err
 	}
@@ -128,7 +162,7 @@ func (s *Server) StartDispatcherSession(ctx context.Context, i plugins.DispatchS
 	if bound == nil {
 		return nil, fmt.Errorf("dispatcher plan is not bound")
 	}
-	existing, err := s.LookupDispatcherSession(ctx, i)
+	existing, err := s.lookupDispatcherBound(ctx, i)
 	if err == nil {
 		return existing, nil
 	}
@@ -177,7 +211,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 		// Pure inspection and retained reads must not consult credentials just
 		// to produce diagnostics. Fresh admission already uses ordinary engine
 		// secret resolution and redaction at its execution boundary.
-		if r.URL.Path == "/dispatcher/start-session" {
+		if r.URL.Path == "/dispatcher/start-session" || r.URL.Path == "/dispatcher/start-workflow" {
 			message = workflows.Redact(message, dispatcherSecrets(s))
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
@@ -188,9 +222,23 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 	}
 	var session plugins.DispatchSessionIntent
 	var read plugins.DispatchSessionRead
+	var workflow plugins.DispatchWorkflowIntent
+	var workflowRead plugins.DispatchWorkflowRead
+	operation := r.URL.Path
+	enclosing := false
+	switch operation {
+	case "/dispatcher/inspect-workflow", "/dispatcher/start-workflow", "/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-gates":
+		enclosing = true
+	}
 	var target any = &session
 	if r.URL.Path == "/dispatcher/session-result" || r.URL.Path == "/dispatcher/read-gates" {
 		target = &read
+	}
+	if enclosing {
+		target = &workflow
+		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/read-workflow-gates" {
+			target = &workflowRead
+		}
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.UseNumber()
@@ -206,13 +254,27 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 	}
 	var result any
 	var err error
-	switch r.URL.Path {
-	case "/dispatcher/inspect-plan":
-		result, err = s.InspectDispatcherPlan(r.Context(), session)
-	case "/dispatcher/start-session":
-		result, err = s.StartDispatcherSession(r.Context(), session)
-	case "/dispatcher/lookup-session":
-		p, e := s.LookupDispatcherSession(r.Context(), session)
+	if enclosing {
+		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/read-workflow-gates" {
+			workflow = workflowRead.Workflow
+			read = plugins.DispatchSessionRead{Session: workflow.BoundIntent(), RunID: workflowRead.RunID}
+		}
+		session = workflow.BoundIntent()
+		if session.ExpectedPureIdentity == "" {
+			fail(fmt.Errorf("enclosing workflow requires exact pure plan identity"))
+			return true
+		}
+	} else if session.Purpose == "workflow" || read.Session.Purpose == "workflow" {
+		fail(fmt.Errorf("enclosing workflow requires its typed operation"))
+		return true
+	}
+	switch operation {
+	case "/dispatcher/inspect-plan", "/dispatcher/inspect-workflow":
+		result, _, _, err = s.captureDispatcherPlan(r.Context(), session)
+	case "/dispatcher/start-session", "/dispatcher/start-workflow":
+		result, err = s.startDispatcherBound(r.Context(), session)
+	case "/dispatcher/lookup-session", "/dispatcher/lookup-workflow":
+		p, e := s.lookupDispatcherBound(r.Context(), session)
 		if errors.Is(e, sql.ErrNoRows) {
 			e = nil
 		}
@@ -221,7 +283,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			Retained *workflows.DispatchProjection `json:"retained,omitempty"`
 		}{p != nil, p}
 		err = e
-	case "/dispatcher/session-result", "/dispatcher/read-gates":
+	case "/dispatcher/session-result", "/dispatcher/read-gates", "/dispatcher/workflow-status", "/dispatcher/read-workflow-gates":
 		session = read.Session
 		if err = s.dispatcherSessionWorkspace(session); err != nil {
 			break
@@ -230,7 +292,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			err = fmt.Errorf("invalid dispatcher run identity")
 			break
 		}
-		p, e := s.LookupDispatcherSession(r.Context(), session)
+		p, e := s.lookupDispatcherBound(r.Context(), session)
 		if e != nil {
 			err = e
 			break
@@ -239,7 +301,9 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			err = fmt.Errorf("dispatcher run binding differs")
 			break
 		}
-		if r.URL.Path == "/dispatcher/session-result" {
+		if operation == "/dispatcher/workflow-status" {
+			result, err = s.Store.DispatchWorkflowStatus(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
+		} else if operation == "/dispatcher/session-result" {
 			result, err = s.Store.DispatchSessionResult(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
 		} else {
 			gates, e := s.Store.DispatchSessionGates(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())

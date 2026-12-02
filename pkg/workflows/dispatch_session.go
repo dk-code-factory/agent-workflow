@@ -39,7 +39,7 @@ func (s *SQLiteStore) DispatchSessionExecution(ctx context.Context, request, exp
 }
 
 func (s *SQLiteStore) checkedDispatchSession(ctx context.Context, runID, expected string, provenance DispatchProvenance) (*Run, *DispatchProjection, error) {
-	if provenance.CorrelationKey == "" {
+	if provenance.CorrelationKey == "" && provenance.Purpose != "workflow" {
 		return nil, nil, fmt.Errorf("bound dispatcher session required")
 	}
 	if err := provenance.Validate(provenance.Skill); err != nil {
@@ -64,6 +64,9 @@ func (s *SQLiteStore) checkedDispatchSession(ctx context.Context, runID, expecte
 // if a workflow output contains a forged tool_policy value. Ambiguous physical
 // occurrences fail closed instead of choosing an unrelated iteration.
 func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected string, provenance DispatchProvenance) (*DispatchSessionResult, error) {
+	if provenance.Purpose == "workflow" {
+		return nil, fmt.Errorf("enclosing workflow results require root status")
+	}
 	run, p, err := s.checkedDispatchSession(ctx, runID, expected, provenance)
 	if err != nil {
 		return nil, err

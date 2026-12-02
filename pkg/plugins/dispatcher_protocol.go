@@ -182,14 +182,15 @@ func CaptureDispatchAdmission(intent DispatchIntent) (*workflows.PackageSource, 
 // Internal engine operations. Callbacks select no shell, controller
 // path or provider. Missing lookup never calls Start; no failed start is retried.
 type dispatcherOperations struct {
-	InspectPlan   func(context.Context, DispatchSessionIntent) (*DispatchPlanEvidence, error)
-	LookupSession func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
-	StartSession  func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
-	SessionResult func(context.Context, DispatchSessionRead) (*workflows.DispatchSessionResult, error)
-	ReadGates     func(context.Context, DispatchSessionRead) (*workflows.DispatchGateProjection, error)
-	Lookup        func(context.Context, string) (*workflows.DispatchProjection, error)
-	Start         func(context.Context, DispatchIntent) (*workflows.DispatchProjection, error)
-	Inspect       func(context.Context, string) (*workflows.DispatchProjection, error)
+	InspectPlan    func(context.Context, DispatchSessionIntent) (*DispatchPlanEvidence, error)
+	LookupSession  func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
+	StartSession   func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
+	SessionResult  func(context.Context, DispatchSessionRead) (*workflows.DispatchSessionResult, error)
+	WorkflowStatus func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error)
+	ReadGates      func(context.Context, DispatchSessionRead) (*workflows.DispatchGateProjection, error)
+	Lookup         func(context.Context, string) (*workflows.DispatchProjection, error)
+	Start          func(context.Context, DispatchIntent) (*workflows.DispatchProjection, error)
+	Inspect        func(context.Context, string) (*workflows.DispatchProjection, error)
 }
 
 type dispatcherBridge struct {
@@ -232,6 +233,8 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 	}
 	var result any
 	switch call.Operation {
+	case "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates":
+		return b.handleWorkflow(ctx, call)
 	case "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
 		return b.handleSession(ctx, call)
 	case "package_identity":

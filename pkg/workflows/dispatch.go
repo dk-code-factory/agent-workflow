@@ -84,6 +84,13 @@ func (p DispatchProvenance) Validate(skill string) error {
 		if err != nil || canonical != p.ResultWorkflow || p.ResultJob == "" || p.ResultStep == "" {
 			return fmt.Errorf("invalid dispatcher result selection")
 		}
+	} else if p.Purpose == "workflow" {
+		if p.NativeRole != "" && (len(p.NativeRole) > 128 || !nativeRoleNamePattern.MatchString(p.NativeRole)) {
+			return fmt.Errorf("invalid dispatcher native role selection")
+		}
+		if p.AdmissionID != "" || p.ResultWorkflow != "" || p.ResultJob != "" || p.ResultStep != "" {
+			return fmt.Errorf("enclosing workflow cannot select subsidiary coordinates")
+		}
 	} else if p.NativeRole != "" || p.AdmissionID != "" || p.Purpose != "" || p.ResultWorkflow != "" || p.ResultJob != "" || p.ResultStep != "" {
 		return fmt.Errorf("dispatcher session binding requires correlation")
 	}

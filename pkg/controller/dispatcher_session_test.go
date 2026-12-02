@@ -135,6 +135,11 @@ func startSessionController(t *testing.T, workspace string, boundaries ...workfl
 
 func startSessionControllerConfigured(t *testing.T, workspace string, configure func(*workflows.Executor), boundaries ...workflows.ExecutionBoundary) (*Server, *Client, func()) {
 	t.Helper()
+	return startSessionControllerConfiguredDeadline(t, workspace, 5*time.Second, configure, boundaries...)
+}
+
+func startSessionControllerConfiguredDeadline(t *testing.T, workspace string, timeout time.Duration, configure func(*workflows.Executor), boundaries ...workflows.ExecutionBoundary) (*Server, *Client, func()) {
+	t.Helper()
 	cfg, err := clirunner.LoadConfig(filepath.Join(workspace, "agents.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -203,12 +208,22 @@ func startSessionControllerConfigured(t *testing.T, workspace string, configure 
 	}
 	t.Cleanup(stop)
 	client := NewClient(store.Dir)
-	deadline := time.Now().Add(5 * time.Second)
+	started := time.Now()
+	deadline := started.Add(timeout)
 	for client.Call(ctx, "GET", "/health", nil, nil) != nil {
+		select {
+		case err := <-done:
+			done <- err // Preserve the terminal result for cleanup.
+			t.Fatalf("session controller startup failed: %v", err)
+		default:
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("session controller startup deadline")
+			t.Fatalf("session controller startup deadline after %s while Serve remained active", timeout)
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if elapsed := time.Since(started); elapsed >= 5*time.Second {
+		t.Logf("session controller became ready after %s", elapsed)
 	}
 	return s, client, stop
 }

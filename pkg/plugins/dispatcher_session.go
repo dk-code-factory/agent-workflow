@@ -37,7 +37,9 @@ type DispatchSessionIntent struct {
 func (i DispatchSessionIntent) Provenance() workflows.DispatchProvenance {
 	p := i.Intent.Scope.Provenance()
 	p.CorrelationKey = i.CorrelationKey
-	p.AdmissionID = workflows.DispatchSessionRequestID(p.RequestID, i.CorrelationKey)
+	if i.CorrelationKey != "" {
+		p.AdmissionID = workflows.DispatchSessionRequestID(p.RequestID, i.CorrelationKey)
+	}
 	p.Purpose = i.Purpose
 	p.NativeRole = i.NativeRole
 	p.ResultWorkflow = i.ResultWorkflow
@@ -56,8 +58,11 @@ func (i DispatchSessionIntent) Validate(requireIdentity bool) error {
 	if err := i.Provenance().Validate(i.Intent.Scope.Skill); err != nil {
 		return err
 	}
-	if i.CorrelationKey == "" || requireIdentity && !dispatchDigest(i.ExpectedIdentity) || i.ExpectedIdentity != "" && !dispatchDigest(i.ExpectedIdentity) {
+	if (i.CorrelationKey == "" && i.Purpose != "workflow") || requireIdentity && !dispatchDigest(i.ExpectedIdentity) || i.ExpectedIdentity != "" && !dispatchDigest(i.ExpectedIdentity) {
 		return fmt.Errorf("dispatcher session requires correlation and exact plan identity")
+	}
+	if i.Purpose == "workflow" && requireIdentity && !dispatchDigest(i.ExpectedPureIdentity) {
+		return fmt.Errorf("enclosing workflow requires exact pure plan identity")
 	}
 	if i.ExpectedPureIdentity != "" && !dispatchDigest(i.ExpectedPureIdentity) {
 		return fmt.Errorf("dispatcher session requires exact pure plan identity")
@@ -203,9 +208,13 @@ func (b *dispatcherBridge) retainedSession(p *workflows.DispatchProjection, i Di
 }
 
 func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCall) (json.RawMessage, error) {
+	return b.handleBound(ctx, call, false)
+}
+
+func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall, enclosing bool) (json.RawMessage, error) {
 	var i DispatchSessionIntent
 	var read DispatchSessionRead
-	if call.Operation == "session_result" || call.Operation == "read_gates" {
+	if call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" {
 		if err := decodeDispatchPayload(call.Payload, &read); err != nil {
 			return nil, err
 		}
@@ -215,6 +224,12 @@ func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCal
 		}
 	} else if err := decodeDispatchPayload(call.Payload, &i); err != nil {
 		return nil, err
+	}
+	if (i.Purpose == "workflow") != enclosing {
+		return nil, fmt.Errorf("dispatcher enclosing and subsidiary operations differ")
+	}
+	if enclosing && call.Operation != "inspect_plan_pure_v1" && !dispatchDigest(i.ExpectedPureIdentity) {
+		return nil, fmt.Errorf("enclosing workflow requires exact pure plan identity")
 	}
 	if i.Intent.Scope != b.scope {
 		return nil, fmt.Errorf("dispatcher session scope differs")
@@ -311,6 +326,24 @@ func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCal
 			return nil, errors.Join(errDispatchUncertain, err)
 		}
 		result = p
+	case "workflow_status":
+		if b.ops.WorkflowStatus == nil {
+			return nil, fmt.Errorf("dispatcher workflow status unavailable")
+		}
+		r, err := b.ops.WorkflowStatus(ctx, read)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil || r.Version != 1 || r.PlanIdentity != i.ExpectedIdentity || r.Workflow == nil || r.Workflow.RunID != read.RunID {
+			return nil, fmt.Errorf("dispatcher workflow status binding differs")
+		}
+		if err = b.retainedSession(r.Workflow, i); err != nil {
+			return nil, err
+		}
+		if err = r.Validate(); err != nil {
+			return nil, err
+		}
+		result = r
 	case "session_result":
 		if b.ops.SessionResult == nil {
 			return nil, fmt.Errorf("dispatcher session result unavailable")
