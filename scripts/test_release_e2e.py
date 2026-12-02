@@ -36,6 +36,7 @@ class FakeRuntimeHost:
         self.probe_timeouts = []
         self.separate_launcher = False
         self.socket_ready = True
+        self.daemon_log = b''
 
     def path(self, value):
         value = str(value)
@@ -82,6 +83,7 @@ class FakeRuntimeHost:
 
     def popen(self, command, **kwargs):
         self.calls.append(command)
+        kwargs['stdout'].write(self.daemon_log)
         if '--bridge' in command and '--bip' in command:
             raise AssertionError('Docker rejects --bridge with --bip')
         bridge = command[command.index('--bridge') + 1]
@@ -125,6 +127,70 @@ class RuntimeStartupTests(unittest.TestCase):
         stack.enter_context(patch.object(runtime.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name))
         stack.enter_context(patch.object(runtime, 'Path', side_effect=host.path))
         return host, stack
+
+    def test_startup_diagnostics_are_off_for_ordinary_fixtures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            host.fail = 'start'
+            host.daemon_log = b'ordinary fixture daemon details'
+            with patches, patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                with self.assertRaisesRegex(ValueError, 'exit 1'):
+                    fixture.__enter__()
+                self.assertEqual(stderr.getvalue(), '')
+                self.assertTrue(any(c[:3] == ['sudo', 'rm', '-rf'] for c in host.calls))
+
+    def test_opted_in_startup_diagnostics_read_only_bounded_tail_before_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            host.fail = 'start'
+            host.daemon_log = b'old-prefix-must-be-omitted' + b'x' * 16384 + b'\nactual daemon failure\xff'
+            reads = []
+            class BoundedLog(io.BytesIO):
+                def read(self, size=-1):
+                    reads.append(size)
+                    if not 0 < size <= 8192:
+                        raise AssertionError('unbounded daemon log read')
+                    return super().read(size)
+            real_open = Path.open
+            def open_log(path, mode='r', *args, **kwargs):
+                if path.name == 'service.log' and mode == 'rb':
+                    return BoundedLog(host.daemon_log)
+                return real_open(path, mode, *args, **kwargs)
+            with patches, patch.object(Path, 'open', open_log), \
+                 patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                def run(command, **kwargs):
+                    if command[:3] == ['sudo', 'rm', '-rf']:
+                        self.assertIn('actual daemon failure', stderr.getvalue())
+                    return host.run(command, **kwargs)
+                with patch.object(runtime.subprocess, 'run', side_effect=run):
+                    fixture = runtime.DisposableRuntime(Path(directory), 'docker', {}, startup_diagnostics=True)
+                    with self.assertRaisesRegex(ValueError, 'exit 1'):
+                        fixture.__enter__()
+                self.assertEqual(reads, [8192])
+                self.assertIn('docker startup diagnostics:', stderr.getvalue())
+                self.assertIn('exit 1', stderr.getvalue())
+                self.assertNotIn('old-prefix-must-be-omitted', stderr.getvalue())
+                self.assertTrue(stderr.getvalue().endswith(host.daemon_log[-8192:].decode('utf-8', errors='replace') + '\n'))
+
+    def test_diagnostic_read_failure_preserves_original_exception_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            primary = ValueError('original startup failure')
+            real_open = Path.open
+            def fail_read(path, mode='r', *args, **kwargs):
+                if path.name == 'service.log' and mode == 'rb':
+                    raise OSError('cannot read daemon log')
+                return real_open(path, mode, *args, **kwargs)
+            with patches, patch.object(Path, 'open', fail_read), \
+                 patch.object(runtime.DisposableRuntime, '_start', side_effect=primary), \
+                 patch('sys.stderr', new_callable=io.StringIO):
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {}, startup_diagnostics=True)
+                with self.assertRaises(ValueError) as raised:
+                    fixture.__enter__()
+                self.assertIs(raised.exception, primary)
+                self.assertIn('Startup diagnostics unavailable: OSError', primary.__notes__)
+                self.assertTrue(any(c[:3] == ['sudo', 'rm', '-rf'] for c in host.calls))
 
     def test_first_info_timeout_is_retried_within_readiness_budget(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -280,7 +346,9 @@ class RuntimeStartupTests(unittest.TestCase):
     def test_cli_checks_only_info_and_lifecycle_for_each_runtime(self):
         calls = []
         class Fixture:
-            def __init__(self, state, name, environment):
+            def __init__(self, state, name, environment, startup_diagnostics=False):
+                if not startup_diagnostics:
+                    raise AssertionError('CLI must opt in to startup diagnostics')
                 self.root = state / name
                 self.environment = {'PRIVATE_RUNTIME': name}
                 self.name = name
@@ -304,7 +372,7 @@ class RuntimeStartupTests(unittest.TestCase):
     def test_cli_preserves_state_if_fixture_shutdown_fails(self):
         roots = []
         class Fixture:
-            def __init__(self, state, name, environment):
+            def __init__(self, state, name, environment, startup_diagnostics=False):
                 self.root = state / name
                 self.root.mkdir()
                 self.environment = {}

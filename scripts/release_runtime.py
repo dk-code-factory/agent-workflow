@@ -45,8 +45,9 @@ def control(path, action):
     path.write_text(json.dumps(spec))
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise ValueError(spec['runtime'] + ' disposable runtime service failed to start')
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise ValueError(spec['runtime'] + ' disposable runtime service failed to start (exit ' + str(exit_code) + ')')
         if spec['runtime'] == 'docker' and (root / 'service.pid').exists():
             spec['pid'] = int((root / 'service.pid').read_text())
             path.write_text(json.dumps(spec))
@@ -78,22 +79,38 @@ def control(path, action):
 
 
 class DisposableRuntime:
-    def __init__(self, state, runtime, environment):
+    def __init__(self, state, runtime, environment, startup_diagnostics=False):
         self.environment = dict(environment)
         self.runtime = runtime
         self.root = Path(tempfile.mkdtemp(prefix='runtime-' + runtime + '-', dir=state)) if runtime else None
         self.control = None
         self.bridge = 'awe2e' + self.root.name[-6:] if runtime == 'docker' else None
         self.bridge_owned = False
+        self.startup_diagnostics = startup_diagnostics
 
     def __enter__(self):
         if not self.runtime:
             return self
         try:
             return self._start()
-        except BaseException:
+        except BaseException as error:
+            if self.startup_diagnostics:
+                try:
+                    self._print_startup_diagnostics(error)
+                except Exception as diagnostic_error:
+                    error.add_note('Startup diagnostics unavailable: ' + type(diagnostic_error).__name__)
             self.__exit__(*sys.exc_info())
             raise
+
+    def _print_startup_diagnostics(self, error):
+        # Only the provider-free --check caller opts in. Ordinary release
+        # fixtures must never publish raw daemon logs.
+        print(self.runtime + ' startup diagnostics: ' + str(error), file=sys.stderr, flush=True)
+        with (self.root / 'service.log').open('rb') as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 8192))
+            tail = log.read(8192)
+        print(tail.decode('utf-8', errors='replace'), file=sys.stderr, flush=True)
 
     def _start(self):
         root = self.root
@@ -160,7 +177,7 @@ def main(argv=None):
     state = Path(tempfile.mkdtemp(prefix='runtime-startup-check-', dir=parent))
     try:
         for name in args.check:
-            with DisposableRuntime(state, name, environment) as fixture:
+            with DisposableRuntime(state, name, environment, startup_diagnostics=True) as fixture:
                 subprocess.run([name, 'info'], env=fixture.environment, check=True, capture_output=True, timeout=15)
                 spec = fixture.root / 'service.json'
                 control(spec, 'stop')
