@@ -113,6 +113,32 @@ jobs:
         run: make go-locks-check
       - uses: ./.github/actions/dispatcher-readonly
         timeout-minutes: 5
+  dispatcher-installed:
+    name: Dispatcher installed controller fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: ./.github/actions/go-cache
+        with:
+          workload: ci-native
+          save-modules: 'false'
+          save-build: 'false'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: images/pins.json
+      - name: Check complete Go dependency locks before installed fixtures
+        run: make go-locks-check
+      - name: Verify rejection of skipped and missing fixture evidence
+        run: python3 -B -m unittest discover -s scripts -p 'test_dispatcher_installed.py' -v
+      - name: Execute installed controller fixtures with test-only identity
+        run: make dispatcher-installed-test
   workflow-validation:
     name: Workflow validation
     runs-on: ubuntu-24.04
@@ -144,7 +170,7 @@ jobs:
   required:
     name: Required
     if: always()
-    needs: [native, prfix-race, workflows-race, clirunner-race, dispatcher-readonly, workflow-validation, workflow-ui]
+    needs: [native, prfix-race, workflows-race, clirunner-race, dispatcher-readonly, dispatcher-installed, workflow-validation, workflow-ui]
     runs-on: ubuntu-24.04
     steps:
       - env:
