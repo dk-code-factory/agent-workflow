@@ -243,6 +243,8 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 	}
 	var result any
 	switch call.Operation {
+	case "inspect_component_controls_v1":
+		return b.handleComponentControls(ctx, call)
 	case "inspect_entry_plan_pure_v1":
 		return b.handleEntryPlanPure(ctx, call)
 	case "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates":

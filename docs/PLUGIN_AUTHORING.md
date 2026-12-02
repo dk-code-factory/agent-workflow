@@ -564,6 +564,98 @@ resolve these prerequisites through ambient discovery. Applications must hold
 reuse when evidence is missing, pending, unsupported, unverified or outside the
 exact current scope; equality alone never proves a task result is reusable.
 
+### Captured component controls
+
+`engine.inspect_component_controls_v1(component=...)` inspects one direct native
+step reachable from the original caller's workflow in both captured packages.
+Use it when a helper supplies a later task's inputs at runtime, but the consumer
+can independently establish the selected component and its control inputs:
+
+```python
+selection = {
+    "intent": intent,  # retain the exact original invocation scope
+    "component": "workflows/native.yml",  # canonical captured workflow path
+    "job": "initial", "step": 1,  # one-based step position
+    "inputs_classification": "nonsecret",
+    "inputs": {"mode": "initial", "definition": "reviewer", "turns": 3},
+    "original_component_file_sha256": expected_original_file_sha256,
+    "derived_component_file_sha256": expected_derived_file_sha256,
+    # Optional existing workspace role, independent of definition selection:
+    "native_role": "configured-codex",
+}
+evidence = engine.inspect_component_controls_v1(component=selection)
+# Optional exact recapture comparison, only in this proof domain:
+selection["expected_identity"] = evidence["identity"]
+confirmed = engine.inspect_component_controls_v1(component=selection)
+```
+
+The caller supplies independently expected full original and derived package
+digests in the ordinary `intent`, and independently expected component **file**
+SHA-256 values in the fields above. Both real roots are recaptured through normal
+installed-package validation. The original scope and host closure stay fixed,
+and the complete public skill catalog must be unchanged. A newly computed caller
+digest cannot replace the bridge's existing scope. No inline YAML, public
+binding synthesis or caller capability report is accepted. Declared source
+membership, bytes and modes remain bound by the full package digests.
+
+A legitimate captured derivative may contain supplied-skill specialization.
+The response reports original and derived component file hashes and computed
+transitive `original_closure_digest` and `derived_closure_digest` separately.
+Those closure identities bind the engine's captured membership; they are not
+claims that the consumer independently attested the transitive closures. This
+proof describes controls of the selected captured derivative. It does not prove
+that specialization preserved application semantics, that the original dynamic
+task occurred, or that helper output selected this definition. The consumer's
+trusted admission/materialization path must establish the expected derivative
+and independently bind task ID to exact definition, assignment and turns.
+The cross-entry pure API's original/derived strict closure-equality rule remains
+unchanged.
+
+The control input map is separate from the enclosing intent's inputs.
+`inputs_classification: nonsecret` classifies both maps. Inputs must be plain,
+bounded JSON data, owned before encoding or skill-reference resolution; Go
+custom marshalers, credential-shaped material and unclassified data are rejected.
+Workflow declaration defaults and types use the production input resolver.
+Required execution-only values such as prompt or claim may be omitted because
+this proof returns `task_payload: not_validated`. No placeholder payload is used.
+Every input reference in job/step guards and native controls must resolve;
+runtime results, missing nested fields and unknown guards remain held. Guards
+use production expression semantics after bounded reference validation (32 KiB
+per expression, 512 nodes, depth 64; control values: 4096 nodes, depth 64).
+This operation does not execute helper jobs to obtain missing data.
+
+V1 supports a direct `agent/run` step with a captured definition or finite
+definition catalog, static/input-resolved execution controls, output contract,
+and an admitted captured supplied skill. The same production native/runtime
+admission checks apply, including all catalog members, selected role, tools,
+turn ceiling and output policy. Supplied skill directories must already belong
+to the captured derivative. Every selected skill argument/resource/child control
+that affects its instructions must resolve; unavailable assignment-dependent
+arguments are held. Iteration, repeat, job containers, reuse, conversations and
+sequence/parallel component shapes are unsupported. Selecting a direct component
+does not recursively inspect child workflow invocations or establish parent
+dependency readiness.
+
+The response has `version: 1`, `kind: dispatcher-component-controls-v1`,
+`status`, optional `reason` and `identity`, redacted `provenance`, selected
+definition/output digests, runtime/role, effective controls and optional `scoped`
+reuse evidence. Status is `controls_admitted`, `pending`, `inactive` or
+`unsupported`. Only `controls_admitted` has an admitted scoped key. Provenance
+separately binds original/derived packages and component sources, unchanged
+catalog, original caller/host/request/workspace, captured configuration, sources
+and inputs. Paths, source bytes, argument text, task values and credential
+references are not returned. Dirty/unverified builds provide no outer identity.
+The opaque outer identity belongs to this operation's separate domain;
+`execution_authority: none` is unconditional. Neither the outer identity nor
+the scoped identity can satisfy configured/pure execution identity comparisons.
+
+Scoped equality is only the relevant controls part of an application reuse key.
+Actual prompt, assignment, task payload, prior successful evidence, dependency
+and source freshness, and final application admission remain consumer duties.
+This API validates neither whole-workflow admission nor native-skill adherence.
+It never ensures a controller, opens state, reads credential values, executes
+configured commands/helpers/providers, launches containers or publishes.
+
 ## Build a portable marketplace
 
 ```sh

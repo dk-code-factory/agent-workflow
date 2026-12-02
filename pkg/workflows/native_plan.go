@@ -66,6 +66,12 @@ func InspectNativePlan(ctx context.Context, sources []NativePlanSource, ref stri
 }
 
 func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization) NativePlanTask {
+	return nativePlanTaskMode(w, files, ref, step, inputs, materialization, false)
+}
+
+// Controls-only inspection deliberately does not validate a task message or
+// payload. The ordinary task path retains its complete admission semantics.
+func nativePlanTaskMode(w *Workflow, files map[string][]byte, ref string, step Step, inputs map[string]any, materialization *nativePlanMaterialization, controlsOnly bool) NativePlanTask {
 	unresolved := func(reason string) NativePlanTask { return NativePlanTask{Reason: reason} }
 	// Task diagnostics are strings, but only the actual failing producer may
 	// establish interruption. In particular validation owns a separate context
@@ -127,6 +133,9 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	pendingKeys := map[string]bool{}
 	for _, key := range nativePlanKeys(step.With) {
 		value := step.With[key]
+		if controlsOnly && (key == "prompt" || key == "message" || key == "input") {
+			continue
+		}
 		if key == "agent" || key == "skill" || key == "output" {
 			rendered[key] = value
 			continue
@@ -161,12 +170,15 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 			return unresolved(reason)
 		}
 	}
-	prompt, err := agentTaskMessage(step.With)
-	if err != nil && !pendingKeys["prompt"] && !pendingKeys["message"] {
-		return unresolved("invalid_prompt_controls")
-	}
-	if _, err := AgentTaskPrompt(prompt, step.With["input"]); err != nil {
-		return unresolved("invalid_prompt_controls")
+	var prompt string
+	if !controlsOnly {
+		prompt, err = agentTaskMessage(step.With)
+		if err != nil && !pendingKeys["prompt"] && !pendingKeys["message"] {
+			return unresolved("invalid_prompt_controls")
+		}
+		if _, err := AgentTaskPrompt(prompt, step.With["input"]); err != nil {
+			return unresolved("invalid_prompt_controls")
+		}
 	}
 	if strings.Contains(definition.Model, "${{") {
 		return unresolved("unresolved_model")
@@ -194,8 +206,10 @@ func nativePlanTask(w *Workflow, files map[string][]byte, ref string, step Step,
 	if err != nil {
 		return unresolved("invalid_output_contract")
 	}
-	if _, err := AgentTaskPrompt(agentTaskOutputPrompt(prompt, contract), step.With["input"]); err != nil {
-		return unresolved("invalid_prompt_controls")
+	if !controlsOnly {
+		if _, err := AgentTaskPrompt(agentTaskOutputPrompt(prompt, contract), step.With["input"]); err != nil {
+			return unresolved("invalid_prompt_controls")
+		}
 	}
 	task := NativePlanTask{Definition: definition, Output: contract, CatalogSelection: selected, CatalogMembers: members, ControlsDigest: actionHash(rendered)}
 	if value := step.With["model"]; value != nil {
