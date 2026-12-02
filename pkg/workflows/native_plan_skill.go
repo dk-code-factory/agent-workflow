@@ -20,6 +20,7 @@ type NativePlanSkill struct {
 }
 
 type NativePlanSelection struct {
+	NativeRole     string              `json:"native_role,omitempty"`
 	Envelope       *NativePlanEnvelope `json:"envelope,omitempty"`
 	Classification string              `json:"classification"`
 	Inputs         map[string]any      `json:"inputs"`
@@ -30,6 +31,8 @@ type NativePlanSelection struct {
 // This conservative guard rejects common credential literals before public
 // identities. It cannot establish that arbitrary text is nonsecret; explicit
 // classification remains required. Inspection never resolves credential refs.
+var nativeRoleNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
 var nativePlanCredential = regexp.MustCompile(`(?i)(sk-(?:ant-)?[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|bearer[ \t]+[a-z0-9._~-]{12,})`)
 
 func nativePlanCredentialMaterial(value any) bool {
@@ -69,7 +72,7 @@ func nativePlanCredentialMaterial(value any) bool {
 				}
 			}
 		case NativePlanSelection:
-			if inspect(value.Workspace, depth+1) || inspect(value.Inputs, depth) {
+			if inspect(value.NativeRole, depth+1) || inspect(value.Workspace, depth+1) || inspect(value.Inputs, depth) {
 				return true
 			}
 			for _, skill := range value.Skills {
@@ -131,7 +134,7 @@ func nativePlanSelection(options []NativePlanSelection) (NativePlanSelection, er
 		return NativePlanSelection{}, fmt.Errorf("input_identity_unverified")
 	}
 	budget := 1 << 20
-	if len(selection.Skills) > 128 || !nativePlanInputBounds(selection.Classification, 0, &budget) || !nativePlanInputBounds(selection.Workspace, 0, &budget) {
+	if len(selection.Skills) > 128 || len(selection.NativeRole) > 128 || selection.NativeRole != "" && !nativeRoleNamePattern.MatchString(selection.NativeRole) || !nativePlanInputBounds(selection.Classification, 0, &budget) || !nativePlanInputBounds(selection.Workspace, 0, &budget) {
 		return NativePlanSelection{}, fmt.Errorf("invalid_input_selection")
 	}
 	for _, skill := range selection.Skills {

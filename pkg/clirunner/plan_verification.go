@@ -76,7 +76,7 @@ func recapturePlanVerification(ctx context.Context, sources *workflows.NativePla
 		SchemaVersion: 1, Config: config, Workflow: entry,
 		WorkspaceClassification: "nonsecret", Workspace: record.Selection.Workspace,
 		Sources: record.Sources, InputsClassification: record.Selection.Classification,
-		Inputs: record.Selection.Inputs, Skills: record.Selection.Skills, Envelope: record.Selection.Envelope,
+		Inputs: record.Selection.Inputs, Skills: record.Selection.Skills, Envelope: record.Selection.Envelope, NativeRole: record.Selection.NativeRole,
 	}
 	capture, err := capturePlan(ctx, request)
 	if err != nil {
@@ -202,7 +202,7 @@ func (r *Runner) AdmitNativePlanOccurrence(ctx context.Context, source *workflow
 		return request, invalidPlanVerification()
 	}
 	selection := source.Selection()
-	capture := &capturedPlan{sources: source, request: PlanAdmissionRequest{Config: record.Config, Workflow: record.Workflow, Workspace: selection.Workspace, Envelope: selection.Envelope}}
+	capture := &capturedPlan{sources: source, request: PlanAdmissionRequest{Config: record.Config, Workflow: record.Workflow, Workspace: selection.Workspace, Envelope: selection.Envelope, NativeRole: selection.NativeRole}}
 	controls, _, _, err := r.nativePlanControls(capture)
 	if err != nil {
 		return request, err
@@ -215,7 +215,7 @@ func (r *Runner) nativePlanControls(capture *capturedPlan) (workflows.NativePlan
 	if r == nil || r.Workspace != capture.request.Workspace {
 		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
 	}
-	original, err := capture.executionConfig()
+	original, err := capture.workspaceConfig()
 	if err != nil {
 		return controls, nil, runtimeexec.Policy{}, invalidPlanVerification()
 	}
@@ -340,7 +340,12 @@ func NativePlanRunner(ctx context.Context, bound *workflows.NativePlanExecution)
 	if err != nil || capture.identity != bound.ExpectedIdentity || capture.request.Workflow != bound.Entry {
 		return nil, invalidPlanVerification()
 	}
-	cfg, err := capture.executionConfig()
+	var cfg Config
+	if capture.request.NativeRole != "" {
+		cfg, err = capture.projectedRoleConfig()
+	} else {
+		cfg, err = capture.executionConfig()
+	}
 	if err != nil {
 		return nil, invalidPlanVerification()
 	}

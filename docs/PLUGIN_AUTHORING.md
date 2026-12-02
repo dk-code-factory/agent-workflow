@@ -239,6 +239,30 @@ session["expected_identity"] = plan["identity"]
 run = engine.start_session(session=session)
 ```
 
+An optional `session["native_role"]` names an existing native role in the actual
+workspace configuration. It applies to both pure and configured inspection and
+bound subsidiary execution; omission preserves `agent-runtime` (or its legacy
+`codex` default). Definition selection such as `with.agent.select` remains
+independent. For example, the same unchanged workspace can inspect an effort
+plan under its configured Codex role and run a fixed read-only configuration
+leaf under its configured local Claude role. Each plan must pass that role's
+literal definition, model, output, tool, grant and budget checks independently.
+A successful leaf never supplies another plan or role's capability evidence.
+
+Selection is engine-owned: callers supply only the admitted role name, never
+commands, provider flags or credentials. Capture retains original `agents.yml`
+bytes and workspace provenance; configured comparison checks the complete
+ambient configuration before deriving a private per-run selected configuration.
+Concurrent sessions do not mutate the shared runner or workspace default. The
+selector is retained in provenance, source capture and one-shot receipts; changing
+it or relevant captured configuration behind the same correlation rejects.
+Pure inspection does not probe whether a configured executable, SDK or credential
+is available; start retains ordinary prerequisites and rejects unavailable roles
+before provider dispatch. Typed results expose `selected_role`; new policy
+receipts retain `native_role`, tied to the original worker, task attempt and plan
+identity. Retained legacy receipts remain readable without the optional field.
+This adds no enclosing-workflow start/completion purpose or graph authority.
+
 The pure operation validates the enclosing request scope, original and derived
 package identities and host closure, independently captures the same installed
 workflow, definitions, exact inputs and workspace configuration, and invokes the

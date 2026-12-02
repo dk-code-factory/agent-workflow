@@ -258,6 +258,13 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 		return err
 	}
 	e.MaxParallel = 4
+	// Bind only engine-derived roles on this private execution copy. The ambient
+	// controller and workspace default remain unchanged for concurrent requests.
+	if bound.Capture.selection.NativeRole != "" {
+		if err := e.bindRoles(roles); err != nil {
+			return err
+		}
+	}
 	req.NativePlan = &bound
 	e.nativePlan = &bound
 	req.nativePlanBinding = nil // Real owned bundles are staged only after preflight.

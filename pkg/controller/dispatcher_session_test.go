@@ -35,6 +35,7 @@ def dispatch(context,engine):
     phase=json.loads((Path(scope['workspace'])/'phase.json').read_text())
     identity=engine.package_identity(root=scope['original_root'])
     session={'intent':{'scope':scope,'derived_root':scope['original_root'],'derived_digest':identity['digest'],'inputs':phase.get('inputs',{'mode':phase['purpose']})},'correlation_key':phase['correlation_key'],'purpose':phase['purpose'],'result_workflow':'workflows/main.yml','result_job':phase.get('result_job','work'),'result_step':'result','expected_identity':phase.get('identity','')}
+    if 'native_role' in phase:session['native_role']=phase['native_role']
     if phase.get('secret_refs'):session['intent']['secret_refs']=phase['secret_refs']
     if phase.get('pure_identity'):session['expected_pure_identity']=phase['pure_identity']
     operation=phase['operation']
@@ -66,10 +67,10 @@ lines.once('line',line=>{
 });
 `
 
-func installedSessionPackage(t *testing.T) string {
+func installedSessionPackage(t *testing.T, definitions ...string) string {
 	t.Helper()
 	source := t.TempDir()
-	writePackage(t, source, "dispatch-bound", "data", `on:
+	workflow := `on:
   workflow_call:
     inputs:
       mode: {type: string, required: true}
@@ -91,14 +92,22 @@ jobs:
           prompt: Which configuration?
           evidence-id: original-question
           payload: {options: [one, two]}
-`)
+`
+	if len(definitions) > 1 {
+		workflow = definitions[1]
+	}
+	writePackage(t, source, "dispatch-bound", "data", workflow)
 	d, err := plugins.ReadDescriptor(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.Skills[0].HostDispatcher = &plugins.HostDispatcher{ProtocolVersion: 1, Entrypoint: "host/main.py"}
 	encoded, _ := yaml.Marshal(d)
-	for name, data := range map[string][]byte{"plugin.yaml": encoded, "host/main.py": []byte(installedSessionDispatcher), "workflows/validator.yaml": []byte("name: fixture-validator\ndescription: Validate configuration\ninstructions: Return typed evidence\ntool-policy: read-only\n")} {
+	definition := "name: fixture-validator\ndescription: Validate configuration\ninstructions: Return typed evidence\ntool-policy: read-only\n"
+	if len(definitions) > 0 {
+		definition = definitions[0]
+	}
+	for name, data := range map[string][]byte{"plugin.yaml": encoded, "host/main.py": []byte(installedSessionDispatcher), "workflows/validator.yaml": []byte(definition)} {
 		target := filepath.Join(source, name)
 		if err = os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 			t.Fatal(err)
