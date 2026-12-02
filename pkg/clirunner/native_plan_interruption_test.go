@@ -84,7 +84,7 @@ func TestNativeExecutionActualRetainedFamilyPreservesInterruption(t *testing.T) 
 				member := family.members[1]
 				member.snap.Roles = json.RawMessage(`{"changed":"PRIVATE_ROLE_CANARY"}`)
 				err = prepared.VerifyNativePlan(ctx, family.bound.Capture, family.bound.Engine, member.run, member.snap)
-				if err == nil || err.Error() != "invalid_retained_native_plan" || contextfailure.InterruptionOnly(err) || strings.Contains(err.Error(), "PRIVATE_ROLE_CANARY") {
+				if err == nil || err.Error() != "invalid_native_plan_verification" || contextfailure.InterruptionOnly(err) || strings.Contains(err.Error(), "PRIVATE_ROLE_CANARY") {
 					t.Fatal("role drift was cleared or leaked", err)
 				}
 				probe.before = nil
