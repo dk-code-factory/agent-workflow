@@ -33,9 +33,9 @@ func newNativePlanValidation(ctx context.Context) *nativePlanValidation {
 
 func (v *nativePlanValidation) schemas(w *Workflow) error {
 	return validateNamedSchemasWith(w, func(schema map[string]any) error {
-		cost, ok := nativePlanOutputWeight(v.materialization.ctx, schema, v.remaining)
-		if !ok {
-			return errNativePlanMaterializationLimit
+		cost, err := nativePlanOutputWeightChecked(v.materialization.ctx, schema, v.remaining)
+		if err != nil {
+			return err
 		}
 		v.remaining -= cost
 		return nil

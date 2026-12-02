@@ -176,8 +176,8 @@ func capturedPlanSkills(ctx context.Context, w *Workflow, inputs map[string]any,
 	// aliases. Prefix views only borrow this request's private immutable data.
 	owned := make([]NativePlanSource, len(sources))
 	for i, source := range sources {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		owned[i] = source
 		owned[i].Input.Data = bytes.Clone(source.Input.Data)
@@ -191,8 +191,8 @@ func capturedOwnedPlanSkills(ctx context.Context, w *Workflow, inputs map[string
 	out := map[string]*SkillSource{}
 	byPrefix := map[string]*SkillSource{}
 	for _, capture := range selection.Skills {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		prefix, err := assetPath(capture.Prefix)
 		if err != nil || prefix != capture.Prefix || prefix == "." || out[capture.Input] != nil || w.On.WorkflowCall == nil || w.On.WorkflowCall.Inputs[capture.Input].Type != "skill" {

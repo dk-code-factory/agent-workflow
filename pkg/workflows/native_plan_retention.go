@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"sync"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 const nativePlanSnapshotVersion = 2
@@ -60,6 +62,15 @@ type nativePlanStorageRecord struct {
 }
 
 func nativePlanInvalid() error { return fmt.Errorf("invalid_retained_native_plan") }
+
+// Preserve an interrupted pure comparison, but never expose verifier diagnostics
+// or turn an independent evidence failure into cancellation because ctx ended.
+func nativePlanVerificationError(err error) error {
+	if contextfailure.InterruptionOnly(err) {
+		return err
+	}
+	return nativePlanInvalid()
+}
 
 func nativePlanMarkers(run *Run, snap Snapshot) error {
 	if run.NativePlanSHA == "" && snap.NativePlan == nil && snap.Version != nativePlanSnapshotVersion {
@@ -295,7 +306,7 @@ func (s *SQLiteStore) restoreNativePlan(ctx context.Context, binding *NativePlan
 	}
 	capture, err := RestoreNativePlan(ctx, NativePlanRecord{Version: 1, Identity: record.Identity, Sources: sources, Selection: record.Selection})
 	if err != nil {
-		return nil, record, nativePlanInvalid()
+		return nil, record, nativePlanVerificationError(err)
 	}
 	return capture, record, nil
 }
@@ -444,7 +455,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	}
 	root, rootSnap, rootOrigin, err := s.loadNativePlanCheckpoint(ctx, origin)
 	rootMissing := errors.Is(err, sql.ErrNoRows)
-	if err != nil && !rootMissing || !rootMissing && rootOrigin != origin {
+	if err != nil && !rootMissing {
+		return nativePlanVerificationError(err)
+	}
+	if !rootMissing && rootOrigin != origin {
 		return nativePlanInvalid()
 	}
 	// Stream historical families without imposing the captured-source count
@@ -461,13 +475,15 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		var record, snapshot []byte
 		var generation int64
 		if err := rows.Scan(&member, &record, &snapshot, &generation, &memberOwner, &memberOrigin); err != nil {
-			rows.Close()
-			return err
+			return nativePlanVerificationError(errors.Join(err, rows.Close()))
 		}
 		r, child, err := decodeNativePlanCheckpoint(record, snapshot, generation, memberOwner, true)
-		if err != nil || r.ID != member || memberOrigin != origin || ctx.Err() != nil {
+		if err != nil || r.ID != member || memberOrigin != origin {
 			rows.Close()
 			return nativePlanInvalid()
+		}
+		if err := ctx.Err(); err != nil {
+			return nativePlanVerificationError(errors.Join(err, rows.Close()))
 		}
 		boundFamily = boundFamily || child.NativePlan != nil
 		count++
@@ -477,15 +493,18 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	}
 	err = rows.Err()
 	closeErr := rows.Close()
-	if err != nil || closeErr != nil {
-		return nativePlanInvalid()
+	if err := errors.Join(err, closeErr); err != nil {
+		return nativePlanVerificationError(err)
 	}
 	if !boundFamily {
 		// Delete(root) is permitted for a terminal ordinary run even when its
 		// ordinary children remain. Independent retained evidence still rejects
 		// a stripped bound family, including one whose root is missing.
 		boundReference, err := s.hasNativePlanReferences(ctx, origin)
-		if err != nil || boundReference {
+		if err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if boundReference {
 			return nativePlanInvalid()
 		}
 		return nil
@@ -504,12 +523,15 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier)
 	}
 	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
-	if err != nil || root.WorkflowRef != record.Entry {
+	if err != nil {
+		return nativePlanVerificationError(err)
+	}
+	if root.WorkflowRef != record.Entry {
 		return nativePlanInvalid()
 	}
 	plan, err := capture.Inspect(ctx, record.Entry)
 	if err != nil {
-		return nativePlanInvalid()
+		return nativePlanVerificationError(err)
 	}
 	for _, task := range plan.Tasks {
 		if task.Reason != "" {
@@ -543,7 +565,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		if lookup == sql.ErrNoRows {
 			continue
 		}
-		if lookup != nil || storedOrigin != origin {
+		if lookup != nil {
+			return nativePlanVerificationError(lookup)
+		}
+		if storedOrigin != origin {
 			return nativePlanInvalid()
 		}
 		ids = append(ids, callIDs[i])
@@ -551,7 +576,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	}
 	if factory, ok := verifier.(NativePlanVerifierFactory); ok {
 		verifier, err = factory.PrepareNativePlanVerification(ctx, capture, bytes.Clone(record.Engine), origin)
-		if err != nil || verifier == nil {
+		if err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if verifier == nil {
 			return nativePlanInvalid()
 		}
 	}
@@ -562,13 +590,16 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	members := map[string]checkpoint{}
 	for _, member := range ids {
 		r, snap, memberOrigin, err := s.loadNativePlanCheckpoint(ctx, member)
-		if err != nil || memberOrigin != origin || r.NativePlanSHA != root.NativePlanSHA || actionHash(snap.NativePlan) != actionHash(rootSnap.NativePlan) || nativeString(snap.Metadata, "origin_run_id") != origin {
+		if err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if memberOrigin != origin || r.NativePlanSHA != root.NativePlanSHA || actionHash(snap.NativePlan) != actionHash(rootSnap.NativePlan) || nativeString(snap.Metadata, "origin_run_id") != origin {
 			return nativePlanInvalid()
 		}
 		for _, bundle := range []*AssetBundle{rootSnap.NativePlan.Source, rootSnap.NativePlan.Record} {
 			var raw []byte
 			if err := s.db.QueryRowContext(ctx, `SELECT a.manifest FROM helper_assets a JOIN run_helper_assets r ON r.asset_origin=a.origin_id AND r.asset_id=a.id WHERE r.run_id=? AND a.origin_id=? AND a.id=?`, member, origin, bundle.ID).Scan(&raw); err != nil {
-				return nativePlanInvalid()
+				return nativePlanVerificationError(err)
 			}
 			expected, _ := json.Marshal(bundle)
 			if !bytes.Equal(raw, expected) {
@@ -589,8 +620,8 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	}
 	for _, member := range ids {
 		c := members[member]
-		if ctx.Err() != nil {
-			return nativePlanInvalid()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		var expected map[string]any
 		if member == origin {
@@ -641,10 +672,10 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		}
 		fullRun, full, _, loadErr := s.loadNativePlanCheckpoint(ctx, member)
 		if loadErr != nil {
-			return nativePlanInvalid()
+			return nativePlanVerificationError(loadErr)
 		}
 		if err := verifier.VerifyNativePlan(ctx, capture, bytes.Clone(record.Engine), *fullRun, full); err != nil {
-			return nativePlanInvalid()
+			return nativePlanVerificationError(err)
 		}
 	}
 	return nil
@@ -679,12 +710,12 @@ func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string
 	}
 	defer rows.Close()
 	for rows.Next() {
-		if ctx.Err() != nil {
-			return false, nativePlanInvalid()
+		if err := ctx.Err(); err != nil {
+			return false, err
 		}
 		var raw []byte
-		if rows.Scan(&raw) != nil {
-			return false, nativePlanInvalid()
+		if err := rows.Scan(&raw); err != nil {
+			return false, nativePlanVerificationError(err)
 		}
 		var bundle AssetBundle
 		if json.Unmarshal(raw, &bundle) != nil {
@@ -719,16 +750,15 @@ func (s *SQLiteStore) verifyAllNativePlans(ctx context.Context) error {
 		var families []family
 		for rows.Next() {
 			var f family
-			if rows.Scan(&f.origin, &f.member) != nil {
-				rows.Close()
-				return nativePlanInvalid()
+			if err := rows.Scan(&f.origin, &f.member); err != nil {
+				return nativePlanVerificationError(errors.Join(err, rows.Close()))
 			}
 			families = append(families, f)
 		}
 		err = rows.Err()
 		closeErr := rows.Close()
-		if err != nil || closeErr != nil {
-			return nativePlanInvalid()
+		if err := errors.Join(err, closeErr); err != nil {
+			return nativePlanVerificationError(err)
 		}
 		if len(families) == 0 {
 			return nil

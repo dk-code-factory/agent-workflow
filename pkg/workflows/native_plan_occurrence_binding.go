@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -112,8 +113,11 @@ type NativePlanEnvelopeSnapshotVerifier struct {
 // once. The actual engine still checks its own identity, roles and execution
 // policy for every member; owned asset/journal verification remains separate.
 func (c *NativePlanCapture) PrepareEnvelopeSnapshotVerification(ctx context.Context, entry, origin string, controls NativePlanStructuralControls) (*NativePlanEnvelopeSnapshotVerifier, error) {
-	if c == nil || c.selection.Envelope == nil || ctx.Err() != nil || len(origin) != 32 || !hexID(origin) {
+	if c == nil || c.selection.Envelope == nil || len(origin) != 32 || !hexID(origin) {
 		return nil, nativePlanInvalid()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	_, inputs, err := c.executionInspection(ctx, entry)
 	if err != nil {
@@ -163,7 +167,7 @@ func (c *NativePlanCapture) PrepareEnvelopeSnapshotVerification(ctx context.Cont
 }
 
 func (v *NativePlanEnvelopeSnapshotVerifier) Verify(ctx context.Context, run Run, snap Snapshot) error {
-	if v == nil || ctx.Err() != nil {
+	if v == nil {
 		return nativePlanInvalid()
 	}
 	if err := verifyNativePlanOccurrenceWitness(run, snap); err != nil {
@@ -176,7 +180,7 @@ func (v *NativePlanEnvelopeSnapshotVerifier) Verify(ctx context.Context, run Run
 // retained asset authority yet; it cannot be used in place of Verify on Load.
 // The actual engine must separately bind its identity, role and execution policy.
 func (v *NativePlanEnvelopeSnapshotVerifier) VerifyAdmission(ctx context.Context, run Run, snap Snapshot) error {
-	if v == nil || ctx.Err() != nil || run.ID != v.origin || run.OriginID != v.origin || snap.NativePlan == nil || snap.NativePlan.Source != nil || snap.NativePlan.Record != nil || snap.NativePlan.Occurrence != nil {
+	if v == nil || run.ID != v.origin || run.OriginID != v.origin || snap.NativePlan == nil || snap.NativePlan.Source != nil || snap.NativePlan.Record != nil || snap.NativePlan.Occurrence != nil {
 		return nativePlanInvalid()
 	}
 	return v.verifySources(ctx, run, snap)
@@ -220,12 +224,18 @@ func (c *NativePlanCapture) verifyEnvelopeSources(ctx context.Context, entry str
 }
 
 func (v *NativePlanEnvelopeSnapshotVerifier) verifySources(ctx context.Context, run Run, snap Snapshot) error {
-	if v == nil || ctx.Err() != nil || run.OriginID != v.origin || nativeString(snap.Metadata, "origin_run_id") != v.origin || v.expected[run.WorkflowRef] == nil {
+	if v == nil || run.OriginID != v.origin || nativeString(snap.Metadata, "origin_run_id") != v.origin || v.expected[run.WorkflowRef] == nil {
 		return nativePlanInvalid()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	c, entry, expected := v.capture, v.entry, v.expected
 	b, err := normalizeEnvelopeDefinitions(ctx, snap.Definitions)
-	if err != nil || !JSONValuesEqual(v.definitions, b) {
+	if err != nil {
+		return nativePlanVerificationError(err)
+	}
+	if !JSONValuesEqual(v.definitions, b) {
 		return nativePlanInvalid()
 	}
 	hashes, err := nativeSnapshotHashes(snap.Definitions)
@@ -323,7 +333,10 @@ func (v *NativePlanEnvelopeSnapshotVerifier) verifySources(ctx context.Context, 
 	m := newNativePlanInputMaterialization(ctx)
 	m.allowSecretRefs = true
 	resolved, err := m.resolveInputs(expected[run.WorkflowRef].On.WorkflowCall, snap.Inputs)
-	if err != nil || nativePlanCredentialMaterial(resolved) {
+	if err != nil {
+		return nativePlanVerificationError(err)
+	}
+	if nativePlanCredentialMaterial(resolved) {
 		return nativePlanInvalid()
 	}
 	return v.verifyHelpers(ctx, snap.Definitions)
@@ -427,12 +440,18 @@ func nativePlanBundles(b *NativePlanBinding) []*AssetBundle {
 // allowing any family member to activate. No branch is synthesized by reads.
 func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, origin string, ids []string, root Run, rootSnap Snapshot, c *NativePlanCapture, record nativePlanStorageRecord, verifier NativePlanVerifier) error {
 	closure, err := nativePlanClosure(ctx, c.files, record.Entry, newNativePlanValidation(ctx))
-	if err != nil || root.WorkflowRef != record.Entry {
+	if err != nil {
+		return nativePlanVerificationError(err)
+	}
+	if root.WorkflowRef != record.Entry {
 		return nativePlanInvalid()
 	}
 	if factory, ok := verifier.(NativePlanVerifierFactory); ok {
 		verifier, err = factory.PrepareNativePlanVerification(ctx, c, record.Engine, origin)
-		if err != nil || verifier == nil {
+		if err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if verifier == nil {
 			return nativePlanInvalid()
 		}
 	}
@@ -445,16 +464,19 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 	members := map[string]header{}
 	for _, member := range ids {
 		r, snap, actualOrigin, err := s.loadNativePlanCheckpoint(ctx, member)
-		if err != nil || actualOrigin != origin || r.NativePlanSHA != root.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.Occurrence == nil || actionHash(snap.NativePlan.Source) != actionHash(rootSnap.NativePlan.Source) || actionHash(snap.NativePlan.Record) != actionHash(rootSnap.NativePlan.Record) || snap.NativePlan.SHA256 != rootSnap.NativePlan.SHA256 {
+		if err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if actualOrigin != origin || r.NativePlanSHA != root.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.Occurrence == nil || actionHash(snap.NativePlan.Source) != actionHash(rootSnap.NativePlan.Source) || actionHash(snap.NativePlan.Record) != actionHash(rootSnap.NativePlan.Record) || snap.NativePlan.SHA256 != rootSnap.NativePlan.SHA256 {
 			return nativePlanInvalid()
 		}
 		for _, bundle := range nativePlanBundles(snap.NativePlan) {
-			if ctx.Err() != nil {
-				return nativePlanInvalid()
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			var raw []byte
 			if err := s.db.QueryRowContext(ctx, `SELECT a.manifest FROM helper_assets a JOIN run_helper_assets r ON r.asset_origin=a.origin_id AND r.asset_id=a.id WHERE r.run_id=? AND a.origin_id=? AND a.id=?`, member, origin, bundle.ID).Scan(&raw); err != nil {
-				return nativePlanInvalid()
+				return nativePlanVerificationError(err)
 			}
 			expected, _ := json.Marshal(bundle)
 			if string(raw) != string(expected) {
@@ -469,8 +491,8 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 				return nativePlanInvalid()
 			}
 		}
-		if verifier.VerifyNativePlan(ctx, c, record.Engine, *r, snap) != nil {
-			return nativePlanInvalid()
+		if err := verifier.VerifyNativePlan(ctx, c, record.Engine, *r, snap); err != nil {
+			return nativePlanVerificationError(err)
 		}
 		members[member] = header{ref: r.WorkflowRef, edge: snap.ReusableInvocation, validation: nativeString(snap.Metadata, "native_plan_validation_of"), inputs: snap.Inputs}
 	}
@@ -494,7 +516,7 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 			for jobID, job := range closure[parent.ref].Jobs {
 				if job.ForEach != nil {
 					if err := s.nativePlanOrderedAdmissions(ctx, parentID, jobID, ordered, admissions); err != nil {
-						return nativePlanInvalid()
+						return nativePlanVerificationError(err)
 					}
 				}
 			}
@@ -593,9 +615,8 @@ func (s *SQLiteStore) nativePlanOrderedAdmissions(ctx context.Context, parent, j
 		var key string
 		var attempt int
 		var raw []byte
-		if err := rows.Scan(&key, &attempt, &raw); err != nil || ctx.Err() != nil {
-			rows.Close()
-			return nativePlanInvalid()
+		if err := rows.Scan(&key, &attempt, &raw); err != nil {
+			return nativePlanVerificationError(errors.Join(err, rows.Close()))
 		}
 		var item IterationItemResult
 		if decodeJSONWithNumbers(raw, &item) != nil {
@@ -617,14 +638,17 @@ func (s *SQLiteStore) nativePlanOrderedAdmissions(ctx context.Context, parent, j
 	}
 	err = rows.Err()
 	closeErr := rows.Close()
-	if err != nil || closeErr != nil || ctx.Err() != nil {
-		return nativePlanInvalid()
+	if err := errors.Join(err, closeErr, ctx.Err()); err != nil {
+		return nativePlanVerificationError(err)
 	}
 	if len(relevant) == 0 {
 		return nil
 	}
 	plan, err := s.IterationPlan(ctx, parent, job)
-	if err != nil || plan.RunID != parent || plan.JobID != job {
+	if err != nil {
+		return nativePlanVerificationError(err)
+	}
+	if plan.RunID != parent || plan.JobID != job {
 		return nativePlanInvalid()
 	}
 	for child, item := range relevant {

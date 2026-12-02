@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
@@ -101,6 +102,8 @@ type PlanSkillEvidence struct {
 // PlanAdmissionReport is structural evidence, never permission to execute.
 // Only fully bound supported occurrences receive a whole-plan identity.
 type PlanAdmissionReport struct {
+	// Process-local cause, never serialized or restored from a public report.
+	interruption       error
 	Bound              bool                               `json:"bound"`
 	Pending            bool                               `json:"pending"`
 	SelectedRole       string                             `json:"selected_role,omitempty"`
@@ -178,11 +181,18 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 		report.Diagnostics = []string{code}
 		return report
 	}
+	failError := func(err error) PlanAdmissionReport {
+		if contextfailure.InterruptionOnly(err) {
+			report.interruption = err
+			return fail("canceled")
+		}
+		return fail(err.Error())
+	}
 	if request.SchemaVersion != 1 {
 		return fail("unsupported_schema")
 	}
-	if ctx.Err() != nil {
-		return fail("canceled")
+	if err := ctx.Err(); err != nil {
+		return failError(err)
 	}
 	if request.WorkspaceClassification != "nonsecret" {
 		return fail("workspace_identity_unverified")
@@ -205,10 +215,13 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
 	if err != nil {
-		return fail(err.Error())
+		return failError(err)
 	}
 	cfg, ids, code := loadCapturedConfig(ctx, request, capture)
 	if code != "" {
+		if code == "canceled" {
+			return failError(ctx.Err())
+		}
 		return fail(code)
 	}
 	report.SelectedRole, report.RoleSelection = cfg.NativeRole(), "configured-default-for-all-occurrences"
@@ -262,7 +275,7 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	plan, err := capture.Inspect(ctx, request.Workflow)
 	if err != nil {
-		return fail(err.Error())
+		return failError(err)
 	}
 	report.Boundaries = plan.Boundaries
 	report.Admitted = len(plan.Tasks) > 0
@@ -376,9 +389,11 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 		}
 		report.Occurrences = append(report.Occurrences, evidence)
 	}
-	if ctx.Err() != nil {
-		report.Admitted = false
-		return fail("canceled")
+	if err := ctx.Err(); err != nil {
+		if !report.Bound {
+			return report
+		}
+		return failError(err)
 	}
 	if report.EngineIdentity == "unverified" {
 		report.Bound = false
@@ -401,6 +416,9 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 			},
 		}
 		if err := capture.ValidateStructuralControls(ctx, request.Workflow, controls); err != nil {
+			if contextfailure.InterruptionOnly(err) {
+				return failError(err)
+			}
 			return fail("unsupported_pending_controls")
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp/syntax"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 // This state belongs to one inspection. Cached definitions contain only strings:
@@ -18,6 +20,7 @@ type nativePlanMaterialization struct {
 	definitions     map[string]*AgentDefinition
 	namedWeights    map[nativePlanNamedWeightKey]int64
 	outputRemaining int64
+	interruption    error
 }
 
 type nativePlanNamedWeightKey struct {
@@ -31,6 +34,7 @@ func newNativePlanMaterialization(ctx context.Context) *nativePlanMaterializatio
 
 func (m *nativePlanMaterialization) definition(name string, data []byte) (*AgentDefinition, error) {
 	if err := m.ctx.Err(); err != nil {
+		m.interruption = err
 		return nil, err
 	}
 	definition, cached := m.definitions[name]
@@ -54,8 +58,11 @@ func (m *nativePlanMaterialization) outputWeight(w *Workflow, raw any) (int64, s
 	if raw == nil {
 		return 0, ""
 	}
-	weight, ok := nativePlanOutputWeight(m.ctx, raw, MaxHelperBytes)
-	if !ok {
+	weight, err := nativePlanOutputWeightChecked(m.ctx, raw, MaxHelperBytes)
+	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			m.interruption = err
+		}
 		return 0, "output_materialization_limit"
 	}
 	if output, ok := raw.(map[string]any); ok {
@@ -70,8 +77,11 @@ func (m *nativePlanMaterialization) outputWeight(w *Workflow, raw any) (int64, s
 				if containsExpression(schema) {
 					return 0, "unresolved_output_contract"
 				}
-				cost, ok = nativePlanOutputWeight(m.ctx, schema, MaxHelperBytes)
-				if !ok {
+				cost, err = nativePlanOutputWeightChecked(m.ctx, schema, MaxHelperBytes)
+				if err != nil {
+					if contextfailure.InterruptionOnly(err) {
+						m.interruption = err
+					}
 					return 0, "output_materialization_limit"
 				}
 				m.namedWeights[nativePlanNamedWeightKey{w, name}] = cost
@@ -91,6 +101,12 @@ func (m *nativePlanMaterialization) outputWeight(w *Workflow, raw any) (int64, s
 // bytes, 64 units per value, 64 per map key, plus conservative regexp work.
 // It is checked and charged before schema normalization, including tasks later rejected.
 func nativePlanOutputWeight(ctx context.Context, value any, available int64) (int64, bool) {
+	weight, err := nativePlanOutputWeightChecked(ctx, value, available)
+	return weight, err == nil
+}
+
+func nativePlanOutputWeightChecked(ctx context.Context, value any, available int64) (int64, error) {
+	var interruption error
 	var total int64
 	add := func(n int64) bool {
 		if n > available-total {
@@ -101,7 +117,11 @@ func nativePlanOutputWeight(ctx context.Context, value any, available int64) (in
 	}
 	var walk func(any) bool
 	walk = func(value any) bool {
-		if ctx.Err() != nil || !add(64) {
+		if err := ctx.Err(); err != nil {
+			interruption = err
+			return false
+		}
+		if !add(64) {
 			return false
 		}
 		switch v := value.(type) {
@@ -131,7 +151,13 @@ func nativePlanOutputWeight(ctx context.Context, value any, available int64) (in
 		return true
 	}
 	ok := walk(value)
-	return total, ok
+	if interruption != nil {
+		return total, interruption
+	}
+	if !ok {
+		return total, errNativePlanMaterializationLimit
+	}
+	return total, nil
 }
 
 // Estimate repetition before regexp compilation can expand its instruction
@@ -169,4 +195,13 @@ func nativePlanPatternWeight(pattern string, available int64) (int64, bool) {
 		return cost, cost <= available
 	}
 	return weight(tree)
+}
+
+// A string occurrence diagnostic cannot carry an error cause. Keep the cause
+// from its specific producer for the typed verification path.
+func (m *nativePlanMaterialization) failure(reason string) error {
+	if m.interruption != nil {
+		return m.interruption
+	}
+	return fmt.Errorf("%s", reason)
 }

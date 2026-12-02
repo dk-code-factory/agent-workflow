@@ -382,7 +382,7 @@ func TestNativePlanProjectionDenialsArePureAndFixed(t *testing.T) {
 			default:
 				f.runner.deny = variant
 			}
-			if err := capture.VerifySnapshot(ctx, "workflows/main.yml", f.root, f.snap, controls); err == nil || err.Error() != "invalid_retained_native_plan" {
+			if err := capture.VerifySnapshot(ctx, "workflows/main.yml", f.root, f.snap, controls); (variant == "canceled" && !errors.Is(err, context.Canceled)) || (variant != "canceled" && (err == nil || err.Error() != "invalid_retained_native_plan")) {
 				t.Fatal("unsupported projection accepted or leaked", err)
 			}
 			if f.runner.preflights != 1 {

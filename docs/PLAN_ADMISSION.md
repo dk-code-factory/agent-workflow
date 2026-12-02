@@ -348,6 +348,16 @@ not change aggregate historical-worker loading.
 
 ## Explicit orchestration envelope and retained occurrences
 
+Retained-family verification performs only owned reads and pure configured-engine
+comparisons. An interrupted comparison preserves `context.Canceled` or
+`context.DeadlineExceeded` through storage, runner verification and action
+recovery. Fresh verification can retry without declaring evidence drift or
+dispatching work. Malformed data and actual binding/source/evidence mismatches
+retain the fixed `invalid_retained_native_plan` denial. An independent failure
+joined with interruption also retains that denial; an ended context cannot clear
+an observed mismatch. Cancellation after a potentially mutating handler starts
+remains uncertain under ordinary action recovery.
+
 The optional request field has this shape (identities and paths below are
 illustrative):
 

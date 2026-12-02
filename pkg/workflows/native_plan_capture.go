@@ -3,6 +3,8 @@ package workflows
 import (
 	"context"
 	"fmt"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 // NativePlanCapture owns classified immutable bytes and JSON inputs. It carries
@@ -36,8 +38,8 @@ func CaptureNativePlan(ctx context.Context, sources []NativePlanSource, options 
 	inputs := make([]AssetInput, len(sources))
 	var total int64
 	for i, source := range sources {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if int64(len(source.Input.Data)) > MaxHelperBytes-total {
 			return nil, fmt.Errorf("invalid_sources")
@@ -55,7 +57,7 @@ func CaptureNativePlan(ctx context.Context, sources []NativePlanSource, options 
 	}
 	bundle, files, _, err := describeAssetSource(ctx, inputs)
 	if err != nil {
-		return nil, fmt.Errorf("invalid_sources")
+		return nil, nativePlanCaptureError(err)
 	}
 	return &NativePlanCapture{sources: sources, selection: selection, bundle: bundle, files: files}, nil
 }
@@ -123,7 +125,7 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 	}
 	bundle, files, _, err := describeAssetSource(ctx, inputs)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid_sources")
+		return nil, nil, nativePlanCaptureError(err)
 	}
 	selection := c.selection
 	materialization.inputValues.allowSecretRefs = selection.Envelope != nil
@@ -157,6 +159,9 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 	}
 	materialization.validation = validation
 	plan, err := nativePlanOccurrences(ctx, closure, files, ref, resolved, selection.Inputs, skills, selection.Workspace, bundle, materialization, selection.Envelope != nil)
+	if err == nil && materialization.interruption != nil {
+		return nil, nil, materialization.interruption
+	}
 	return plan, resolved, err
 }
 
@@ -181,8 +186,8 @@ func (e *Executor) loadCaptured(ctx context.Context, capture *NativePlanCapture,
 	materialization := newNativePlanMaterialization(ctx)
 	materialization.validation = validation
 	all, err := loadWorkflowClosure(ref, func(ref string) (ResolvedRef, error) {
-		if ctx.Err() != nil {
-			return ResolvedRef{}, fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return ResolvedRef{}, err
 		}
 		canonical, err := CanonicalLocalRef(ref)
 		return ResolvedRef{Canonical: canonical}, err
@@ -202,12 +207,12 @@ func (e *Executor) loadCaptured(ctx context.Context, capture *NativePlanCapture,
 		// ordinary lifecycle expander can normalize/copy named mutable data.
 		for _, id := range nativePlanKeys(w.Jobs) {
 			for _, step := range lifecycleSteps(w.Jobs[id].Steps) {
-				if ctx.Err() != nil {
-					return nil, fmt.Errorf("canceled")
+				if err := ctx.Err(); err != nil {
+					return nil, err
 				}
 				weight, reason := materialization.outputWeight(w, step.With["output"])
 				if reason != "" {
-					return nil, fmt.Errorf("%s", reason)
+					return nil, materialization.failure(reason)
 				}
 				materialization.outputRemaining -= weight
 			}
@@ -215,7 +220,7 @@ func (e *Executor) loadCaptured(ctx context.Context, capture *NativePlanCapture,
 		err = admitAgentDefinitionsFrom(w, func(name string) (*AgentDefinition, error) {
 			definition, reason := nativePlanDefinition(capture.files, resolved.Canonical, name, materialization)
 			if reason != "" {
-				return nil, fmt.Errorf("%s", reason)
+				return nil, materialization.failure(reason)
 			}
 			return definition, nil
 		}, task, output)
@@ -248,4 +253,11 @@ func (c *NativePlanCapture) SourceManifest() *AssetBundle {
 	copy := *c.bundle
 	copy.Entries = append([]AssetEntry(nil), c.bundle.Entries...)
 	return &copy
+}
+
+func nativePlanCaptureError(err error) error {
+	if contextfailure.InterruptionOnly(err) {
+		return err
+	}
+	return fmt.Errorf("invalid_sources")
 }

@@ -34,12 +34,15 @@ type NativePlanSnapshotVerifier struct {
 }
 
 func (c *NativePlanCapture) PrepareSnapshotVerification(ctx context.Context, entry, origin string, bound bool, controls NativePlanStructuralControls) (*NativePlanSnapshotVerifier, error) {
-	if c == nil || ctx.Err() != nil || len(origin) != 32 || !hexID(origin) {
+	if c == nil || len(origin) != 32 || !hexID(origin) {
 		return nil, nativePlanInvalid()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	plan, inputs, err := c.executionInspection(ctx, entry)
 	if err != nil {
-		return nil, nativePlanInvalid()
+		return nil, nativePlanVerificationError(err)
 	}
 	all, sources, err := c.executionProjectionWithInputs(ctx, entry, origin, controls, inputs)
 	if err != nil {
@@ -67,8 +70,11 @@ func (c *NativePlanCapture) PrepareSnapshotVerification(ctx context.Context, ent
 	return &NativePlanSnapshotVerifier{plan: plan, origin: origin, expected: expected, bound: bound, definitions: definitions}, nil
 }
 func (v *NativePlanSnapshotVerifier) Verify(ctx context.Context, run Run, snap Snapshot) error {
-	if v == nil || ctx.Err() != nil || nativeString(snap.Metadata, "origin_run_id") != v.origin || (snap.NativePlan != nil) != v.bound {
+	if v == nil || nativeString(snap.Metadata, "origin_run_id") != v.origin || (snap.NativePlan != nil) != v.bound {
 		return nativePlanInvalid()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ids := make([]string, len(v.plan.calls))
 	var occurrence *nativePlanInvocation
@@ -160,19 +166,22 @@ func (c *NativePlanCapture) executionProjection(ctx context.Context, entry, orig
 }
 
 func (c *NativePlanCapture) executionProjectionWithInputs(ctx context.Context, entry, origin string, controls NativePlanStructuralControls, inputs map[string]any) (map[string]*Workflow, map[string]*SkillSource, error) {
-	if c == nil || ctx.Err() != nil || controls.Task == nil || controls.Output == nil || controls.Skill == nil {
+	if c == nil || controls.Task == nil || controls.Output == nil || controls.Skill == nil {
 		return nil, nil, nativePlanInvalid()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	all, err := (&Executor{}).loadCaptured(ctx, c, entry, controls.Task, controls.Output)
 	if err != nil {
-		return nil, nil, nativePlanInvalid()
+		return nil, nil, nativePlanVerificationError(err)
 	}
 	if nativePlanCredentialMaterial(inputs) {
 		return nil, nil, nativePlanInvalid()
 	}
 	sources, err := capturedOwnedPlanSkills(ctx, all[entry], inputs, c.sources, c.selection)
 	if err != nil {
-		return nil, nil, nativePlanInvalid()
+		return nil, nil, nativePlanVerificationError(err)
 	}
 	projections := newNativePlanSkillProjections()
 	bindings := &NativePlanSkillBindings{}
@@ -207,15 +216,21 @@ func (c *NativePlanCapture) executionProjectionWithInputs(ctx context.Context, e
 		}
 		assets := actionHash(binding.Assets)
 		plan, err = controls.Skill(plan)
-		if err != nil || plan == nil || actionHash(plan.Binding.Assets) != assets {
+		if err != nil {
+			return step, nativePlanVerificationError(err)
+		}
+		if plan == nil || actionHash(plan.Binding.Assets) != assets {
 			return step, nativePlanInvalid()
 		}
 		plan.ID = skillPlanID(plan)
 		step.With["workspace"], step.With["model"], step.Skill = plan.Workspace, plan.Model, plan
 		return step, nil
 	})
-	if err != nil || ctx.Err() != nil {
-		return nil, nil, nativePlanInvalid()
+	if err != nil {
+		return nil, nil, nativePlanVerificationError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	return all, sources, nil
 }

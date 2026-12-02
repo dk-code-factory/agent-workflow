@@ -99,6 +99,14 @@ repeat iterations. Implementation, schema, effect, binding, or evidence drift
 requires a new run. Integrity and durability failures block dependents and cannot
 be suppressed by step/job `continue-on-error` or explicit dependency conditions.
 
+Cancellation or deadline expiry during read-only binding, checkpoint or retained
+native-plan verification preserves the interruption. It does not establish
+evidence drift or require a new run on its own. This exemption applies only
+when every error cause is cancellation or a deadline; a joined contract,
+binding, storage or integrity failure still requires attention. Once a mutation
+handler starts, interruption continues to leave its effect uncertain and never
+authorizes resending it without reconciliation.
+
 Interrupted `read_only` actions may rerun on explicit resume. An
 `external_mutation` may have taken effect even when its handler returns an error
 or its completion commit fails. A mutation without a reconciliation hook remains

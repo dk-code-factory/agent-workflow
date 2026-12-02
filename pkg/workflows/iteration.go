@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 	"github.com/dk-code-factory/agent-workflow/pkg/operational"
 )
 
@@ -63,7 +64,7 @@ func (e *Executor) iterationEvidence(ctx context.Context, req RunRequest) error 
 	if err := j.CheckIteration(ctx); err != nil {
 		// Cancellation stops verification without proving evidence drift.
 		// Independent joined failures still retain the integrity guard below.
-		if cancellationOnly(err) {
+		if contextfailure.InterruptionOnly(err) {
 			return err
 		}
 		return fmt.Errorf("%w: %v", ErrActionIntegrity, err)
@@ -74,7 +75,7 @@ func (e *Executor) iterationEvidence(ctx context.Context, req RunRequest) error 
 	}
 	if e.Ready != nil {
 		if err := e.Ready(ctx); err != nil {
-			if cancellationOnly(err) {
+			if contextfailure.InterruptionOnly(err) {
 				return err
 			}
 			return fmt.Errorf("%w: %v", operational.ErrUnavailable, err)
@@ -637,7 +638,7 @@ func (e *Executor) guardIterationRetry(ctx context.Context, last IterationItemRe
 					generation = fence.generation
 				}
 				if _, err = e.reconcileAction(ctx, j, &r, generation); err != nil {
-					if cancellationOnly(err) {
+					if contextfailure.InterruptionOnly(err) {
 						return err
 					}
 					err = fmt.Errorf("%w: %v", ErrActionIntegrity, err)

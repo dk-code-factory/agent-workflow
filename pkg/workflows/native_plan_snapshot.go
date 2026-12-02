@@ -102,8 +102,11 @@ func (b *nativeSnapshotBuilder) text(s string) (string, error) {
 	}
 	// JSON escaping costs at most six bytes per input byte, plus table framing.
 	cost := int64(len(s))*6 + 128
-	if b.ctx.Err() != nil || cost > b.remaining {
+	if cost > b.remaining {
 		return "", nativeSnapshotLimit()
+	}
+	if err := b.ctx.Err(); err != nil {
+		return "", err
 	}
 	b.remaining -= cost
 	id := nativeSnapshotID([]byte(s))
@@ -116,8 +119,11 @@ func (b *nativeSnapshotBuilder) agent(d *AgentDefinition) (string, error) {
 		return "", nil
 	}
 	b.references++
-	if b.references > maxNativeSnapshotReferences || b.ctx.Err() != nil {
+	if b.references > maxNativeSnapshotReferences {
 		return "", nativeSnapshotLimit()
+	}
+	if err := b.ctx.Err(); err != nil {
+		return "", err
 	}
 	if id, ok := b.agents[d]; ok {
 		return id, nil
@@ -158,8 +164,11 @@ func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotSt
 	}
 	out := make([]nativeSnapshotStep, 0, len(src))
 	for _, s := range src {
-		if b.ctx.Err() != nil || b.remaining < 512 {
+		if b.remaining < 512 {
 			return nil, nativeSnapshotLimit()
+		}
+		if err := b.ctx.Err(); err != nil {
+			return nil, err
 		}
 		b.remaining -= 512
 		n := nativeSnapshotStep{Step: s}
@@ -269,8 +278,11 @@ func compactNativeDefinitions(ctx context.Context, all map[string]*Workflow) (*n
 	// Account for the actual compact graph, including all non-definition values,
 	// before the first JSON encoder can allocate its output buffer.
 	remaining := int64(maxNativeSnapshotBytes)
-	if ctx.Err() != nil || !nativeSnapshotWeight(reflect.ValueOf(b.data), &remaining, 0) {
+	if !nativeSnapshotWeight(reflect.ValueOf(b.data), &remaining, 0) {
 		return nil, nativeSnapshotLimit()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return &b.data, nil
 }

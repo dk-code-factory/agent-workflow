@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
 
 func nativePlanKeys[T any](values map[string]T) []string {
@@ -21,8 +23,8 @@ func nativePlanKeys[T any](values map[string]T) []string {
 // job.Uses. They are never joined relative to the calling workflow directory.
 func nativePlanClosure(ctx context.Context, files map[string][]byte, entry string, validation *nativePlanValidation) (map[string]*Workflow, error) {
 	all, err := loadWorkflowClosure(entry, func(ref string) (ResolvedRef, error) {
-		if ctx.Err() != nil {
-			return ResolvedRef{}, fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return ResolvedRef{}, err
 		}
 		canonical, err := CanonicalLocalRef(ref)
 		if err != nil {
@@ -39,8 +41,8 @@ func nativePlanClosure(ctx context.Context, files map[string][]byte, entry strin
 			return nil, fmt.Errorf("invalid_workflow")
 		}
 		if err := validateWorkflow(w, validation.schemas, validation.step, validation.protocol, validation.references, nativePlanKeys(w.Jobs)); err != nil {
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("canceled")
+			if contextfailure.InterruptionOnly(err) {
+				return nil, err
 			}
 			if errors.Is(err, errNativePlanMaterializationLimit) {
 				return nil, errNativePlanMaterializationLimit
@@ -179,8 +181,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 	budget := MaxHelperFiles
 	var calls func(string, string, int, string, map[string]any, map[string]any) error
 	calls = func(ref, ancestry string, parent int, jobID string, inputs, supplied map[string]any) error {
-		if ctx.Err() != nil {
-			return fmt.Errorf("canceled")
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		budget--
 		if budget < 0 {
@@ -207,8 +209,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 				if budget < 0 {
 					return fmt.Errorf("occurrence_limit")
 				}
-				if ctx.Err() != nil {
-					return fmt.Errorf("canceled")
+				if err := ctx.Err(); err != nil {
+					return err
 				}
 				position := fmt.Sprintf("%s/%d", prefix, i+1)
 				reason := bindingReason
@@ -329,8 +331,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					err = fmt.Errorf("unresolved_occurrence_inputs")
 				}
 				if err != nil {
-					if ctx.Err() != nil {
-						return fmt.Errorf("canceled")
+					if contextfailure.InterruptionOnly(err) {
+						return err
 					}
 					reason := "unresolved_occurrence_inputs"
 					if errors.Is(err, errNativePlanInputMaterializationLimit) {
@@ -360,8 +362,8 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 	if err := calls(entry, entry, -1, "", entryInputs, suppliedInputs); err != nil {
 		return nil, err
 	}
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("canceled")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
