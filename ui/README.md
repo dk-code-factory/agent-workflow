@@ -266,6 +266,10 @@ checks. `Required` waits for Chromium in regular CI; `Pre-release Required` wait
 for preparation, all three browsers and the full native/runtime suite before
 release builds and publication.
 
+Both workflows use the shared `.github/actions/ui-checks` action. Its default
+`full` mode prepares and tests Chromium in CI; pre-release uses `prepare` in
+workflow validation and `browser` in each dependent browser job.
+
 To reproduce the prepared browser path locally, run `npm run build`,
 `npm run test:consumers`, and `npm run build:browser` in `ui`, then run
 `WORKFLOW_UI_PREBUILT=1 npm run test:browser`. Ordinary development and
@@ -322,7 +326,8 @@ Browser selection is conservative:
 - UF/spec changes select those flows; shared helper or fixture changes select
   their affected flows.
 - UI source, styles, playground, examples, dependencies, and browser/build/gate
-  configuration (including both CI and pre-release workflows) select all flows.
+  configuration (including both CI and pre-release workflows and their shared
+  `.github/actions/ui-checks` action) select all flows.
 - Unrelated changes still check all mappings but start no browser.
 
 The local run uses Chromium, two workers, no retries, and automatic waiting.

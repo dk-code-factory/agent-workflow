@@ -101,8 +101,8 @@ test('implementation, styles, examples, dependencies and browser configuration s
     f.put(file, 'changed'); assert.deepEqual(f.check().selected, ['UF-01', 'UF-02']); rmSync(path.join(f.root, file));
   }
 });
-test('pre-release browser workflow additions, edits and removals select every flow', t => {
-  const f = fixture(t); const file = '.github/workflows/pre-release.yml';
+for (const file of ['.github/workflows/pre-release.yml', '.github/actions/ui-checks/action.yml']) test(`${file} additions, edits and removals select every flow`, t => {
+  const f = fixture(t);
   f.put(file, 'name: Pre-release\non: {workflow_dispatch: null}\n');
   assert.deepEqual(f.check().findings, []); assert.deepEqual(f.check().selected, ['UF-01', 'UF-02']);
   git(f.root, 'add', '.'); git(f.root, 'commit', '-qm', 'pre-release workflow');
