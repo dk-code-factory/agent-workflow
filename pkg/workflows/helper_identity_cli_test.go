@@ -19,6 +19,12 @@ import (
 // This fixture builds and runs the stock CLI/controller. Only the container API
 // is scripted; there is no consumer Go Store/Boundary/Factory integration.
 func TestHelperCurrentRunStockInstalledCLI(t *testing.T) {
+	const cliTimeout = 30 * time.Second
+	const observationTimeout = 15 * time.Second
+	const cleanupTimeout = 5 * time.Second
+	// Start, observing the actual helper, and original lookup share one
+	// publication window. The helper consumes this same absolute deadline.
+	const reservationWindow = cliTimeout + observationTimeout + cliTimeout
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +41,9 @@ func TestHelperCurrentRunStockInstalledCLI(t *testing.T) {
 	for _, host := range []string{"codex", "claude"} {
 		t.Run(host, func(t *testing.T) {
 			e, _, docker := containerExecutor(t)
+			// The normal fake command's 15s limit must not preempt a valid
+			// publication window. This remains inside the real 5m hook bound.
+			docker.commandTimeout = reservationWindow + cleanupTimeout
 			// Guardian bytes remain the ordinary deterministic fake-runtime fixture.
 			if err := os.CopyFS(filepath.Join(binDir, "guardians"), os.DirFS(e.ContainerGuardianDirectory)); err != nil && host == "codex" {
 				t.Fatal(err)
@@ -95,10 +104,8 @@ jobs:
 			put(source, "workflows/helper.py", currentRunCLIHelper)
 			put(source, "host/main.py", currentRunCLIDispatcher)
 			t.Setenv("AGENT_WORKFLOW_DISPATCH_PYTHON", python)
-			runCLI := func(args ...string) ([]byte, error) {
+			invokeCLI := func(ctx context.Context, args ...string) ([]byte, error) {
 				t.Helper()
-				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-				defer cancel()
 				cmd := exec.CommandContext(ctx, binary, args...)
 				cmd.Dir = workspace
 				var stderr bytes.Buffer
@@ -108,6 +115,12 @@ jobs:
 					return out, fmt.Errorf("%w: %s", err, &stderr)
 				}
 				return out, nil
+			}
+			runCLI := func(args ...string) ([]byte, error) {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), cliTimeout)
+				defer cancel()
+				return invokeCLI(ctx, args...)
 			}
 			output := filepath.Join(t.TempDir(), "built")
 			if out, err := runCLI("plugin", "build", "--target", host, "--output", output, source); err != nil {
@@ -140,7 +153,7 @@ jobs:
 				stop()
 				select {
 				case <-done:
-				case <-time.After(5 * time.Second):
+				case <-time.After(cleanupTimeout):
 					t.Error("stock controller did not join")
 				}
 				if t.Failed() {
@@ -149,7 +162,7 @@ jobs:
 			})
 			await := func(name string, ready func() bool) {
 				t.Helper()
-				deadline := time.Now().Add(15 * time.Second)
+				deadline := time.Now().Add(observationTimeout)
 				for time.Now().Before(deadline) {
 					if ready() {
 						return
@@ -164,15 +177,28 @@ jobs:
 				t.Fatalf("timed out waiting for %s", name)
 			}
 			await("controller readiness", func() bool { _, err := runCLI("list", "--workspace", workspace); return err == nil })
+			var reservationDeadline time.Time
 			dispatch := func(operation, requestID string) ([]byte, error) {
 				t.Helper()
 				put(workspace, "request.json", `{}`)
 				put(workspace, "phase.json", `{"operation":"`+operation+`"}`)
-				return runCLI("plugin", "dispatch", "--plugin-root", root, "--workspace", workspace, "--request-id", requestID, "--request-file", filepath.Join(workspace, "request.json"), "check")
+				args := []string{"plugin", "dispatch", "--plugin-root", root, "--workspace", workspace, "--request-id", requestID, "--request-file", filepath.Join(workspace, "request.json"), "check"}
+				if operation == "lookup" {
+					// A delayed lookup cannot outlive the helper's shared
+					// deadline even when the individual CLI budget remains.
+					ctx, cancel := context.WithTimeout(t.Context(), cliTimeout)
+					defer cancel()
+					ctx, finish := context.WithDeadline(ctx, reservationDeadline)
+					defer finish()
+					return invokeCLI(ctx, args...)
+				}
+				return runCLI(args...)
 			}
 			if out, err := dispatch("inspect", "original"); err != nil {
 				t.Fatalf("inspect %v %s", err, out)
 			}
+			reservationDeadline = time.Now().Add(reservationWindow)
+			put(workspace, "reservation-deadline.json", fmt.Sprintf(`{"unix_nano":%d}`, reservationDeadline.UnixNano()))
 			if out, err := dispatch("lost-start", "original"); err == nil || !strings.Contains(err.Error(), "scripted original start acknowledgement lost") {
 				t.Fatalf("expected scripted lost acknowledgement, got %v: %s", err, out)
 			}
@@ -303,10 +329,13 @@ if identity['version']!=1 or identity['phase']!=phase:raise RuntimeError('curren
 action=identity['original_action']
 if (action['workflow'],action['job_id'],action['step_id'])!=('workflows/main.yml','check','helper'):raise RuntimeError('current action mapping differs')
 if phase=='bindings':(workspace/'observed.json').write_text(json.dumps(identity))
-for attempt in range(600):
+deadline=json.loads((workspace/'reservation-deadline.json').read_text())['unix_nano']
+while True:
     try:reservation=json.loads((workspace/'reservation.json').read_text());break
-    except (FileNotFoundError,json.JSONDecodeError):time.sleep(.02)
-else:raise RuntimeError('original reservation remains unavailable')
+    except (FileNotFoundError,json.JSONDecodeError):
+        remaining=(deadline-time.time_ns())/1_000_000_000
+        if remaining<=0:raise RuntimeError('original reservation remains unavailable') from None
+        time.sleep(min(.02,remaining))
 if (identity['root_run_id']!=reservation['run_id'] or identity['native_plan_identity']!=reservation['expected_identity'] or identity['package']!=reservation['package'] or identity['provenance']!=reservation['provenance']):
     (workspace/'foreign-held').write_text('held before consumer writes')
     raise RuntimeError('current invocation differs from original reservation')
