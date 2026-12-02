@@ -1,4 +1,5 @@
-"""Owned, disposable runtime services for release failure scenarios only."""
+"""Owned, disposable runtime services and provider-free startup checks."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -33,15 +34,14 @@ def control(path, action):
         return
     if action != 'start':
         raise ValueError('unknown runtime action')
-    log = (root / 'service.log').open('ab')
-    process = subprocess.Popen(spec['command'], env={k:v for k,v in env.items() if k not in ['CONTAINER_HOST','DOCKER_HOST']}, stdout=log, stderr=log, start_new_session=True)
-    log.close()
+    with (root / 'service.log').open('ab') as log:
+        process = subprocess.Popen(spec['command'], env={k:v for k,v in env.items() if k not in ['CONTAINER_HOST','DOCKER_HOST']}, stdout=log, stderr=log, start_new_session=True)
     spec['pid'] = process.pid
     path.write_text(json.dumps(spec))
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise ValueError('disposable runtime service failed to start')
+            raise ValueError(spec['runtime'] + ' disposable runtime service failed to start')
         if spec['runtime'] == 'docker' and (root / 'service.pid').exists() and (root / 'api.sock').exists():
             spec['pid'] = int((root / 'service.pid').read_text())
             path.write_text(json.dumps(spec))
@@ -62,17 +62,32 @@ class DisposableRuntime:
         self.runtime = runtime
         self.root = Path(tempfile.mkdtemp(prefix='runtime-' + runtime + '-', dir=state)) if runtime else None
         self.control = None
+        self.bridge = 'awe2e' + self.root.name[-6:] if runtime == 'docker' else None
+        self.bridge_owned = False
 
     def __enter__(self):
         if not self.runtime:
             return self
+        try:
+            return self._start()
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
+
+    def _start(self):
         root = self.root
         if self.runtime == 'docker':
             endpoint = 'unix://' + str(root / 'api.sock')
             (root / 'daemon.json').write_text('{}')
+            # --bridge selects a user-managed bridge. Docker rejects combining
+            # it with --bip, so create and address our bridge before startup.
+            subprocess.run(['sudo', 'ip', 'link', 'add', 'name', self.bridge, 'type', 'bridge'], check=True, capture_output=True)
+            self.bridge_owned = True
+            subprocess.run(['sudo', 'ip', 'address', 'add', '172.29.0.1/24', 'dev', self.bridge], check=True, capture_output=True)
+            subprocess.run(['sudo', 'ip', 'link', 'set', 'dev', self.bridge, 'up'], check=True, capture_output=True)
             command = ['sudo', shutil.which('dockerd'), '--config-file', str(root / 'daemon.json'), '--data-root', str(root / 'data'), '--exec-root', str(root / 'exec'),
-                       '--pidfile', str(root / 'service.pid'), '--host', endpoint, '--bridge', 'awe2e' + root.name[-6:],
-                       '--bip', '172.29.0.1/24', '--default-address-pool', 'base=172.28.0.0/16,size=24']
+                       '--pidfile', str(root / 'service.pid'), '--host', endpoint, '--bridge', self.bridge,
+                       '--default-address-pool', 'base=172.28.0.0/16,size=24']
             selected = {'DOCKER_HOST': endpoint}
         else:
             if os.getuid() == 0:
@@ -90,19 +105,53 @@ class DisposableRuntime:
         # Paths are serialized with repr, never interpolated into shell code.
         self.control.write_text('#!' + sys.executable + '\nimport sys\nsys.path.insert(0, ' + repr(str(Path(__file__).parent)) + ')\nfrom release_runtime import control\nfrom pathlib import Path\ncontrol(Path(' + repr(str(spec)) + '), sys.argv[1])\n')
         self.control.chmod(0o700)
-        try:
-            control(spec, 'start')
-        except BaseException:
-            self.__exit__(None, None, None)
-            raise
+        control(spec, 'start')
         return self
 
     def __exit__(self, *args):
         if not self.root:
             return
-        control(self.root / 'service.json', 'stop')
-        if self.runtime == 'docker':
-            bridge = 'awe2e' + self.root.name[-6:]
-            subprocess.run(['sudo', 'ip', 'link', 'delete', bridge], capture_output=True)
-        # Each service has exclusive storage, so release it before the next row.
-        subprocess.run(['sudo', 'rm', '-rf', '--', str(self.root)], check=True, capture_output=True)
+        try:
+            spec = self.root / 'service.json'
+            if spec.exists():
+                control(spec, 'stop')
+            # Keep the bridge and storage if shutdown failed: the daemon may
+            # still be using them. Only a successful create grants ownership.
+            if self.bridge_owned:
+                subprocess.run(['sudo', 'ip', 'link', 'delete', self.bridge], check=True, capture_output=True)
+                self.bridge_owned = False
+            # Each service has exclusive storage, so release it before the next row.
+            subprocess.run(['sudo', 'rm', '-rf', '--', str(self.root)], check=True, capture_output=True)
+        except BaseException as cleanup_error:
+            if len(args) > 1 and args[1] is not None:
+                args[1].add_note('Disposable runtime cleanup failed: ' + str(cleanup_error))
+            else:
+                raise
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Check disposable runtime startup without images, containers, or providers.')
+    parser.add_argument('--check', nargs='+', choices=['docker', 'podman'], required=True)
+    args = parser.parse_args(argv)
+    # tempfile honors TMPDIR; GitHub runners also provide RUNNER_TEMP.
+    parent = os.environ.get('TMPDIR') or os.environ.get('RUNNER_TEMP')
+    environment = {k:v for k,v in os.environ.items() if k in ['PATH','HOME','USER','LOGNAME','XDG_RUNTIME_DIR','LANG']}
+    state = Path(tempfile.mkdtemp(prefix='runtime-startup-check-', dir=parent))
+    try:
+        for name in args.check:
+            with DisposableRuntime(state, name, environment) as fixture:
+                subprocess.run([name, 'info'], env=fixture.environment, check=True, capture_output=True, timeout=15)
+                spec = fixture.root / 'service.json'
+                control(spec, 'stop')
+                control(spec, 'start')
+                subprocess.run([name, 'info'], env=fixture.environment, check=True, capture_output=True, timeout=15)
+            print(name + ': start/info/stop/restart/info/stop OK', flush=True)
+    finally:
+        # A failed shutdown must retain the service's files as well as its
+        # bridge. Successful fixture cleanup leaves only this empty directory.
+        if not any(state.iterdir()):
+            state.rmdir()
+
+
+if __name__ == '__main__':
+    main()

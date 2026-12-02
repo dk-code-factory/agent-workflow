@@ -19,6 +19,230 @@ from test_release import module
 environments = module('release-environments')
 gate = module('validate-release')
 
+
+class FakeRuntimeHost:
+    """Model only fixture-owned links, daemon PIDs, and daemon firewall state."""
+    def __init__(self, root):
+        self.root = root
+        self.bridges = {}
+        self.processes = {}
+        self.firewall = set()
+        self.calls = []
+        self.fail = None
+        self.next_pid = 200
+
+    def path(self, value):
+        value = str(value)
+        return self.root / value.lstrip('/') if value.startswith('/proc/') else Path(value)
+
+    def run(self, command, **kwargs):
+        self.calls.append(command)
+        if command[:4] == ['sudo', 'ip', 'link', 'add']:
+            bridge = command[5]
+            if bridge in self.bridges:
+                raise subprocess.CalledProcessError(2, command)
+            self.bridges[bridge] = {'address': None, 'up': False}
+        elif command[:4] == ['sudo', 'ip', 'address', 'add']:
+            if self.fail == 'address':
+                raise subprocess.CalledProcessError(2, command)
+            self.bridges[command[-1]]['address'] = command[4]
+        elif command[:4] == ['sudo', 'ip', 'link', 'set']:
+            if self.fail == 'up':
+                raise subprocess.CalledProcessError(2, command)
+            self.bridges[command[5]]['up'] = True
+        elif command[:4] == ['sudo', 'ip', 'link', 'delete']:
+            bridge = command[-1]
+            if any(p['running'] and p['bridge'] == bridge for p in self.processes.values()):
+                raise AssertionError('bridge deleted before daemon shutdown')
+            del self.bridges[bridge]
+        elif command[:3] == ['sudo', 'kill', '-TERM']:
+            if self.fail == 'stop':
+                raise subprocess.CalledProcessError(1, command)
+            pid = int(command[-1])
+            self.processes[pid]['running'] = False
+            self.firewall.discard(pid)
+            self.path('/proc/' + str(pid) + '/cmdline').unlink()
+        elif command == ['docker', 'info']:
+            endpoint = kwargs['env']['DOCKER_HOST']
+            ready = any(p['running'] and p['endpoint'] == endpoint for p in self.processes.values())
+            return subprocess.CompletedProcess(command, 0 if ready else 1)
+        return subprocess.CompletedProcess(command, 0)
+
+    def popen(self, command, **kwargs):
+        self.calls.append(command)
+        if '--bridge' in command and '--bip' in command:
+            raise AssertionError('Docker rejects --bridge with --bip')
+        bridge = command[command.index('--bridge') + 1]
+        if self.bridges[bridge] != {'address': '172.29.0.1/24', 'up': True}:
+            raise AssertionError('bridge was not configured before daemon startup')
+        pid = self.next_pid
+        self.next_pid += 1
+        pidfile = Path(command[command.index('--pidfile') + 1])
+        endpoint = command[command.index('--host') + 1]
+        pidfile.write_text(str(pid))
+        Path(endpoint.removeprefix('unix://')).touch()
+        cmdline = self.path('/proc/' + str(pid) + '/cmdline')
+        cmdline.parent.mkdir(parents=True)
+        cmdline.write_bytes(('dockerd\0' + str(pidfile.parent)).encode())
+        self.processes[pid] = {'running': self.fail != 'start', 'bridge': bridge, 'endpoint': endpoint}
+        if self.fail != 'start':
+            self.firewall.add(pid)
+        else:
+            cmdline.unlink()
+        host = self
+        class Process:
+            def poll(self):
+                return None if host.processes[pid]['running'] else 1
+        process = Process()
+        process.pid = pid
+        return process
+
+
+class RuntimeStartupTests(unittest.TestCase):
+    def fake_host(self, directory):
+        import contextlib
+        host = FakeRuntimeHost(Path(directory))
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(runtime.subprocess, 'run', side_effect=host.run))
+        stack.enter_context(patch.object(runtime.subprocess, 'Popen', side_effect=host.popen))
+        stack.enter_context(patch.object(runtime.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name))
+        stack.enter_context(patch.object(runtime, 'Path', side_effect=host.path))
+        return host, stack
+
+    def test_owned_bridge_survives_stop_restart_and_is_deleted_after_shutdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            with patches:
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                with fixture:
+                    spec = fixture.root / 'service.json'
+                    command = json.loads(spec.read_text())['command']
+                    self.assertNotIn('--bip', command)
+                    self.assertEqual(command[command.index('--bridge') + 1], fixture.bridge)
+                    marker = fixture.root / 'persisted-data'
+                    marker.write_text('owned storage')
+                    runtime.control(spec, 'stop')
+                    self.assertIn(fixture.bridge, host.bridges)
+                    self.assertFalse(host.firewall)
+                    runtime.control(spec, 'start')
+                    self.assertEqual(marker.read_text(), 'owned storage')
+                    self.assertEqual(len(host.firewall), 1)
+                self.assertFalse(host.bridges)
+                self.assertFalse(host.firewall)
+                self.assertEqual(sum(c[:4] == ['sudo', 'ip', 'link', 'add'] for c in host.calls), 1)
+                self.assertEqual(sum(c[:4] == ['sudo', 'ip', 'link', 'delete'] for c in host.calls), 1)
+
+    def test_failed_creation_preserves_existing_bridge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            with patches:
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                host.bridges[fixture.bridge] = {'address': 'unrelated', 'up': True}
+                with self.assertRaises(subprocess.CalledProcessError):
+                    fixture.__enter__()
+                self.assertEqual(host.bridges[fixture.bridge], {'address': 'unrelated', 'up': True})
+                self.assertFalse(any(c[:4] == ['sudo', 'ip', 'link', 'delete'] for c in host.calls))
+                self.assertFalse(host.processes)
+
+    def test_partial_setup_releases_only_owned_bridge(self):
+        for failure in ['address', 'up', 'start']:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                host, patches = self.fake_host(directory)
+                host.fail = failure
+                host.bridges['unrelated'] = {'address': 'unrelated', 'up': True}
+                with patches:
+                    fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                    with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                        fixture.__enter__()
+                    self.assertEqual(set(host.bridges), {'unrelated'})
+                    self.assertFalse(host.firewall)
+
+    def test_cleanup_failure_preserves_primary_error_and_live_resources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            with patches:
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                primary = ValueError('body failed')
+                with self.assertRaises(ValueError) as raised:
+                    with fixture:
+                        host.fail = 'stop'
+                        raise primary
+                self.assertIs(raised.exception, primary)
+                self.assertIn('cleanup failed', primary.__notes__[0])
+                self.assertIn(fixture.bridge, host.bridges)
+                self.assertTrue(host.firewall)
+                self.assertFalse(any(c[:3] == ['sudo', 'rm', '-rf'] for c in host.calls))
+                host.fail = None
+                fixture.__exit__(None, None, None)
+
+    def test_partial_setup_cleanup_failure_preserves_setup_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host, patches = self.fake_host(directory)
+            primary = ValueError('address setup failed')
+            def run(command, **kwargs):
+                if command[:4] == ['sudo', 'ip', 'address', 'add']:
+                    raise primary
+                if command[:4] == ['sudo', 'ip', 'link', 'delete']:
+                    raise ValueError('bridge cleanup failed')
+                return host.run(command, **kwargs)
+            with patches, patch.object(runtime.subprocess, 'run', side_effect=run):
+                fixture = runtime.DisposableRuntime(Path(directory), 'docker', {})
+                with self.assertRaises(ValueError) as raised:
+                    fixture.__enter__()
+                self.assertIs(raised.exception, primary)
+                self.assertIn('bridge cleanup failed', primary.__notes__[0])
+                self.assertTrue(fixture.bridge_owned)
+                self.assertFalse(host.processes)
+
+    def test_cli_checks_only_info_and_lifecycle_for_each_runtime(self):
+        calls = []
+        class Fixture:
+            def __init__(self, state, name, environment):
+                self.root = state / name
+                self.environment = {'PRIVATE_RUNTIME': name}
+                self.name = name
+            def __enter__(self):
+                calls.append((self.name, 'start'))
+                return self
+            def __exit__(self, *args):
+                calls.append((self.name, 'stop'))
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {'TMPDIR': directory, 'RUNNER_TEMP': '/unused-runner-temp'}), \
+             patch.object(runtime, 'DisposableRuntime', Fixture), \
+             patch.object(runtime, 'control', side_effect=lambda p, a: calls.append((p.parent.name, a))), \
+             patch.object(runtime.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+             patch('sys.stdout', new_callable=io.StringIO) as output:
+            runtime.main(['--check', 'docker', 'podman'])
+            self.assertEqual(calls, [(name, action) for name in ['docker', 'podman'] for action in ['start', 'stop', 'start', 'stop']])
+            self.assertEqual([c.args[0] for c in run.call_args_list], [['docker', 'info']] * 2 + [['podman', 'info']] * 2)
+            self.assertEqual(output.getvalue().count('start/info/stop/restart/info/stop OK'), 2)
+            self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_cli_preserves_state_if_fixture_shutdown_fails(self):
+        roots = []
+        class Fixture:
+            def __init__(self, state, name, environment):
+                self.root = state / name
+                self.root.mkdir()
+                self.environment = {}
+                roots.append(self.root)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                raise ValueError('owned runtime did not stop')
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {'RUNNER_TEMP': directory}), \
+             patch.object(runtime, 'DisposableRuntime', Fixture), \
+             patch.object(runtime, 'control'), \
+             patch.object(runtime.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            with patch.dict(os.environ):
+                os.environ.pop('TMPDIR', None)
+                with self.assertRaisesRegex(ValueError, 'owned runtime did not stop'):
+                    runtime.main(['--check', 'docker'])
+            self.assertEqual(roots[0].parent.parent, Path(directory))
+            self.assertTrue(roots[0].is_dir())
+
+
 class CertificationTests(unittest.TestCase):
     def setUp(self):
         self.policy = json.loads((e2e.ROOT / 'release/policy.json').read_text())
