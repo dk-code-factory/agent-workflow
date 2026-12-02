@@ -35,7 +35,7 @@ A stable version-tag push follows this order:
    pin the verified report, publish the tested artifacts, and verify the release.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
-invoke live conformance. PR/main CI runs `make test-native check build`,
+invoke live conformance. PR/main CI runs `make ci-native-check`,
 with the complete workflow package distributed across four jobs and PR-fix
 across six jobs. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
@@ -82,6 +82,9 @@ checks and binary builds in a bounded Make pool after dependency lock admission.
 `CI_CHECK_JOBS` controls the concurrent Make recipes (default two); `TEST_JOBS`
 continues to bound the supporting test processes. Every stage must succeed, and
 Make waits for running recipes even when another stage fails.
+The pool runs `test-native`, `check-tools` and `build`. The native test suite
+executes the example Python helpers once; standalone `make check` combines
+`check-tools` with `portable-prfix-test` to retain the same helper coverage.
 Python helper tests belong to `go test ./examples/pr-fix`; they run as part of
 that example package, rather than as a prerequisite for core packages.
 Local `make test` and `make test-core` allow successful Go test-result reuse.

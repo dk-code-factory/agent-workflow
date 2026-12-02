@@ -674,7 +674,7 @@ release-tooling-test portable-prfix-test:
 	@:
 go-locks-check:
 	@touch admitted
-test-native check build:
+test-native check-tools build:
 	@./stage.sh $@
 `
 			script := `#!/bin/sh
@@ -707,13 +707,13 @@ test "${FAIL_STAGE:-}" != "$STAGE" || exit 7
 			cmd.Dir = dir
 			cmd.Env = append(makeFixtureEnvironment(), "FAIL_STAGE=")
 			if fail {
-				cmd.Env = append(os.Environ(), "FAIL_STAGE=check")
+				cmd.Env = append(os.Environ(), "FAIL_STAGE=check-tools")
 			}
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != fail {
 				t.Fatalf("failure=%v, error=%v: %s", fail, err, output)
 			}
-			for _, name := range []string{"test-native", "check", "build"} {
+			for _, name := range []string{"test-native", "check-tools", "build"} {
 				if _, err := os.Stat(filepath.Join(dir, "started-"+name)); err != nil {
 					t.Fatalf("stage %s was omitted: %v\n%s", name, err, output)
 				}
@@ -732,5 +732,34 @@ func TestPRFixRecoveryFixturesUseTwoParallelProcesses(t *testing.T) {
 	}
 	if code := r.runTask(t.Context(), task{Package: prfixPackage}, false, ""); code != 0 {
 		t.Fatal(code)
+	}
+}
+
+func TestChecksHaveOneExampleHelperOwner(t *testing.T) {
+	root, err := repositoryRoot(mustWorkingDirectory(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(root, "Makefile")); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"check", "ci-native-check"} {
+		t.Run(target, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-n", "-f", filepath.Join(root, "Makefile"), target)
+			cmd.Dir = root
+			cmd.Env = makeFixtureEnvironment()
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, output)
+			}
+			text := string(output)
+			helpers := strings.Count(text, "go test ./examples/pr-fix")
+			if target == "check" && helpers != 1 {
+				t.Fatalf("standalone helper coverage: %s", text)
+			}
+			if target == "ci-native-check" && (helpers != 0 || strings.Count(text, "go run ./cmd/test-runner --suite native ") != 1) {
+				t.Fatalf("CI must own helpers through exactly one native suite: %s", text)
+			}
+		})
 	}
 }
