@@ -366,12 +366,13 @@ func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, ins
 	if err := decodeRunRecord(b, &r); err != nil {
 		return nil, snap, err
 	}
-	if err := decodeJSONWithNumbers(p, &snap); err != nil {
+	decoded := nativeCheckpointSnapshotDecoder{snapshot: &snap, raw: p}
+	if err := decodeJSONWithNumbers(p, &decoded); err != nil {
 		return nil, snap, err
 	}
 	if nativePlanJSONField(b, "native_plan_owner") || nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
 		retained := nativePlanRunRecord{nativePlanRunJSON: nativePlanRunJSON(r)}
-		if !nativePlanJSONField(b, "native_plan_owner") || nativePlanStrictJSON(b, &retained) != nil || nativePlanStrictJSONDepth(p, &snap, 128) != nil || r.NativePlanSHA == "" || snap.NativePlan == nil {
+		if !nativePlanJSONField(b, "native_plan_owner") || nativePlanStrictJSON(b, &retained) != nil || (!decoded.strict.matches(p) && nativePlanStrictJSONDepth(p, &snap, 128) != nil) || r.NativePlanSHA == "" || snap.NativePlan == nil {
 			return nil, snap, nativePlanInvalid()
 		}
 		r = Run(retained.nativePlanRunJSON)

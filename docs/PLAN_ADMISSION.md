@@ -345,6 +345,31 @@ snapshot encoding and hashes are unchanged. Existing worker records retain their
 own format and the existing limit of 64 total workers per run; this protocol does
 not change aggregate historical-worker loading.
 
+Within one checkpoint decode, successful strict version-2 wire decoding and
+hydration supplies private provenance for those exact snapshot bytes. The later
+strict checkpoint gate reuses that work only when its owned bytes match. Record
+validation still precedes that gate, and canonical record/snapshot comparisons,
+markers and owner/generation/origin checks still follow it. Legacy decoding keeps
+its existing acceptance rules. Every later database read, family member, asset,
+engine comparison and recovery boundary performs its own required verification.
+
+The deterministic differential tests compare decoded values and exact errors
+with the preceding checkpoint and snapshot decoders, including malformed mixed
+record/snapshot inputs, aliases, escaped duplicates, nulls, depth, precise numbers
+and compact-table corruption. To compare the two codec implementations on
+identical prebuilt wire cases, run:
+
+```sh
+GOMAXPROCS=2 go test ./pkg/workflows -run '^$' \
+  -bench '^BenchmarkCheckpointDecoder$' -benchmem -benchtime=200ms -count=5
+```
+
+The cases cover version-1 and version-2 small and repeated 64-step definitions,
+including a 256 KiB run output. The original decoder remains test-only. Compare
+allocation counts and timing ranges across repetitions on the same Go version
+and host; this benchmark establishes no complete-workflow time or provider
+conformance result.
+
 
 ## Explicit orchestration envelope and retained occurrences
 

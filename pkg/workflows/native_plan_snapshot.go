@@ -558,32 +558,70 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire)
 }
 func (s *Snapshot) UnmarshalJSON(raw []byte) error {
+	_, err := s.unmarshalJSON(raw)
+	return err
+}
+
+// nativeSnapshotStrictWire is produced only by the complete strict wire decode
+// and hydration below. The unmarshaler's raw bytes are borrowed only during its
+// callback. The checkpoint wrapper binds them to its owned input while
+// the callback is active, after comparing the complete bytes. This provenance
+// must never be retained across reads or used for a different snapshot.
+type nativeSnapshotStrictWire struct {
+	raw []byte
+}
+
+func (w *nativeSnapshotStrictWire) matches(raw []byte) bool {
+	return w != nil && bytes.Equal(w.raw, raw)
+}
+
+// The wrapper keeps the normal JSON decoder's framing and error behavior while
+// exposing provenance that the public Snapshot unmarshaler intentionally omits.
+type nativeCheckpointSnapshotDecoder struct {
+	snapshot *Snapshot
+	raw      []byte
+	strict   *nativeSnapshotStrictWire
+}
+
+func (d *nativeCheckpointSnapshotDecoder) UnmarshalJSON(raw []byte) error {
+	d.strict = nil
+	strict, err := d.snapshot.unmarshalJSON(raw)
+	if err == nil && strict.matches(d.raw) {
+		// encoding/json may reuse its callback buffer when the outer decoder
+		// checks for trailing values. Keep only the matching owned input.
+		strict.raw = d.raw
+		d.strict = strict
+	}
+	return err
+}
+
+func (s *Snapshot) unmarshalJSON(raw []byte) (*nativeSnapshotStrictWire, error) {
 	var header struct {
 		Version int `json:"version"`
 	}
 	if err := json.Unmarshal(raw, &header); err != nil {
-		return err
+		return nil, err
 	}
 	if header.Version != nativePlanSnapshotVersion {
-		return decodeJSONWithNumbers(raw, (*snapshotJSON)(s))
+		return nil, decodeJSONWithNumbers(raw, (*snapshotJSON)(s))
 	}
 	if len(raw) > maxNativeSnapshotBytes {
-		return nativeSnapshotLimit()
+		return nil, nativeSnapshotLimit()
 	}
 	var wire struct {
 		snapshotJSON
 		Definitions *nativeSnapshotDefinitions `json:"definitions"`
 	}
 	if err := nativePlanStrictJSONDepth(raw, &wire, 128); err != nil {
-		return err
+		return nil, err
 	}
 	defs, err := wire.Definitions.hydrate()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	*s = Snapshot(wire.snapshotJSON)
 	s.Definitions = defs
-	return nil
+	return &nativeSnapshotStrictWire{raw: raw}, nil
 }
 
 func nativeSnapshotHashes(all map[string]*Workflow) (map[string]string, error) {

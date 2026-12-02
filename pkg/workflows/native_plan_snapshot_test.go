@@ -11,7 +11,7 @@ import (
 	"unsafe"
 )
 
-func compactSnapshotFixture(t *testing.T) Snapshot {
+func compactSnapshotFixture(t testing.TB) Snapshot {
 	t.Helper()
 	text := strings.Repeat("definition text ", 4096)
 	definition := &AgentDefinition{Name: "review", Description: "Read", Source: "workflows/review.yaml", Bytes: text, DeveloperInstructions: text, Model: "first", NativePolicy: &NativeTaskPolicy{Mode: "read-only", Provider: "fixture", Profile: "fixture/v1", NativeTools: []string{"Read"}}}
