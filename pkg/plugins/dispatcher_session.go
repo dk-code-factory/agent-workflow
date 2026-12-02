@@ -228,17 +228,24 @@ func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall,
 	if (i.Purpose == "workflow") != enclosing {
 		return nil, fmt.Errorf("dispatcher enclosing and subsidiary operations differ")
 	}
-	if enclosing && call.Operation != "inspect_plan_pure_v1" && !dispatchDigest(i.ExpectedPureIdentity) {
+	pure := call.Operation == "inspect_plan_pure_v1" || call.Operation == "inspect_plan_reuse_v1"
+	if enclosing && !pure && !dispatchDigest(i.ExpectedPureIdentity) {
 		return nil, fmt.Errorf("enclosing workflow requires exact pure plan identity")
 	}
 	if i.Intent.Scope != b.scope {
 		return nil, fmt.Errorf("dispatcher session scope differs")
 	}
-	if err := i.Validate(call.Operation != "inspect_plan" && call.Operation != "inspect_plan_pure_v1"); err != nil {
+	if err := i.Validate(call.Operation != "inspect_plan" && !pure); err != nil {
 		return nil, err
 	}
 	var result any
 	switch call.Operation {
+	case "inspect_plan_reuse_v1":
+		evidence, err := InspectDispatchPlanReuse(ctx, i)
+		if err != nil {
+			return nil, err
+		}
+		result = evidence
 	case "inspect_plan_pure_v1":
 		// Engine-owned capture and evaluation, deliberately independent of
 		// callbacks which may ensure/recover the configured controller.

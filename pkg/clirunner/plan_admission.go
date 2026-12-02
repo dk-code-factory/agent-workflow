@@ -77,6 +77,10 @@ type PlanOccurrenceEvidence struct {
 	Skill            string                      `json:"skill"`
 	CatalogSelection string                      `json:"catalog_selection,omitempty"`
 	SelectedSkill    *PlanSkillEvidence          `json:"selected_skill,omitempty"`
+
+	// Application reuse evidence is separate from exact execution binding.
+	ReuseEvidence       *PlanOccurrenceReuseEvidence `json:"-"`
+	scopedSkillIdentity string                       `json:"-"`
 }
 
 // PlanSkillEvidence exposes structural controls and classified asset identities.
@@ -159,6 +163,9 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	fail := func(code string) PlanAdmissionReport {
 		report.Admitted, report.Bound, report.Identity = false, false, ""
+		for n := range report.Occurrences {
+			report.Occurrences[n].ReuseEvidence = nil
+		}
 		if code == "input_identity_unverified" || code == "source_identity_unverified" {
 			report.ConfigDigest = ""
 			report.Sources = nil
@@ -266,6 +273,8 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	}
 	var roleWorkspace string
 	roleWorkspaceReady := false
+	var reuseRuntime *planReuseRuntimeBase
+	definitionInstructions := make(map[string]string)
 	// Materialization gives every occurrence a separate definition struct but
 	// retains the exact immutable captured source bytes/path. Reuse capture's
 	// raw SHA instead of rehashing large repeated (including rejected) sources.
@@ -344,6 +353,26 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 			if evidence.Status != "pending" {
 				report.Bound = false
 			}
+		}
+		if evidence.Status == "admitted" {
+			if reuseRuntime == nil {
+				base := planReusableRuntime(request, cfg.Agents[cfg.NativeRole()], selected.RuntimeProfile, build, definitionSources)
+				reuseRuntime = &base
+			}
+			// The evaluator parses each immutable captured definition once by
+			// canonical source. Occurrence admission changes model/policy only;
+			// DeveloperInstructions remains that source's resolved string.
+			// The source is a memo key, never part of the relevant digest.
+			instructionIdentity := ""
+			if reuseRuntime.identity != "" {
+				var found bool
+				instructionIdentity, found = definitionInstructions[task.Definition.Source]
+				if !found {
+					instructionIdentity = planReuseDigest(task.Definition.DeveloperInstructions)
+					definitionInstructions[task.Definition.Source] = instructionIdentity
+				}
+			}
+			evidence.ReuseEvidence = planOccurrenceReuse(*reuseRuntime, instructionIdentity, evidence)
 		}
 		report.Occurrences = append(report.Occurrences, evidence)
 	}
@@ -448,6 +477,7 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 			e.Reason = "unsupported_workspace_controls"
 			return e
 		}
+		e.scopedSkillIdentity = planScopedSkillIdentity(admitted)
 		e.Skill, e.Workspace = "selected", admitted.Workspace
 		e.Model, e.Effort = admitted.Model, admitted.Effort
 		e.SelectedSkill = &PlanSkillEvidence{Identity: planDigest(admitted), Binding: admitted.Binding, Profile: admitted.Profile, ArgumentsDigest: planDigest(admitted.Arguments), ChildrenDigest: planDigest(admitted.Children), Resources: append([]string{}, admitted.Resources...), EffectiveTools: append([]string{}, admitted.EffectiveTools...), ResolvedEffort: admitted.ResolvedEffort, ContinuationRequiresEvidence: admitted.ContinuationRequiresEvidence}

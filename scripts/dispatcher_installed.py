@@ -12,6 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'github.com/dk-code-factory/agent-workflow/pkg/controller'
 REQUIRED = (
+    'TestDispatcherInstalledScopedReuseEvidence',
     'TestDispatcherInstalledBoundSessionsResultsAndGates',
     'TestDispatcherInstalledHelperEnvelopeUsesActualController',
     'TestDispatcherInstalledPureConsumerLeavesHaveNoControllerEffects',
@@ -25,6 +26,7 @@ RELATED = (
     'TestDispatcherInstalledEnclosingWorkflowBindingAndRecovery',
 )
 REQUIRED_CHILDREN = {
+    'TestDispatcherInstalledScopedReuseEvidence': ('codex/subsidiary', 'codex/enclosing', 'claude/subsidiary', 'claude/enclosing'),
     'TestDispatcherInstalledEnclosingWorkflowBindingAndRecovery': ('typed-inputs', 'empty-inputs'),
 }
 PATTERN = '^(' + '|'.join(REQUIRED + RELATED) + ')$'
@@ -39,7 +41,7 @@ class FixtureError(RuntimeError):
 
 
 def discover_tests(output):
-    """Require real Go discovery, including all six existing contract cases."""
+    """Require real Go discovery, including every required contract case."""
     names = []
     summary = False
     for line in output.splitlines():

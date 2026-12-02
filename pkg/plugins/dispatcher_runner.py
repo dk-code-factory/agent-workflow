@@ -162,6 +162,9 @@ class Engine:
         return self._call("inspect_run", payload)
 
 
+    def inspect_workflow_reuse_v1(self, *, workflow):
+        return self._call("inspect_workflow_reuse_v1", workflow)
+
     def inspect_workflow_pure_v1(self, *, workflow):
         return self._call("inspect_workflow_pure_v1", workflow)
 
@@ -182,6 +185,9 @@ class Engine:
 
     def inspect_plan(self, *, session):
         return self._call("inspect_plan", session)
+
+    def inspect_plan_reuse_v1(self, *, session):
+        return self._call("inspect_plan_reuse_v1", session)
 
     def inspect_plan_pure_v1(self, *, session):
         return self._call("inspect_plan_pure_v1", session)

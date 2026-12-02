@@ -39,7 +39,7 @@ func installedPurePackage(t *testing.T, target, entry, variant string) string {
 	source := t.TempDir()
 	leaf := filepath.Join("..", "clirunner", "testdata", "captured-consumer")
 	workflow := string(mustReadDispatcherFile(t, filepath.Join(leaf, entry)))
-	if variant == "pending" {
+	if variant == "pending" || variant == "reuse-pending" {
 		workflow = strings.Replace(workflow, "model: ${{ inputs.model }}", "model: ${{ steps.previous.outputs.model }}", 1)
 	}
 	writePackage(t, source, "dispatch-pure", "pure", workflow)
@@ -52,7 +52,11 @@ func installedPurePackage(t *testing.T, target, entry, variant string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := map[string][]byte{"plugin.yaml": raw, "host/main.py": []byte(installedPureDispatcher)}
+	dispatcher := installedPureDispatcher
+	if variant == "reuse" || variant == "reuse-pending" {
+		dispatcher = installedReuseDispatcher
+	}
+	files := map[string][]byte{"plugin.yaml": raw, "host/main.py": []byte(dispatcher)}
 	for _, name := range []string{"agents/configuration.yaml", "validator/configuration-validator.yaml"} {
 		files["workflows/"+name] = mustReadDispatcherFile(t, filepath.Join(leaf, name))
 	}

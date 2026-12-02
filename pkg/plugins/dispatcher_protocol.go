@@ -233,9 +233,9 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 	}
 	var result any
 	switch call.Operation {
-	case "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates":
+	case "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates":
 		return b.handleWorkflow(ctx, call)
-	case "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
+	case "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
 		return b.handleSession(ctx, call)
 	case "package_identity":
 		var req struct {

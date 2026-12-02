@@ -58,7 +58,11 @@ func InspectDispatchPlanPure(ctx context.Context, i DispatchSessionIntent) (*Dis
 		return nil, err
 	}
 	report := clirunner.InspectPlan(ctx, request)
-	if err = CompareDispatchPureIdentity(i, report); err != nil {
+	return dispatchPurePlanProjection(i, request, report)
+}
+
+func dispatchPurePlanProjection(i DispatchSessionIntent, request clirunner.PlanAdmissionRequest, report clirunner.PlanAdmissionReport) (*DispatchPurePlanEvidence, error) {
+	if err := CompareDispatchPureIdentity(i, report); err != nil {
 		return nil, err
 	}
 	p := &DispatchPurePlanEvidence{
