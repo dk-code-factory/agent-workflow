@@ -298,3 +298,138 @@ func TestCommandSchemaFailureRunAndReusableOutcome(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactedStructuredOutputFailureIdentity(t *testing.T) {
+	for _, tc := range []struct{ name, message, secret string }{
+		{"prefix", "invalid command structured output: $.disk is required", "invalid command"},
+		{"property", "invalid command structured output: $.disk-private-token is not allowed", "private-token"},
+	} {
+		for _, retained := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/retained=%v", tc.name, retained), func(t *testing.T) {
+				var schema error = structuredOutputFailure(tc.message)
+				if retained {
+					schema = lifecycleError(StepExecution{Status: RunStatusFailed, Error: tc.message, FailureClass: "schema"})
+				}
+				secrets := map[string]string{"secret": tc.secret}
+				for _, err := range []error{
+					RedactError(schema, secrets),
+					RedactError(fmt.Errorf("step failed: %w", schema), secrets),
+					fmt.Errorf("step failed: %w", RedactError(schema, secrets)),
+					errors.Join(errors.New("ordinary failure"), RedactError(schema, secrets)),
+				} {
+					if strings.Contains(err.Error(), tc.secret) {
+						t.Fatal("secret was not redacted")
+					}
+					if class := FailureClass(err); class != "schema" {
+						t.Fatalf("redacted schema became %s: %v", class, err)
+					}
+					if unsafe := unsafeWorkerFailureClass(err); unsafe != "" {
+						t.Fatalf("redacted schema became unsafe %s: %v", unsafe, err)
+					}
+					for _, independent := range []struct {
+						err    error
+						unsafe string
+					}{
+						{errors.New("403 Forbidden"), "authentication"},
+						{&runtimeexec.StorageError{Err: errors.New("write: no space left on device")}, "storage"},
+						{context.Canceled, "canceled"},
+					} {
+						mixed := RedactError(errors.Join(err, independent.err), secrets)
+						if got := unsafeWorkerFailureClass(mixed); got != independent.unsafe {
+							t.Fatalf("redaction lost independent safety %s: got %s", independent.unsafe, got)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRedactedSchemaRunOutcome(t *testing.T) {
+	for _, tc := range []struct{ name, output, schema, secret string }{
+		{"prefix", "{}", "type: object, required: [disk], properties: {disk: {type: string}}", "invalid command"},
+		{"property", `{"disk-private-token":true}`, "type: object, additionalProperties: false", "private-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fmt.Sprintf("jobs: {task: {steps: [{id: invalid, argv: [fake-output], with: {output: {format: json, schema: {%s}}}}]}}\n", tc.schema)
+			e, store := durableExecutor(t, source, nil)
+			e.Boundary = &failureCommandBoundary{output: map[string]any{"stdout": tc.output}}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Secrets: map[string]string{"secret": tc.secret}})
+			if err == nil || run == nil || run.FailureClass != "schema" || FailureClass(err) != "schema" || unsafeWorkerFailureClass(err) != "" {
+				t.Fatalf("redaction changed schema outcome: %+v %v", run, err)
+			}
+			if strings.Contains(run.Error, tc.secret) || strings.Contains(err.Error(), tc.secret) {
+				t.Fatal("run exposed secret")
+			}
+			saved, _, loadErr := store.Load(ctx, run.ID)
+			if loadErr != nil || saved.FailureClass != "schema" {
+				t.Fatalf("saved redacted schema outcome changed: %+v %v", saved, loadErr)
+			}
+		})
+	}
+}
+
+type failureCommandBoundary struct {
+	boundCommandBoundary
+	failure error
+	output  map[string]any
+}
+
+func (b *failureCommandBoundary) RunCommand(context.Context, CommandRequest) (map[string]any, error) {
+	b.calls++
+	return b.output, b.failure
+}
+
+func TestTypedSafetyRunAndReusableOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		failure       error
+		class, status string
+		identity      error
+	}{
+		{"storage", &runtimeexec.StorageError{Err: errors.New("write: no space left on device")}, "storage", RunStatusFailed, nil},
+		{"cleanup", fmt.Errorf("%w: teardown rejected", process.ErrCleanup), "needs_attention", RunStatusNeedsAttention, process.ErrCleanup},
+		{"prerequisite", fmt.Errorf("%w: unavailable", operational.ErrUnavailable), "prerequisite", RunStatusNeedsAttention, operational.ErrUnavailable},
+		{"integrity", ErrActionIntegrity, "action_integrity", RunStatusNeedsAttention, ErrActionIntegrity},
+		{"cancellation", context.Canceled, "canceled", RunStatusFailed, context.Canceled},
+	} {
+		for _, reusable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reusable=%v", tc.name, reusable), func(t *testing.T) {
+				source := "jobs: {task: {steps: [{id: fail, argv: [blocked-fake], continue-on-error: true, finally: [{id: cleanup, argv: [must-not-run]}]}, {id: after, argv: [must-not-run]}]}}\n"
+				e, store := durableExecutor(t, source, nil)
+				boundary := &failureCommandBoundary{failure: tc.failure}
+				e.Boundary = boundary
+				jobID := "task"
+				if reusable {
+					writeWorkflow(t, e.WorkspaceDir, "child.yml", "on: {workflow_call: {}}\n"+source)
+					writeWorkflow(t, e.WorkspaceDir, "main.yml", "jobs: {call: {uses: workflows/child.yml}}\n")
+					jobID = "call"
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+				if err == nil || run == nil || run.Status != tc.status || run.FailureClass != tc.class || FailureClass(err) != tc.class || run.Jobs[jobID].FailureClass != tc.class || boundary.calls != 1 {
+					t.Fatalf("typed safety lost outcome or barrier: calls=%d run=%+v err=%v", boundary.calls, run, err)
+				}
+				if !hardExecutionFailure(err) || tc.identity != nil && !errors.Is(err, tc.identity) {
+					t.Fatalf("typed safety lost returned identity: %v", err)
+				}
+				saved, _, loadErr := store.Load(ctx, run.ID)
+				if loadErr != nil || saved.FailureClass != tc.class || saved.Jobs[jobID].FailureClass != tc.class {
+					t.Fatalf("durable safety outcome changed: %+v %v", saved, loadErr)
+				}
+				if tc.name == "storage" {
+					if err := store.Recover(ctx); err != nil {
+						t.Fatal(err)
+					}
+					resumed, resumeErr := e.Resume(ctx, run.ID, nil, false)
+					if resumeErr == nil || resumed == nil || resumed.FailureClass != "storage" || FailureClass(resumeErr) != "storage" || boundary.calls != 1 {
+						t.Fatalf("resume lost storage outcome or replayed effects: calls=%d run=%+v err=%v", boundary.calls, resumed, resumeErr)
+					}
+				}
+			})
+		}
+	}
+}

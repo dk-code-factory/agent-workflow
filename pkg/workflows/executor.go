@@ -450,8 +450,8 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		}
 		if (job.Status == RunStatusFailed && (!w.Jobs[id].ContinueOnError || (req.ordered && w.Jobs[id].ForEach == nil))) || job.Status == RunStatusNeedsAttention {
 			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
-			if job.FailureClass == "schema" {
-				jobErr = structuredOutputFailure(jobErr.Error())
+			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) {
+				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass})
 			}
 			if job.FailureClass == "provider_failure" {
 				jobErr = fmt.Errorf("%w: %v", ErrProviderFailure, jobErr)

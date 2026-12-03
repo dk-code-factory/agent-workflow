@@ -175,7 +175,7 @@ func TestNativeCodexReferenceRetainsStateFilesystemFailure(t *testing.T) {
 				}
 				cause = linkErr
 			}
-			if storageErr.Error() != cause.Error() || workflows.FailureClass(err) != workflows.FailureClass(cause) {
+			if storageErr.Error() != cause.Error() || workflows.FailureClass(err) != "storage" || workflows.FailureClass(cause) != "execution" {
 				t.Fatal("state reference storage marker changed its diagnostic", err)
 			}
 			if current, err := os.ReadFile(authFile); err != nil || string(current) != string(raw) {
@@ -203,7 +203,7 @@ func TestNativeCodexReferenceRetainsDisappearingSourceFailure(t *testing.T) {
 	if !errors.As(err, &storageErr) || !errors.As(err, &pathErr) || pathErr.Op != "lstat" || !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("disappearing authentication source lost its filesystem admission identity", err)
 	}
-	if storageErr.Error() != pathErr.Error() || workflows.FailureClass(err) != workflows.FailureClass(pathErr) {
+	if storageErr.Error() != pathErr.Error() || workflows.FailureClass(err) != "storage" || workflows.FailureClass(pathErr) != "execution" {
 		t.Fatal("authentication source marker changed the diagnostic", err)
 	}
 }

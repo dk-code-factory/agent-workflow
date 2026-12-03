@@ -111,6 +111,13 @@ func failureDiagnosticText(err error) string {
 	text := err.Error()
 	var sanitize func(error)
 	sanitize = func(cause error) {
+		// Redaction changes the display text while retaining the original error
+		// tree. Classify that tree so schema masking does not depend on a raw
+		// diagnostic still occurring verbatim in the redacted message.
+		if redacted, ok := cause.(redactedError); ok {
+			text = strings.ReplaceAll(text, redacted.Error(), failureDiagnosticText(redacted.cause))
+			return
+		}
 		if _, ok := cause.(structuredOutputFailure); ok {
 			text = strings.ReplaceAll(text, cause.Error(), "structured output")
 			return
