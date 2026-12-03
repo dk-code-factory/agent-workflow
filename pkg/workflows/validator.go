@@ -176,19 +176,20 @@ func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func
 		if err := protocol(w, id, step); err != nil {
 			return fmt.Errorf("job %s step %s: %w", id, sid, err)
 		}
-		if isStepBlock(step) {
+		form := describeStep(step)
+		if form.Kind == stepBlock {
 			if err := validateStepBlock(step); err != nil {
 				return fmt.Errorf("step %s: %w", sid, err)
 			}
 			continue
 		}
-		if step.Conversation != nil {
+		if form.Kind == stepConversation {
 			if err := validateConversationStep(w, step); err != nil {
 				return fmt.Errorf("step %s: %w", sid, err)
 			}
 			continue
 		}
-		if hasChecklist(step) {
+		if form.Checklist {
 			if step.Uses != "agent/run" {
 				return fmt.Errorf("step %s: checklist requires agent/run", sid)
 			}
@@ -199,14 +200,13 @@ func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func
 		if step.Start != "" || step.FinishBy != "" || step.MaxTurns != 0 || step.MaxMessages != 0 {
 			return fmt.Errorf("step %s: conversation fields require conversation", sid)
 		}
-		if isDockerStep(step) {
+		if form.Operation == stepContainer {
 			continue
 		}
-		command := len(step.Argv) > 0 || step.Run != ""
 		if completionAware(step) && step.Uses != "agent/run" {
 			return fmt.Errorf("step %s: completion hooks require agent/run", sid)
 		}
-		if command {
+		if form.Operation == stepCommand {
 			if step.Uses != "" {
 				return fmt.Errorf("step %s: commands cannot have uses", sid)
 			}
@@ -238,7 +238,7 @@ func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func
 		if step.Shell != "" || step.Timeout != "" || step.WorkingDirectory != "" {
 			return fmt.Errorf("step %s: command fields require argv or run", sid)
 		}
-		if step.Uses == "input/wait" {
+		if form.Operation == stepInputWait {
 			for key := range step.With {
 				if key != "prompt" && key != "evidence-id" && key != "payload" {
 					return fmt.Errorf("step %s: unsupported input/wait parameter %q", sid, key)
@@ -255,7 +255,7 @@ func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func
 			}
 			continue
 		}
-		if isApplicationAction(step.Uses) {
+		if form.Operation == stepRegisteredAction {
 			if !idPattern.MatchString(strings.TrimPrefix(step.Uses, "action/")) {
 				return fmt.Errorf("step %s: invalid registered action name", sid)
 			}
@@ -264,7 +264,7 @@ func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func
 			}
 			continue
 		}
-		if IsControllerAction(step.Uses) {
+		if form.Operation == stepControllerAction {
 			allowed := map[string]bool{}
 			switch step.Uses {
 			case "workspace/create":
@@ -299,7 +299,7 @@ func validateStepSequence(w *Workflow, id string, steps []Step, outputCheck func
 			}
 			continue
 		}
-		if step.Uses != "agent/run" {
+		if form.Operation != stepAgent {
 			return fmt.Errorf("step %s: only agent/run targets are supported", sid)
 		}
 		if step.Context != (RunContext{}) {

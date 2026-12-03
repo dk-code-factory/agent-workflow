@@ -771,7 +771,8 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return nil, err
 		}
 	}
-	if IsControllerAction(step.Uses) {
+	form := describeStep(step)
+	if form.Operation == stepControllerAction {
 		if e.Actions == nil {
 			return nil, fmt.Errorf("controller actions are not configured")
 		}
@@ -781,7 +782,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 		}
 		return e.Actions.RunAction(ctx, ActionRequest{RunID: ec.RunID, JobID: ec.JobID, StepID: step.ID, Iteration: ec.IterationNumber, Uses: step.Uses, With: args, Metadata: ec.Metadata, Secrets: e.redactions(ec.Secrets), Needs: ec.Needs, Steps: ec.Steps})
 	}
-	if len(step.Argv) > 0 || step.Run != "" || isDockerStep(step) {
+	if form.Operation == stepCommand || form.Operation == stepContainer {
 		return e.executeCommand(ctx, step, ec, slots)
 	}
 	if e.Agents == nil {
