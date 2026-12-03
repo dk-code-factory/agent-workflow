@@ -47,7 +47,7 @@ func TestNativePlanStrictDepthRefusesBeforeScalarBody(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reader := &nativePlanDepthBoundaryReader{prefix: c.prefix, body: c.body}
-			decoder := jsontext.NewDecoder(reader, json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false))
+			decoder := jsontext.NewDecoder(reader, json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(true))
 			if err := nativePlanValidateJSONTokens(decoder, c.limit); err == nil || err.Error() != "invalid_retained_native_plan" {
 				t.Fatal("depth refusal changed", err)
 			}
