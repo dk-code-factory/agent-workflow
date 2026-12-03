@@ -3,13 +3,17 @@ package clirunner
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
@@ -18,9 +22,14 @@ import (
 // capture or dispatches a provider turn. The fixture's runtime prerequisite is
 // replaced only during preparation, before verification measurements begin.
 func BenchmarkNativePlanConfiguredVerificationRead(b *testing.B) {
+	b.Logf("measurement-build=%v", buildinfo.Metadata())
 	for _, children := range []int{1, 24} {
-		for _, structured := range []bool{false, true} {
-			b.Run(fmt.Sprintf("children=%d/structured-outputs=%v", children, structured), func(b *testing.B) {
+		for _, shape := range []string{"none", "structured", "nested-3MiB"} {
+			name := fmt.Sprintf("children=%d/structured-outputs=%v", children, shape == "structured")
+			if shape == "nested-3MiB" {
+				name = fmt.Sprintf("children=%d/nested-outputs-3MiB", children)
+			}
+			b.Run(name, func(b *testing.B) {
 				family := actualEnvelopeFamilyFixture(b, children, 256<<10, func(request *PlanAdmissionRequest) {
 					request.Workspace = "/native-plan-verification-benchmark"
 					replacePlanSource(request, "workflows/reviewer.yaml", func(source string) string {
@@ -34,8 +43,12 @@ func BenchmarkNativePlanConfiguredVerificationRead(b *testing.B) {
 					}
 					b.Logf("workflow-config-role-source-sha256=%x", sha256.Sum256(raw))
 				})
-				if structured {
-					rows := make([]any, 1024)
+				if shape != "none" {
+					count := 1024
+					if shape == "nested-3MiB" {
+						count = 3936
+					}
+					rows := make([]any, count)
 					for i := range rows {
 						rows[i] = map[string]any{"index": json.Number(fmt.Sprint(i)), "status": "succeeded", "stdout": strings.Repeat("fixture ", 24), "exact": json.Number("9007199254740993")}
 					}
@@ -47,9 +60,44 @@ func BenchmarkNativePlanConfiguredVerificationRead(b *testing.B) {
 					b.Logf("output-bytes=%d output-sha256=%x", len(raw), sha256.Sum256(raw))
 					for _, member := range family.members {
 						run := member.run
-						run.Outputs = outputs
+						if shape == "nested-3MiB" {
+							// Generated result data through the same Save API as ordinary
+							// results, without copying captured identities or controls. Each
+							// typed slot encodes its own dynamic tree; Run.Outputs stays nil.
+							jobs := member.snap.Definitions[run.WorkflowRef].Jobs
+							keys := make([]string, 0, len(jobs))
+							for key := range jobs {
+								keys = append(keys, key)
+							}
+							sort.Strings(keys)
+							job := keys[0]
+							run.Jobs = map[string]workflows.JobExecution{job: {
+								ID: job, Outputs: outputs,
+								Steps:      map[string]workflows.StepExecution{"fixture": {ID: "fixture", Outputs: outputs}},
+								Iterations: []workflows.JobIteration{{Number: 1, Outputs: outputs}},
+							}}
+						} else {
+							run.Outputs = outputs
+						}
 						if err := family.store.Save(b.Context(), &run); err != nil {
 							b.Fatal(err)
+						}
+						if shape == "nested-3MiB" && member.run.ID == family.members[0].run.ID {
+							uri := (&url.URL{Scheme: "file", Path: filepath.Join(family.store.Dir, "state.db")}).String() + "?mode=ro"
+							db, err := sql.Open("sqlite", uri)
+							if err != nil {
+								b.Fatal(err)
+							}
+							var record []byte
+							err = db.QueryRowContext(b.Context(), "SELECT record FROM runs WHERE id=?", run.ID).Scan(&record)
+							closeErr := db.Close()
+							if err != nil || closeErr != nil {
+								b.Fatal(err, closeErr)
+							}
+							if len(record) < 3_000_000 || len(record) > 3_300_000 {
+								b.Fatal("unexpected generated record size", len(record))
+							}
+							b.Logf("generated-stored-record-bytes=%d record-sha256=%x nested-output-slots=3", len(record), sha256.Sum256(record))
 						}
 					}
 				}
