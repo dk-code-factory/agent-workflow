@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,10 +9,14 @@ import (
 	"time"
 )
 
+const runCheckpointEventPrefix = `{"event_version":2,`
+
 // runCheckpointEvent is inspection metadata, never a recovery checkpoint.
 // The explicit marker distinguishes new payloads from retained version-1 Run
 // payloads without rewriting event history or changing the state schema.
 type runCheckpointEvent struct {
+	// Keep this marker first: the retained encoding has a fixed prefix so Events
+	// can identify it without parsing legacy aggregates on its SQL connection.
 	EventVersion int       `json:"event_version"`
 	ID           string    `json:"id"`
 	OriginID     string    `json:"origin_run_id,omitempty"`
@@ -34,13 +39,10 @@ func addRunCheckpointEvent(ctx context.Context, tx *sql.Tx, r *Run) error {
 }
 
 func checkpointEventVersion(kind string, data json.RawMessage) int {
-	if strings.HasPrefix(kind, "run.") {
-		var header struct {
-			EventVersion int `json:"event_version"`
-		}
-		if json.Unmarshal(data, &header) == nil && header.EventVersion == 2 {
-			return 2
-		}
+	// addEvent persists the writer's exact JSON bytes. This is framing detection,
+	// not payload validation; inspection continues to return retained data as-is.
+	if strings.HasPrefix(kind, "run.") && bytes.HasPrefix(data, []byte(runCheckpointEventPrefix)) {
+		return 2
 	}
 	return 1
 }

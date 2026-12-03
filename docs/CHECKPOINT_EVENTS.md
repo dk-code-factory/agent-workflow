@@ -22,6 +22,13 @@ version and type; a version-2 checkpoint payload is not a `Run`. The persisted
 database schema or rewriting historical events. Existing diagnostic redaction
 still happens before persistence.
 
+The writer places the marker first, retaining the exact JSON prefix
+`{"event_version":2,`. Inspection checks only this fixed prefix for `run.*`
+events rather than scanning old full-run payloads while holding the store's
+single SQL connection. This check identifies the stored framing and does not
+validate JSON; event data continues to be returned as retained. Consumers may
+decode payload JSON normally after choosing the envelope version.
+
 ## Bounded growth measurement
 
 `TestCheckpointEventGrowth` saves one additional completed job per checkpoint,

@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,34 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCheckpointEventVersionFraming(t *testing.T) {
+	// The writer's marker must precede all other fields in the retained bytes.
+	encoded, err := json.Marshal(runCheckpointEvent{EventVersion: 2, ID: "fixture", Status: RunStatusRunning})
+	if err != nil || !bytes.HasPrefix(encoded, []byte(runCheckpointEventPrefix)) {
+		t.Fatalf("checkpoint framing changed: %s %v", encoded, err)
+	}
+	for _, tc := range []struct {
+		name, kind, payload string
+		version             int
+	}{
+		{"new checkpoint", "run.running", string(encoded), 2},
+		{"legacy run", "run.running", `{"version":1,"jobs":{"first":{"outputs":{"event_version":2}}}}`, 1},
+		{"specialized run event", "run.resume_admitted", `{"execution_generation":2}`, 1},
+		{"other event kind", "attempt.succeeded", string(encoded), 1},
+		{"unsupported marker", "run.running", `{"event_version":3,"id":"fixture"}`, 1},
+		// A deliberately invalid tail distinguishes framing from a full JSON
+		// scan. Inspection has never promised to validate raw event payloads.
+		{"new marker without payload validation", "run.running", runCheckpointEventPrefix + `"id":`, 2},
+		{"legacy without payload validation", "run.running", `{"version":1,"jobs":`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkpointEventVersion(tc.kind, json.RawMessage(tc.payload)); got != tc.version {
+				t.Fatalf("version=%d want=%d", got, tc.version)
+			}
+		})
+	}
+}
 
 func TestCheckpointEventGrowth(t *testing.T) {
 	ctx := context.Background()
