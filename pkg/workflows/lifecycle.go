@@ -110,6 +110,7 @@ func lifecycleError(result StepExecution) error {
 	if result.UnsafeFailureClass == "canceled" && result.FailureClass != "canceled" {
 		cause = errors.Join(cause, errors.New(result.Error), context.Canceled)
 	}
+	cause = errors.Join(cause, restoreFailureIdentities(result.FailureIdentities))
 	return &retainedLifecycleFailure{message: result.Error, class: result.FailureClass, unsafeClass: result.UnsafeFailureClass, workerUnsafeClass: result.WorkerUnsafeFailureClass, cause: cause}
 }
 
@@ -186,6 +187,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 			result.FailureClass = classifyFailure(returned)
 			result.UnsafeFailureClass = unsafeFailureClass(returned)
 			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(returned)
+			result.FailureIdentities = failureIdentities(returned)
 		}
 	}()
 	if err := ctx.Err(); err != nil {
@@ -265,6 +267,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 			result.FailureClass = classifyFailure(err)
 			result.UnsafeFailureClass = unsafeFailureClass(err)
 			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+			result.FailureIdentities = failureIdentities(err)
 		}
 		if hasLifecycle(step) {
 			bound := 30 * time.Second
@@ -524,6 +527,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 						result.Status = RunStatusSucceeded
 						result.Error = ""
 						result.FailureClass = ""
+						result.FailureIdentities = nil
 					} else {
 						err = originalErr
 					}
@@ -552,6 +556,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 		result.FailureClass = classifyFailure(err)
 		result.UnsafeFailureClass = unsafeFailureClass(err)
 		result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+		result.FailureIdentities = failureIdentities(err)
 	}
 	if durable {
 		if hasLifecycle(step) || child || hasChecklist(step) && (err == nil || errors.Is(err, errChecklistExhausted)) || ctx.Value(checklistCommandKey{}) != nil && checklistCommandFailed(result) {
@@ -572,7 +577,7 @@ func validateLifecycleReplacement(step Step, outputs map[string]any, ec expressi
 	if err != nil {
 		return err
 	}
-	contract, err := ParseAgentOutputContract(output)
+	contract, err := parseRuntimeAgentOutputContract(output)
 	if err != nil || contract == nil {
 		return err
 	}

@@ -43,6 +43,7 @@ type StepExecution struct {
 	Reuse                    *StepReuse     `json:"reuse,omitempty"`
 	Lifecycle                *StepLifecycle `json:"lifecycle,omitempty"`
 	FailureClass             string         `json:"failure_class,omitempty"`
+	FailureIdentities        []string       `json:"failure_identities,omitempty"`
 	WorkerUnsafeFailureClass string         `json:"worker_unsafe_failure_class,omitempty"`
 	UnsafeFailureClass       string         `json:"unsafe_failure_class,omitempty"`
 	AttemptID                string         `json:"attempt_id,omitempty"`
@@ -68,6 +69,7 @@ type JobExecution struct {
 	Items                    []IterationItemResult    `json:"items,omitempty"`
 	Complete                 bool                     `json:"complete,omitempty"`
 	FailureClass             string                   `json:"failure_class,omitempty"`
+	FailureIdentities        []string                 `json:"failure_identities,omitempty"`
 	WorkerUnsafeFailureClass string                   `json:"worker_unsafe_failure_class,omitempty"`
 	UnsafeFailureClass       string                   `json:"unsafe_failure_class,omitempty"`
 	Iterations               []JobIteration           `json:"iterations,omitempty"`
