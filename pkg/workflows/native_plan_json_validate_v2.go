@@ -11,8 +11,9 @@ import (
 
 // Keep the same standard tokenizer used by encoding/json in this build. V1
 // options preserve replacement of invalid UTF-8 and unpaired surrogates. The
-// tokenizer compares decoded names itself, so scalars and names need no Go
-// interface/string materialization or separate per-object map.
+// tokenizer compares decoded names itself, avoiding the caller-side Token
+// interface/string conversions and extra per-object name map. Its internal
+// name tracking may still allocate strings and maps for wide objects.
 //
 // Typed decoding remains a separate, unchanged pass after this complete walk.
 // No validation state or borrowed token survives the call.
