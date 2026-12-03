@@ -9,6 +9,7 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 
 	"modernc.org/sqlite"
@@ -348,4 +349,102 @@ func retainedJobWorkerUnsafeClass(job JobExecution) string {
 		}
 	}
 	return ""
+}
+
+// Preserve independently typed causes, not identities inferred from a diagnostic
+// class such as needs_attention: plain uncertainty is not process cleanup.
+var failureIdentitySentinels = []struct {
+	kind  string
+	cause error
+}{
+	{"cleanup", process.ErrCleanup},
+	{"integrity", ErrActionIntegrity},
+	{"prerequisite", operational.ErrUnavailable},
+	{"persistence", errStepPersistence},
+	{"iteration", errIterationBlocked},
+	{"canceled", context.Canceled},
+	{"deadline", context.DeadlineExceeded},
+	{"provider", ErrProviderFailure},
+	{"usage", ErrUsageExhausted},
+}
+
+func failureIdentities(err error) []string {
+	var kinds []string
+	for _, signal := range failureIdentitySentinels {
+		if errors.Is(err, signal.cause) {
+			kinds = append(kinds, signal.kind)
+		}
+	}
+	var storage *runtimeexec.StorageError
+	if errors.As(err, &storage) {
+		kinds = append(kinds, "runtime_storage")
+	}
+	return kinds
+}
+
+func restoreFailureIdentities(kinds []string) error {
+	var cause error
+	for _, kind := range kinds {
+		for _, signal := range failureIdentitySentinels {
+			if kind == signal.kind {
+				cause = errors.Join(cause, signal.cause)
+			}
+		}
+		if kind == "runtime_storage" {
+			cause = errors.Join(cause, &runtimeexec.StorageError{Err: errors.New("retained runtime storage failure")})
+		}
+	}
+	return cause
+}
+
+// A job summary may predate an independently retained step or child checkpoint.
+// Restore only explicit identities; diagnostic text cannot establish these causes.
+func retainedJobFailureIdentities(job JobExecution) []string {
+	if len(job.FailureIdentities) != 0 {
+		return job.FailureIdentities
+	}
+	var kinds []string
+	add := func(values []string) {
+		for _, value := range values {
+			found := false
+			for _, existing := range kinds {
+				found = found || existing == value
+			}
+			if !found {
+				kinds = append(kinds, value)
+			}
+		}
+	}
+	var stepIdentities func(StepExecution)
+	stepIdentities = func(step StepExecution) {
+		if step.Status == RunStatusSucceeded || step.Status == RunStatusSkipped {
+			return
+		}
+		add(step.FailureIdentities)
+		if step.Lifecycle != nil {
+			for _, handlers := range step.Lifecycle.Handlers {
+				for _, handler := range handlers {
+					stepIdentities(handler)
+				}
+			}
+		}
+	}
+	for _, step := range job.Steps {
+		stepIdentities(step)
+	}
+	for _, child := range job.ChildJobs {
+		add(retainedJobFailureIdentities(child))
+	}
+	for _, item := range job.Items {
+		for _, child := range item.Jobs {
+			add(retainedJobFailureIdentities(child))
+		}
+	}
+	for _, iteration := range job.Iterations {
+		for _, step := range iteration.Steps {
+			stepIdentities(step)
+		}
+	}
+	sort.Strings(kinds)
+	return kinds
 }
