@@ -38,9 +38,11 @@ var nativeRoleNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 var nativePlanCredential = regexp.MustCompile(`(?i)(sk-(?:ant-)?[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{16,}|github_pat_[a-z0-9_]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|bearer[ \t]+[a-z0-9._~-]{12,})`)
 
 // This negative-only check is coupled to every alternative in nativePlanCredential.
-// Re-prove these required prefixes whenever that pattern changes. Only wholly
-// ASCII text without a prefix can skip the original regexp; a prefix proves
-// nothing about the suffix, and non-ASCII (including invalid UTF-8) defers to it.
+// Re-prove these necessary conditions whenever that pattern changes. Only wholly
+// ASCII text can skip the original regexp. The sk- branch requires sixteen token
+// characters immediately after its prefix; ant- can count toward that minimum
+// because the regexp's ant- segment is optional. Non-ASCII (including invalid
+// UTF-8) always defers to the unchanged regexp on the whole string.
 func nativePlanCredentialPossiblePrefix(value string) bool {
 	for i := 0; i < len(value); i++ {
 		if value[i] >= 128 {
@@ -49,8 +51,17 @@ func nativePlanCredentialPossiblePrefix(value string) bool {
 		rest := value[i:]
 		switch value[i] | 0x20 {
 		case 's':
-			if len(rest) >= 3 && strings.EqualFold(rest[:3], "sk-") {
-				return true
+			if len(rest) >= 19 && strings.EqualFold(rest[:3], "sk-") {
+				n := 3
+				for ; n < 19; n++ {
+					c := rest[n]
+					if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+						break
+					}
+				}
+				if n == 19 {
+					return true
+				}
 			}
 		case 'g':
 			if len(rest) >= 4 && (rest[1]|0x20) == 'h' && rest[3] == '_' {
