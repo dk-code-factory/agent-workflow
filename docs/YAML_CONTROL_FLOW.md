@@ -79,12 +79,16 @@ Structural blocks consume no execution slot. Ordinary agent and command
 steps use the existing shared host capacity, including nested blocks and
 reusable workflows; capacity one therefore cannot deadlock on a parent block.
 Ordinary jobs and structural parallel branches use a separate orchestration
-allowance of 32. Each scheduler admits at most its inherited allowance and
-splits that allowance equally between its active child lanes, rounding down.
-A single-child window executes inline. Nested blocks and reusable workflows
-therefore share at most 32 active ordinary leaf lanes and 31 waiting forks,
-regardless of ready-job or branch width. A wide parent can reduce concurrency
-inside each child; execution leases still enforce the configured host capacity.
+allowance of 32. Each scheduler chooses a fixed window equal to the smaller
+of its inherited allowance and total declared child count, then gives each
+admitted child the inherited allowance divided by that window, rounding down.
+The job scheduler counts all declared jobs, including completed jobs and jobs
+waiting on dependencies, when choosing its window. It does not redistribute
+unused allowance when fewer children are ready. A single-child window executes
+inline. Nested blocks and reusable workflows therefore share at most 32 active
+ordinary leaf lanes and 31 waiting forks, regardless of ready-job or branch
+width. A wide parent can reduce concurrency inside each child; execution leases
+still enforce the configured host capacity.
 Dynamic iteration retains its separate admitted item-concurrency bound; the
 ordinary allowance applies within each item, rather than replacing that bound.
 Queued jobs and branches have no goroutine or private branch-context copy.
