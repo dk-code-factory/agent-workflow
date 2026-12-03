@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func requireRecordedBoundEngine(t *testing.T) {
+func requireRecordedBoundEngine(t testing.TB) {
 	t.Helper()
 	if !recordedPlanEngine() {
 		t.Skip("requires the actual reviewed recorded clean engine")
