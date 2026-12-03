@@ -26,7 +26,7 @@ func credentialPrefixOriginalPredicate(value string) bool {
 
 func TestNativePlanCredentialPrefixPatternProof(t *testing.T) {
 	if nativePlanCredential.String() != credentialPrefixOriginalPattern {
-		t.Fatal("credential pattern changed: re-prove the ASCII required prefixes and update the frozen oracle")
+		t.Fatal("credential pattern changed: re-prove the ASCII prefix/suffix conditions and update the frozen oracle")
 	}
 }
 
@@ -108,20 +108,35 @@ func TestNativePlanCredentialPrefixDifferential(t *testing.T) {
 // These fixtures are shared byte-for-byte by the baseline and candidate runs.
 // Capture includes ordinary classified source/selection validation, ownership
 // copies and asset description, without inspection, providers or admission.
-func credentialPrefixBenchmarkFixtures() []struct{ name, value string } {
-	return []struct{ name, value string }{
+func credentialPrefixBenchmarkFixtures(b *testing.B) []struct{ name, value string } {
+	b.Helper()
+	fixtures := []struct{ name, value string }{
 		{"ordinary", strings.Repeat("Review the supplied changes and report substantial bugs.\n", 256)},
 		{"no-starters", strings.Repeat("xxxxxxxxxxxxxxxx\n", 512)},
 		{"short", "ordinary string"},
+		{"short-sk-fragments", strings.Repeat("task-report task-specific\n", 256)},
 		{"prefix-heavy", strings.Repeat("sk-short ghp_tiny github_pat_small -----BEGIN fragment bearer short\n", 128)},
 		{"positive", strings.Repeat("Review changes.\n", 256) + "sk-" + strings.Repeat("a", 16)},
+		{"ant-minimum", strings.Repeat("Review changes.\n", 256) + "sk-ant-" + strings.Repeat("a", 12)},
+		{"other-family", strings.Repeat("task-report\n", 256) + "ghp_tiny"},
 		{"non-ascii", "é" + strings.Repeat("Review the supplied changes.\n", 256)},
 		{"invalid-utf8", "\xff" + strings.Repeat("Review the supplied changes.\n", 256)},
 	}
+	// Keep the actual descriptor outside the source tree and load
+	// identical bytes before timing in both compared worktrees. Normal test
+	// runs need neither an installed cf-workflows package nor network access.
+	if name := os.Getenv("AGENT_WORKFLOW_CREDENTIAL_BENCHMARK_DESCRIPTOR"); name != "" {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			b.Fatal(err)
+		}
+		fixtures = append(fixtures, struct{ name, value string }{"cf-workflows-native", string(data)})
+	}
+	return fixtures
 }
 
 func BenchmarkNativePlanCredentialPrefixPredicate(b *testing.B) {
-	for _, fixture := range credentialPrefixBenchmarkFixtures() {
+	for _, fixture := range credentialPrefixBenchmarkFixtures(b) {
 		b.Run(fixture.name, func(b *testing.B) {
 			want := credentialPrefixOriginalPredicate(fixture.value)
 			b.SetBytes(int64(len(fixture.value)))
@@ -136,7 +151,7 @@ func BenchmarkNativePlanCredentialPrefixPredicate(b *testing.B) {
 }
 
 func BenchmarkNativePlanCredentialPrefixCapture(b *testing.B) {
-	for _, fixture := range credentialPrefixBenchmarkFixtures() {
+	for _, fixture := range credentialPrefixBenchmarkFixtures(b) {
 		b.Run(fixture.name, func(b *testing.B) {
 			sources := []NativePlanSource{{Classification: "nonsecret", Input: AssetInput{Path: "workflow.yml", Data: []byte(fixture.value)}}}
 			selection := NativePlanSelection{Classification: "nonsecret", Inputs: map[string]any{"review": "Review the supplied changes."}}
@@ -181,9 +196,9 @@ func BenchmarkNativePlanCredentialPrefixRepositoryCapture(b *testing.B) {
 }
 
 func TestNativePlanCredentialPrefixFallback(t *testing.T) {
-	// Prefixes alone must still reach the original regexp, even when their
-	// suffixes cannot match it. In particular BEGIN requires a literal space.
-	for _, prefix := range []string{"sK-", "ghP_", "gHO_", "GhU_", "gHs_", "ghR_", "gItHuB_pAt_", "-----bEgIn ", "bEaReR"} {
+	// Other families still defer on their prefixes alone, even when their
+	// suffixes cannot match. In particular BEGIN requires a literal space.
+	for _, prefix := range []string{"ghP_", "gHO_", "GhU_", "gHs_", "ghR_", "gItHuB_pAt_", "-----bEgIn ", "bEaReR"} {
 		for offset := 0; offset <= 16; offset++ {
 			if !nativePlanCredentialPossiblePrefix(strings.Repeat("x", offset) + prefix) {
 				t.Fatalf("possible prefix did not defer: %q", prefix)
@@ -197,20 +212,85 @@ func TestNativePlanCredentialPrefixFallback(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range []string{"ordinary string", "sk", "ghx_", "github_pat", "-----BEGIN\t", "beare", "--sk ghp github_pat ----BEGIN bear er"} {
+	for _, value := range []string{"ordinary string", "sk", "sK-", "ghx_", "github_pat", "-----BEGIN\t", "beare", "--sk ghp github_pat ----BEGIN bear er"} {
 		if nativePlanCredentialPossiblePrefix(value) {
 			t.Fatalf("prefix-free ASCII was not skipped: %q", value)
 		}
 	}
 }
 
+func TestNativePlanCredentialShortSKFragments(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		possible    bool
+	}{
+		{"fifteen", "sk-" + strings.Repeat("a", 15), false},
+		{"sixteen", "sk-" + strings.Repeat("a", 16), true},
+		{"ant-eleven", "sK-aNt-" + strings.Repeat("a", 11), false},
+		{"ant-twelve", "sK-aNt-" + strings.Repeat("a", 12), true},
+		{"ant-sixteen", "sK-aNt-" + strings.Repeat("a", 16), true},
+		{"fragments", strings.Repeat("task-report task-specific\n", 32), false},
+		{"interrupted", "sk-" + strings.Repeat("a", 15) + "." + strings.Repeat("a", 16), false},
+		{"later-sk", "sk-" + strings.Repeat("a", 15) + ".sK-" + strings.Repeat("a", 16), true},
+		{"overlap-short", "sk-sk-short", false},
+		{"overlap-long", "sk-sk-" + strings.Repeat("a", 13), true},
+		{"adjacent-prefix", "sssk-" + strings.Repeat("a", 16), true},
+		{"later-other-family", "task-report bearer short", true},
+		{"unicode-fold-prefix", "task-report ſK-" + strings.Repeat("a", 16), true},
+		{"unicode-fold-suffix", "sk-" + strings.Repeat("a", 15) + "ſ", true},
+		{"later-unicode", "task-report é", true},
+		{"later-invalid-utf8", "task-report\xff", true},
+		{"interrupted-invalid-utf8", "sk-" + strings.Repeat("a", 15) + "\xc0\xaf" + strings.Repeat("a", 16), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nativePlanCredentialPossiblePrefix(tc.value); got != tc.possible {
+				t.Fatalf("necessary-condition check = %v, want %v", got, tc.possible)
+			}
+			if got, want := nativePlanCredentialMaterial(tc.value), credentialPrefixOriginalPredicate(tc.value); got != want {
+				t.Fatalf("predicate = %v, want %v", got, want)
+			}
+		})
+	}
+	// Every ASCII byte in each token position challenges the complete class,
+	// including its adjacent punctuation boundaries and an interrupted run.
+	for position := 0; position < 16; position++ {
+		for octet := 0; octet < 128; octet++ {
+			c := byte(octet)
+			want := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-'
+			value := "sK-" + strings.Repeat("a", position) + string(c) + strings.Repeat("a", 15-position)
+			if got := nativePlanCredentialPossiblePrefix(value); got != want {
+				t.Fatalf("ASCII byte %x at token position %d: got %v want %v", c, position, got, want)
+			}
+			if got := nativePlanCredentialMaterial(value); got != credentialPrefixOriginalPredicate(value) {
+				t.Fatalf("predicate changed for ASCII byte %x at token position %d", c, position)
+			}
+		}
+	}
+	// A short branch must not hide any later credential family or non-ASCII
+	// byte, even when an earlier suffix already failed its necessary check.
+	for _, earlier := range []string{"sk-", "sk-" + strings.Repeat("a", 15), "sk-ant-" + strings.Repeat("a", 11)} {
+		for _, later := range []string{"sk-" + strings.Repeat("a", 16), "ghp_", "github_pat_", "-----BEGIN ", "bearer", "ſ", "K", "\xff", "\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80"} {
+			value := earlier + "." + later
+			if !nativePlanCredentialPossiblePrefix(value) {
+				t.Fatalf("short fragment hid later fallback: %q", value)
+			}
+			if got := nativePlanCredentialMaterial(value); got != credentialPrefixOriginalPredicate(value) {
+				t.Fatalf("predicate changed after short fragment: %q", value)
+			}
+		}
+	}
+}
+
 func TestNativePlanCredentialPrefixCaptureRejections(t *testing.T) {
-	tokens := []string{"sk-" + strings.Repeat("a", 16), "sK-aNt-" + strings.Repeat("a", 16), "gItHuB_pAt_" + strings.Repeat("a", 16), "bEaReR " + strings.Repeat("a", 12), "ſK-" + strings.Repeat("a", 16)}
+	tokens := []string{"sk-" + strings.Repeat("a", 16), "sK-aNt-" + strings.Repeat("a", 12), "sK-aNt-" + strings.Repeat("a", 16), "gItHuB_pAt_" + strings.Repeat("a", 16), "bEaReR " + strings.Repeat("a", 12), "ſK-" + strings.Repeat("a", 16), "sk-" + strings.Repeat("a", 15) + "ſ"}
 	for _, kind := range "pousr" {
 		tokens = append(tokens, "gH"+string(kind)+"_"+strings.Repeat("a", 16))
 	}
 	for _, kind := range []string{"", "RSA ", "EC ", "OPENSSH "} {
 		tokens = append(tokens, "-----bEgIn "+kind+"PRIVATE KEY-----")
+	}
+	for _, token := range append([]string(nil), tokens...) {
+		tokens = append(tokens, "task-report\n"+token)
 	}
 	for i, token := range tokens {
 		for _, location := range []string{"source-path", "source-data", "input-key", "input-value"} {
