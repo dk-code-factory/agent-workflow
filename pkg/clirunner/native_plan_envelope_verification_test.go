@@ -32,7 +32,7 @@ type actualEnvelopeFamily struct {
 // Construct real owned root/child snapshots using actual captured admission,
 // role controls, engine verification records and SQLite asset linkage. Only
 // runtime availability is replaced: no worker/provider turn is dispatched.
-func actualEnvelopeFamilyFixture(t *testing.T, children, sourceBytes int) actualEnvelopeFamily {
+func actualEnvelopeFamilyFixture(t testing.TB, children, sourceBytes int, edits ...func(*PlanAdmissionRequest)) actualEnvelopeFamily {
 	t.Helper()
 	requireRecordedBoundEngine(t)
 	request := nativePlanFixture()
@@ -50,6 +50,9 @@ func actualEnvelopeFamilyFixture(t *testing.T, children, sourceBytes int) actual
 	replacePlanSource(&request, request.Workflow, func(string) string { return root.String() })
 	addPlanSource(&request, "workflows/child.yml", "on: {workflow_call: {}}\njobs: {work: {steps: [{id: inspect, uses: agent/run, with: {agent: reviewer.yaml, prompt: Inspect}}]}}\n")
 	addPlanSource(&request, "captured-resource.txt", strings.Repeat("x", sourceBytes))
+	for _, edit := range edits {
+		edit(&request)
+	}
 	report := InspectPlan(t.Context(), request)
 	if !report.Bound || !report.Admitted || len(report.Occurrences) != children {
 		t.Fatal(report)
@@ -113,7 +116,7 @@ func actualEnvelopeFamilyFixture(t *testing.T, children, sourceBytes int) actual
 	return family
 }
 
-func stageActualEnvelopeWitness(t *testing.T, store *workflows.SQLiteStore, run workflows.Run, snap *workflows.Snapshot) {
+func stageActualEnvelopeWitness(t testing.TB, store *workflows.SQLiteStore, run workflows.Run, snap *workflows.Snapshot) {
 	t.Helper()
 	binding := *snap.NativePlan
 	snap.NativePlan = nil

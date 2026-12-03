@@ -331,21 +331,48 @@ func TestLifecycleRestartPreservesHardFailures(t *testing.T) {
 func TestLifecycleTimeoutBoundsHandlers(t *testing.T) {
 	source := strings.Replace(lifecycleWorkflow, "        prompt: original", "        prompt: original\n        handlerTimeout: 20ms", 1)
 	calls := 0
+	handlerErrors := make(chan error, 1)
 	e, _ := durableExecutor(t, source, agentFunc(func(ctx context.Context, r AgentRequest) (map[string]any, error) {
 		calls++
 		if r.AgentID == "primary" {
 			return nil, errors.New("failed")
 		}
 		<-ctx.Done()
+		handlerErrors <- ctx.Err()
 		return nil, ctx.Err()
 	}))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// The execution ceiling includes setup, durable writes and worker cleanup.
+	// Keep it separate from the unchanged 20ms allowance under test.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	run, err := nativeTestExecutor(t, e).Run(ctx, RunRequest{Ref: "workflows/main.yml"})
 	if err == nil || ctx.Err() != nil || calls < 1 || calls > 2 {
 		t.Fatalf("handler not locally bounded: calls=%d err=%v", calls, err)
 	}
-	if run.Jobs["task"].Steps["work"].Lifecycle.Skipped["finally"] != "handler deadline exhausted" {
+	if run == nil {
+		t.Fatal("missing run after local handler timeout")
+	}
+	life := run.Jobs["task"].Steps["work"].Lifecycle
+	outerDeadline, _ := ctx.Deadline()
+	if life == nil || life.OriginalError != "failed" || life.OriginalClass != "execution" || life.Deadline.IsZero() || life.Deadline.After(time.Now()) || !life.Deadline.Before(outerDeadline) {
+		t.Fatalf("missing retained local deadline or original failure: %+v", life)
+	}
+	for _, handler := range life.Handlers["onError"] {
+		if handler.Status == RunStatusSucceeded {
+			t.Fatalf("handler succeeded after exhausting its local deadline: %+v", handler)
+		}
+	}
+	if calls == 2 {
+		select {
+		case handlerErr := <-handlerErrors:
+			if !errors.Is(handlerErr, context.Canceled) && !errors.Is(handlerErr, context.DeadlineExceeded) {
+				t.Fatalf("handler callback ended without worker cancellation: %v", handlerErr)
+			}
+		default:
+			t.Fatal("handler callback did not report its context cancellation")
+		}
+	}
+	if life.Skipped["finally"] != "handler deadline exhausted" {
 		t.Fatal("missing skipped finalization")
 	}
 }
@@ -379,6 +406,7 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 				}
 				source := nativeWorkflowSource(t, &Workflow{Jobs: map[string]Job{"task": {Steps: []Step{owner, fixtureAgent("downstream", "downstream")}}}})
 				blocked, hookDownstream, downstream := false, false, false
+				blockerErrors := make(chan error, 1)
 				e, _ := durableExecutor(t, source, agentFunc(func(ctx context.Context, r AgentRequest) (map[string]any, error) {
 					switch r.AgentID {
 					case "primary":
@@ -388,6 +416,7 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 					case "blocker":
 						blocked = true
 						<-ctx.Done()
+						blockerErrors <- ctx.Err()
 						return nil, ctx.Err()
 					case "hook_downstream":
 						hookDownstream = true
@@ -401,6 +430,15 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 				run, err := nativeTestExecutor(t, e).Run(ctx, RunRequest{Ref: "workflows/main.yml"})
 				if err == nil || !blocked || hookDownstream || downstream || ctx.Err() != nil || run.Jobs["task"].Steps["work"].Status == RunStatusSucceeded {
 					t.Fatalf("continued handler deadline: blocked=%v hookDownstream=%v downstream=%v run=%+v err=%v", blocked, hookDownstream, downstream, run, err)
+				}
+				select {
+				case blockerErr := <-blockerErrors:
+					if !errors.Is(blockerErr, context.Canceled) && !errors.Is(blockerErr, context.DeadlineExceeded) {
+						t.Fatalf("blocking callback ended without worker cancellation: %v", blockerErr)
+					}
+					t.Logf("blocking worker callback cancellation: %v", blockerErr)
+				default:
+					t.Fatal("blocking callback did not report its context cancellation")
 				}
 			})
 		}

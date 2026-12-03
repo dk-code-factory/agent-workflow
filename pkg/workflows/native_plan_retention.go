@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -90,61 +89,17 @@ func nativePlanMarkers(run *Run, snap Snapshot) error {
 	return nil
 }
 
-// Standard JSON tokenization supplies syntax; this walk only refuses duplicate
-// decoded names and excessive depth before typed decoding. It is not a second
-// JSON parser or an engine-record interpreter.
+// Standard JSON tokenization supplies syntax, duplicate decoded-name and depth
+// checks before the separate typed decode. Both implementations consume the
+// complete input and reject trailing values before the destination is touched.
 func nativePlanStrictJSON(raw []byte, value any) error {
 	return nativePlanStrictJSONDepth(raw, value, 64)
 }
 func nativePlanStrictJSONDepth(raw []byte, value any, maxDepth int) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var walk func(int) error
-	walk = func(depth int) error {
-		if depth > maxDepth {
-			return nativePlanInvalid()
-		}
-		t, err := d.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := t.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch delim {
-		case '{':
-			seen := map[string]bool{}
-			for d.More() {
-				key, err := d.Token()
-				name, ok := key.(string)
-				if err != nil || !ok || seen[name] {
-					return nativePlanInvalid()
-				}
-				seen[name] = true
-				if err := walk(depth + 1); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for d.More() {
-				if err := walk(depth + 1); err != nil {
-					return err
-				}
-			}
-		default:
-			return nativePlanInvalid()
-		}
-		_, err = d.Token()
+	if err := nativePlanValidateJSON(raw, maxDepth); err != nil {
 		return err
 	}
-	if err := walk(0); err != nil {
-		return nativePlanInvalid()
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nativePlanInvalid()
-	}
-	d = json.NewDecoder(bytes.NewReader(raw))
+	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	d.DisallowUnknownFields()
 	if err := d.Decode(value); err != nil {
