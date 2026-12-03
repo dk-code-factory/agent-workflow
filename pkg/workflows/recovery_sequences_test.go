@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -459,8 +460,17 @@ func (h *recoverySequenceHarness) operation(op string) error {
 		if err := s.CheckpointAction(fenced, candidate); err == nil {
 			t.Fatal("stale owner published action completion")
 		}
+		candidate = *h.first
 		candidate.Attempt.ID, candidate.Context.AttemptID = "forbidden", "forbidden"
+		candidate.Attempt.Number++
+		candidate.Context.Attempt = candidate.Attempt.Number
+		candidate.Context.Generation = stale.Generation
+		candidate.Attempt.Status = RunStatusRunning
+		candidate.Attempt.FinishedAt = time.Time{}
+		candidate.Attempt.Result = StepExecution{}
 		candidate.State, candidate.Revision = "admitted", 1
+		candidate.Result, candidate.Error, candidate.Reconciliations = ActionValue{}, "", nil
+		h.checkUnfencedActionAdmission(candidate)
 		if err := s.AdmitAction(fenced, candidate); err == nil {
 			t.Fatal("stale owner admitted a registered mutation")
 		}
@@ -468,6 +478,42 @@ func (h *recoverySequenceHarness) operation(op string) error {
 		t.Fatal("unknown operation", op)
 	}
 	return nil
+}
+
+// Use the compatibility context on a disposable copy of the same journal to
+// remove only ownership fencing. An uncanceled fresh attempt must be admissible
+// there: uniqueness or another unrelated denial cannot satisfy the stale probe.
+// Canceled traces instead verify the independent cancellation admission guard.
+func (h *recoverySequenceHarness) checkUnfencedActionAdmission(candidate ActionAttempt) {
+	h.t.Helper()
+	ctx, s := h.ctx, h.j.SQLiteStore
+	dir := h.t.TempDir()
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", filepath.Join(dir, "state.db")); err != nil {
+		h.t.Fatal("copy journal for unfenced admission control", err)
+	}
+	copy, err := OpenSQLite(dir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer copy.Close()
+	control, err := copy.InputControl(ctx, h.id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	canceled, err := copy.CancellationRequested(ctx, h.id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// ctx is the harness context, without an executionFence. This exercises the
+	// same transaction and constraints as the stale call, except checkFence.
+	err = copy.AdmitAction(ctx, candidate)
+	if control.Canceled || canceled {
+		if !errors.Is(err, ErrExternalInputCanceled) {
+			h.t.Fatal("unfenced canceled admission lost its control denial", err)
+		}
+	} else if err != nil {
+		h.t.Fatal("stale admission candidate has an unrelated rejection", err)
+	}
 }
 
 func (h *recoverySequenceHarness) check(m recoverySequenceModel) {
