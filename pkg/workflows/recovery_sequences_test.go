@@ -61,8 +61,9 @@ func recoverySequenceInitial(boundary string) recoverySequenceModel {
 	return m
 }
 
-// apply returns whether an operation must be rejected. Error identity is also
-// checked at the adapter boundary for answer, mutation, and stale-owner denials.
+// apply returns whether an operation must be rejected. Answer conflicts and
+// uncertain mutation denials also check error identity. Stale-owner probes
+// require a non-nil error.
 func (m *recoverySequenceModel) apply(op string) bool {
 	switch op {
 	case "reopen", "recover", "owner-loss":
