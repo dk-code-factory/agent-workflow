@@ -26,7 +26,7 @@ func credentialPrefixOriginalPredicate(value string) bool {
 
 func TestNativePlanCredentialPrefixPatternProof(t *testing.T) {
 	if nativePlanCredential.String() != credentialPrefixOriginalPattern {
-		t.Fatal("credential pattern changed: re-prove the ASCII required prefixes and update the frozen oracle")
+		t.Fatal("credential pattern changed: re-prove the ASCII required prefixes and sk- minimum, and update the frozen oracle")
 	}
 }
 
@@ -181,9 +181,9 @@ func BenchmarkNativePlanCredentialPrefixRepositoryCapture(b *testing.B) {
 }
 
 func TestNativePlanCredentialPrefixFallback(t *testing.T) {
-	// Prefixes alone must still reach the original regexp, even when their
-	// suffixes cannot match it. In particular BEGIN requires a literal space.
-	for _, prefix := range []string{"sK-", "ghP_", "gHO_", "GhU_", "gHs_", "ghR_", "gItHuB_pAt_", "-----bEgIn ", "bEaReR"} {
+	// A sk- candidate needs 16 token bytes. All other prefixes alone must still
+	// reach the original regexp. In particular BEGIN requires a literal space.
+	for _, prefix := range []string{"sK-" + strings.Repeat("a", 16), "ghP_", "gHO_", "GhU_", "gHs_", "ghR_", "gItHuB_pAt_", "-----bEgIn ", "bEaReR"} {
 		for offset := 0; offset <= 16; offset++ {
 			if !nativePlanCredentialPossiblePrefix(strings.Repeat("x", offset) + prefix) {
 				t.Fatalf("possible prefix did not defer: %q", prefix)
@@ -197,7 +197,7 @@ func TestNativePlanCredentialPrefixFallback(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range []string{"ordinary string", "sk", "ghx_", "github_pat", "-----BEGIN\t", "beare", "--sk ghp github_pat ----BEGIN bear er"} {
+	for _, value := range []string{"ordinary string", "sk", "sK-", "sk-short", "task-report", "task-specific", "ghx_", "github_pat", "-----BEGIN\t", "beare", "--sk ghp github_pat ----BEGIN bear er"} {
 		if nativePlanCredentialPossiblePrefix(value) {
 			t.Fatalf("prefix-free ASCII was not skipped: %q", value)
 		}
@@ -205,7 +205,7 @@ func TestNativePlanCredentialPrefixFallback(t *testing.T) {
 }
 
 func TestNativePlanCredentialPrefixCaptureRejections(t *testing.T) {
-	tokens := []string{"sk-" + strings.Repeat("a", 16), "sK-aNt-" + strings.Repeat("a", 16), "gItHuB_pAt_" + strings.Repeat("a", 16), "bEaReR " + strings.Repeat("a", 12), "ſK-" + strings.Repeat("a", 16)}
+	tokens := []string{"sk-" + strings.Repeat("a", 16), "sK-aNt-" + strings.Repeat("a", 12), "sK-aNt-" + strings.Repeat("a", 16), "gItHuB_pAt_" + strings.Repeat("a", 16), "bEaReR " + strings.Repeat("a", 12), "ſK-" + strings.Repeat("a", 16)}
 	for _, kind := range "pousr" {
 		tokens = append(tokens, "gH"+string(kind)+"_"+strings.Repeat("a", 16))
 	}

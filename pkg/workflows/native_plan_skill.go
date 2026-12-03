@@ -39,8 +39,9 @@ var nativePlanCredential = regexp.MustCompile(`(?i)(sk-(?:ant-)?[a-z0-9_-]{16,}|
 
 // This negative-only check is coupled to every alternative in nativePlanCredential.
 // Re-prove these required prefixes whenever that pattern changes. Only wholly
-// ASCII text without a prefix can skip the original regexp; a prefix proves
-// nothing about the suffix, and non-ASCII (including invalid UTF-8) defers to it.
+// ASCII text without a possible prefix can skip the original regexp. The sk-
+// alternative needs at least 16 token bytes, including any optional ant- bytes.
+// Other prefixes and non-ASCII (including invalid UTF-8) defer to the regexp.
 func nativePlanCredentialPossiblePrefix(value string) bool {
 	for i := 0; i < len(value); i++ {
 		if value[i] >= 128 {
@@ -49,8 +50,19 @@ func nativePlanCredentialPossiblePrefix(value string) bool {
 		rest := value[i:]
 		switch value[i] | 0x20 {
 		case 's':
-			if len(rest) >= 3 && strings.EqualFold(rest[:3], "sk-") {
-				return true
+			if len(rest) >= 3+16 && strings.EqualFold(rest[:3], "sk-") {
+				possible := true
+				for j := 3; j < 3+16; j++ {
+					c := rest[j]
+					lower := c | 0x20
+					if !(lower >= 'a' && lower <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+						possible = false
+						break
+					}
+				}
+				if possible {
+					return true
+				}
 			}
 		case 'g':
 			if len(rest) >= 4 && (rest[1]|0x20) == 'h' && rest[3] == '_' {
