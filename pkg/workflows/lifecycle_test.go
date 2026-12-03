@@ -331,21 +331,48 @@ func TestLifecycleRestartPreservesHardFailures(t *testing.T) {
 func TestLifecycleTimeoutBoundsHandlers(t *testing.T) {
 	source := strings.Replace(lifecycleWorkflow, "        prompt: original", "        prompt: original\n        handlerTimeout: 20ms", 1)
 	calls := 0
+	handlerErrors := make(chan error, 1)
 	e, _ := durableExecutor(t, source, agentFunc(func(ctx context.Context, r AgentRequest) (map[string]any, error) {
 		calls++
 		if r.AgentID == "primary" {
 			return nil, errors.New("failed")
 		}
 		<-ctx.Done()
+		handlerErrors <- ctx.Err()
 		return nil, ctx.Err()
 	}))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// The execution ceiling includes setup, durable writes and worker cleanup.
+	// Keep it separate from the unchanged 20ms allowance under test.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	run, err := nativeTestExecutor(t, e).Run(ctx, RunRequest{Ref: "workflows/main.yml"})
 	if err == nil || ctx.Err() != nil || calls < 1 || calls > 2 {
 		t.Fatalf("handler not locally bounded: calls=%d err=%v", calls, err)
 	}
-	if run.Jobs["task"].Steps["work"].Lifecycle.Skipped["finally"] != "handler deadline exhausted" {
+	if run == nil {
+		t.Fatal("missing run after local handler timeout")
+	}
+	life := run.Jobs["task"].Steps["work"].Lifecycle
+	outerDeadline, _ := ctx.Deadline()
+	if life == nil || life.OriginalError != "failed" || life.OriginalClass != "execution" || life.Deadline.IsZero() || life.Deadline.After(time.Now()) || !life.Deadline.Before(outerDeadline) {
+		t.Fatalf("missing retained local deadline or original failure: %+v", life)
+	}
+	for _, handler := range life.Handlers["onError"] {
+		if handler.Status == RunStatusSucceeded {
+			t.Fatalf("handler succeeded after exhausting its local deadline: %+v", handler)
+		}
+	}
+	if calls == 2 {
+		select {
+		case handlerErr := <-handlerErrors:
+			if !errors.Is(handlerErr, context.DeadlineExceeded) {
+				t.Fatalf("handler callback ended without its local deadline: %v", handlerErr)
+			}
+		default:
+			t.Fatal("handler callback did not report its context deadline")
+		}
+	}
+	if life.Skipped["finally"] != "handler deadline exhausted" {
 		t.Fatal("missing skipped finalization")
 	}
 }
