@@ -281,6 +281,20 @@ agent-workflow cleanup RUN_ID
 ```
 
 `status`, `list`, `logs`, and artifact inspection work without the controller.
+New run checkpoint events retain compact transition metadata rather than the
+aggregate job results. These `run.<status>` events advertise event `version: 2`
+and carry `data.event_version: 2`, run ID, optional origin run ID, execution
+generation, workflow reference, status, start/finish timestamps and optional
+failure class/error. Jobs, outputs and usage remain in the authoritative run
+and execution records, available through status/inspection. The same checkpoint
+transaction publishes those records and the event; events are not recovery
+inputs. Event sequence cursors, child-run aggregation and diagnostic redaction
+are unchanged. Existing events remain readable with their original payloads
+and `version: 1`; admission, claim, resume and other specialized events also
+retain version 1. No event rewrite or state schema migration is required.
+See [checkpoint events](docs/CHECKPOINT_EVENTS.md) for the payload contract and
+separate retained-event/aggregate-write measurements.
+
 Container helpers can opt into durable logical claims, allowances and absolute
 deadlines with `run --task-group GROUP`. Replacement runs must supply the same
 explicit group; resume retains its admitted group. `task-state RUN_ID` inspects

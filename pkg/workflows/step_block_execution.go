@@ -36,7 +36,7 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 		if onlyError(err, ErrExternalInputCanceled) {
 			result.Status, result.Error, result.FailureClass, err = RunStatusWaiting, "", "", nil
 		} else if err != nil {
-			result.Status, result.FailureClass, result.Error = executionFailureStatus(ctx, err), classifyFailure(err), err.Error()
+			result.Status, result.FailureClass, result.Error, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), classifyFailure(err), err.Error(), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 		}
 	}()
 	if err = ctx.Err(); err != nil {
@@ -63,26 +63,27 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 	if err = validateReuseBindings(step, ec); err != nil {
 		return
 	}
-	if isStepBlock(step) {
+	form := describeStep(step)
+	if form.Kind == stepBlock {
 		return e.executeStepBlock(ctx, step, path, ec, req, slots)
 	}
-	if step.Conversation != nil {
+	if form.Kind == stepConversation {
 		return e.executeConversationStep(ctx, step, ec, req, slots)
 	}
-	if step.Protocol == ContainerActionV1 {
+	if form.Kind == stepContainerAction {
 		return e.executeContainerAction(ctx, step, ec, slots)
 	}
 	step, err = e.bindSkillOccurrence(ctx, step, ec)
 	if err != nil {
 		return
 	}
-	if hasLifecycle(step) || hasChecklist(step) {
+	if form.Lifecycle || form.Checklist {
 		return e.executeLifecycleStep(ctx, step, ec, slots, req.RetryUncertain, false)
 	}
-	if step.Uses == "input/wait" {
+	if form.Kind == stepInputWait {
 		return e.executeInputWait(ctx, step, ec)
 	}
-	if isApplicationAction(step.Uses) {
+	if form.Kind == stepRegisteredAction {
 		return e.executeApplicationAction(ctx, step, ec)
 	}
 	var attempt Attempt
@@ -111,7 +112,7 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 		result.Status, err = RunStatusWaiting, nil
 	}
 	if err != nil {
-		result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+		result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 	}
 	if durable {
 		if persistErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); persistErr != nil {
@@ -269,7 +270,7 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 	}
 	result.FinishedAt = time.Now().UTC()
 	if err != nil {
-		result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+		result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 	}
 	if durable && !reused {
 		if persistErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); persistErr != nil {

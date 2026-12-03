@@ -229,7 +229,7 @@ func validateCommandOutput(out map[string]any, step Step, ec expressionContext) 
 	if contract != nil {
 		validated := ValidateAgentStructuredOutput(out["stdout"].(string), contract)
 		if !validated.Valid {
-			return out, fmt.Errorf("invalid command structured output: %s", validated.Error)
+			return out, structuredOutputFailure(fmt.Sprintf("invalid command structured output: %s", validated.Error))
 		}
 		out["structured"] = validated.Structured
 	}

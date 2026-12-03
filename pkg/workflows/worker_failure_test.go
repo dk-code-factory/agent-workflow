@@ -391,7 +391,7 @@ func TestFailureAcknowledgementRejectsInvocationFilesystemFailures(t *testing.T)
 				if msg.FailureClass != "limit" {
 					t.Fatal("output validation did not replace the diagnostic", msg)
 				}
-			} else if msg.FailureClass != "execution" || !strings.HasPrefix(msg.Error, "mkdir ") {
+			} else if msg.FailureClass != "storage" || !strings.HasPrefix(msg.Error, "mkdir ") {
 				t.Fatal("filesystem failure diagnostic changed", msg)
 			}
 			messages, err := m.Messages(ctx, req.RunID, req.WorkerID)
@@ -432,7 +432,7 @@ func TestFailureAcknowledgementRejectsInitialHeartbeatFilesystemFailures(t *test
 			if err := m.Store.db.QueryRowContext(ctx, "SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned'", req.RunID).Scan(&unsettled); err != nil || unsettled != 0 {
 				t.Fatal("heartbeat failure did not finish invocation cleanup", unsettled, err)
 			}
-			if msg.FailureClass != "execution" || msg.UnsafeFailureClass != "storage" {
+			if msg.FailureClass != "storage" || msg.UnsafeFailureClass != "storage" {
 				t.Fatal("initial heartbeat failure lost its diagnostic or storage identity", msg)
 			}
 			if _, err := m.AcknowledgeFailure(ctx, req); err == nil {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/dk-code-factory/agent-workflow/pkg/operational"
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
+	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"io/fs"
 	"os"
 	"strings"
@@ -15,6 +16,12 @@ import (
 
 var errStepPersistence = errors.New("step journal storage persistence failed")
 
+// structuredOutputFailure marks engine-generated validation diagnostics. Property
+// names and rejected values are data, not storage or provider failure signals.
+type structuredOutputFailure string
+
+func (err structuredOutputFailure) Error() string { return string(err) }
+
 func FailureClass(err error) string { return classifyFailure(err) }
 
 func classifyFailure(err error) string {
@@ -23,6 +30,9 @@ func classifyFailure(err error) string {
 	}
 	if retained, ok := err.(*retainedLifecycleFailure); ok {
 		return retained.class
+	}
+	if _, ok := err.(structuredOutputFailure); ok {
+		return "schema"
 	}
 	if errors.Is(err, errStepPersistence) {
 		return "storage"
@@ -38,6 +48,10 @@ func classifyFailure(err error) string {
 	}
 	if errors.Is(err, operational.ErrUnavailable) {
 		return "prerequisite"
+	}
+	var storageErr *runtimeexec.StorageError
+	if errors.As(err, &storageErr) {
+		return "storage"
 	}
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) {
@@ -90,13 +104,28 @@ func classifyFailure(err error) string {
 	return "execution"
 }
 
-// Paths are resource identities, not provider diagnostics. In particular a
-// temporary path containing 401/403 or credential names cannot establish an
-// authentication failure. Preserve surrounding wrapper messages and errno text.
+// Schema diagnostics and paths contain data, not provider failure signals. A
+// property name or temporary path cannot establish authentication or storage
+// failure. Preserve independent wrapper messages, sibling errors and errno text.
 func failureDiagnosticText(err error) string {
 	text := err.Error()
 	var sanitize func(error)
 	sanitize = func(cause error) {
+		// Redaction changes the display text while retaining the original error
+		// tree. Classify that tree so schema masking does not depend on a raw
+		// diagnostic still occurring verbatim in the redacted message.
+		if redacted, ok := cause.(redactedError); ok {
+			text = strings.ReplaceAll(text, redacted.Error(), failureDiagnosticText(redacted.cause))
+			return
+		}
+		if _, ok := cause.(structuredOutputFailure); ok {
+			text = strings.ReplaceAll(text, cause.Error(), "structured output")
+			return
+		}
+		if retained, ok := cause.(*retainedLifecycleFailure); ok && retained.class == "schema" {
+			text = strings.ReplaceAll(text, cause.Error(), "structured output")
+			return
+		}
 		if path, ok := cause.(*fs.PathError); ok {
 			text = strings.ReplaceAll(text, path.Error(), path.Op+": "+path.Err.Error())
 		}
@@ -200,4 +229,108 @@ func iterationPersistence(err error, ordered bool) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", errIterationBlocked, err)
+}
+
+// Older job checkpoints predate the job-level admission class. Recover the
+// independent cancellation guard from retained step and reusable-job evidence.
+func retainedJobUnsafeClass(job JobExecution) string {
+	if job.UnsafeFailureClass != "" {
+		return job.UnsafeFailureClass
+	}
+	for _, step := range job.Steps {
+		if retainedStepCancellation(step) {
+			return "canceled"
+		}
+	}
+	for _, child := range job.ChildJobs {
+		if retainedJobUnsafeClass(child) == "canceled" {
+			return "canceled"
+		}
+	}
+	for _, item := range job.Items {
+		for _, child := range item.Jobs {
+			if retainedJobUnsafeClass(child) == "canceled" {
+				return "canceled"
+			}
+		}
+	}
+	for _, iteration := range job.Iterations {
+		for _, step := range iteration.Steps {
+			if retainedStepCancellation(step) {
+				return "canceled"
+			}
+		}
+	}
+	return ""
+}
+
+func retainedStepCancellation(step StepExecution) bool {
+	if step.Status == RunStatusSucceeded || step.Status == RunStatusSkipped {
+		return false
+	}
+	if step.UnsafeFailureClass == "canceled" || step.FailureClass == "canceled" {
+		return true
+	}
+	if step.Lifecycle != nil {
+		for _, handlers := range step.Lifecycle.Handlers {
+			for _, handler := range handlers {
+				if retainedStepCancellation(handler) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Worker authorization policy is broader than shared execution admission. Keep
+// its independent evidence explicitly rather than re-reading schema diagnostics.
+func retainedJobWorkerUnsafeClass(job JobExecution) string {
+	if job.WorkerUnsafeFailureClass != "" {
+		return job.WorkerUnsafeFailureClass
+	}
+	var stepClass func(StepExecution) string
+	stepClass = func(step StepExecution) string {
+		if step.Status == RunStatusSucceeded || step.Status == RunStatusSkipped {
+			return ""
+		}
+		if step.WorkerUnsafeFailureClass != "" {
+			return step.WorkerUnsafeFailureClass
+		}
+		if step.Lifecycle != nil {
+			for _, handlers := range step.Lifecycle.Handlers {
+				for _, handler := range handlers {
+					if class := stepClass(handler); class != "" {
+						return class
+					}
+				}
+			}
+		}
+		return ""
+	}
+	for _, step := range job.Steps {
+		if class := stepClass(step); class != "" {
+			return class
+		}
+	}
+	for _, child := range job.ChildJobs {
+		if class := retainedJobWorkerUnsafeClass(child); class != "" {
+			return class
+		}
+	}
+	for _, item := range job.Items {
+		for _, child := range item.Jobs {
+			if class := retainedJobWorkerUnsafeClass(child); class != "" {
+				return class
+			}
+		}
+	}
+	for _, iteration := range job.Iterations {
+		for _, step := range iteration.Steps {
+			if class := stepClass(step); class != "" {
+				return class
+			}
+		}
+	}
+	return ""
 }
