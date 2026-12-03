@@ -194,6 +194,9 @@ func acknowledgeableFailure(class string) bool {
 }
 
 func unsafeWorkerFailureClass(err error) string {
+	if retained, ok := err.(*retainedLifecycleFailure); ok && retained.workerUnsafeClass != "" {
+		return retained.workerUnsafeClass
+	}
 	if err == nil {
 		return ""
 	}

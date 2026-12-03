@@ -451,8 +451,8 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		if (job.Status == RunStatusFailed && (!w.Jobs[id].ContinueOnError || (req.ordered && w.Jobs[id].ForEach == nil))) || job.Status == RunStatusNeedsAttention {
 			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
 			unsafeClass := retainedJobUnsafeClass(job)
-			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) || unsafeClass != "" {
-				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass, UnsafeFailureClass: unsafeClass})
+			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) || unsafeClass != "" || retainedJobWorkerUnsafeClass(job) != "" {
+				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass, UnsafeFailureClass: unsafeClass, WorkerUnsafeFailureClass: retainedJobWorkerUnsafeClass(job)})
 			}
 			if job.FailureClass == "provider_failure" {
 				jobErr = fmt.Errorf("%w: %w", ErrProviderFailure, jobErr)
@@ -609,6 +609,7 @@ func (e *Executor) executeJob(ctx context.Context, id string, job Job, inputs ma
 			result.Status = executionFailureStatus(ctx, err)
 			result.FailureClass = classifyFailure(err)
 			result.UnsafeFailureClass = unsafeFailureClass(err)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 			result.Error = err.Error()
 			return result
 		}
@@ -645,6 +646,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.Error = err.Error()
 		out.FailureClass = classifyFailure(err)
 		out.UnsafeFailureClass = unsafeFailureClass(err)
+		out.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 		return out
 	}
 	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
@@ -699,6 +701,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			out.Error = err.Error()
 			out.FailureClass = classifyFailure(err)
 			out.UnsafeFailureClass = unsafeFailureClass(err)
+			out.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 			return out
 		}
 		*repeatLimit = limit
@@ -774,14 +777,14 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			suspended, proofErr := e.inputSuspension(context.WithoutCancel(ctx), child, err, req)
 			if proofErr != nil {
 				combined := errors.Join(err, proofErr)
-				result.Error, result.FailureClass, result.UnsafeFailureClass = combined.Error(), classifyFailure(combined), unsafeFailureClass(combined)
+				result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = combined.Error(), classifyFailure(combined), unsafeFailureClass(combined), unsafeWorkerFailureClass(combined)
 				if result.Status != RunStatusNeedsAttention {
 					result.Status = executionFailureStatus(ctx, combined)
 				}
 				return result
 			}
 			if suspended {
-				result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass = RunStatusInterrupted, "", "", ""
+				result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = RunStatusInterrupted, "", "", "", ""
 			}
 			return result
 		}
@@ -811,7 +814,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		ctx = context.WithValue(ctx, jobContainerKey{}, scope)
 		defer func() {
 			if err := scope.close(ctx); err != nil {
-				out = fail(errors.Join(err, lifecycleError(StepExecution{Status: out.Status, Error: out.Error, FailureClass: out.FailureClass, UnsafeFailureClass: retainedJobUnsafeClass(out)})))
+				out = fail(errors.Join(err, lifecycleError(StepExecution{Status: out.Status, Error: out.Error, FailureClass: out.FailureClass, UnsafeFailureClass: retainedJobUnsafeClass(out), WorkerUnsafeFailureClass: retainedJobWorkerUnsafeClass(out)})))
 			}
 		}()
 	}

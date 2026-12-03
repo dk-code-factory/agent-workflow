@@ -282,3 +282,55 @@ func retainedStepCancellation(step StepExecution) bool {
 	}
 	return false
 }
+
+// Worker authorization policy is broader than shared execution admission. Keep
+// its independent evidence explicitly rather than re-reading schema diagnostics.
+func retainedJobWorkerUnsafeClass(job JobExecution) string {
+	if job.WorkerUnsafeFailureClass != "" {
+		return job.WorkerUnsafeFailureClass
+	}
+	var stepClass func(StepExecution) string
+	stepClass = func(step StepExecution) string {
+		if step.Status == RunStatusSucceeded || step.Status == RunStatusSkipped {
+			return ""
+		}
+		if step.WorkerUnsafeFailureClass != "" {
+			return step.WorkerUnsafeFailureClass
+		}
+		if step.Lifecycle != nil {
+			for _, handlers := range step.Lifecycle.Handlers {
+				for _, handler := range handlers {
+					if class := stepClass(handler); class != "" {
+						return class
+					}
+				}
+			}
+		}
+		return ""
+	}
+	for _, step := range job.Steps {
+		if class := stepClass(step); class != "" {
+			return class
+		}
+	}
+	for _, child := range job.ChildJobs {
+		if class := retainedJobWorkerUnsafeClass(child); class != "" {
+			return class
+		}
+	}
+	for _, item := range job.Items {
+		for _, child := range item.Jobs {
+			if class := retainedJobWorkerUnsafeClass(child); class != "" {
+				return class
+			}
+		}
+	}
+	for _, iteration := range job.Iterations {
+		for _, step := range iteration.Steps {
+			if class := stepClass(step); class != "" {
+				return class
+			}
+		}
+	}
+	return ""
+}

@@ -31,25 +31,27 @@ type ConversationReceipt struct {
 	Reply       json.RawMessage `json:"reply"`
 }
 type ConversationState struct {
-	Roles            []string                       `json:"roles"`
-	Sessions         map[string]string              `json:"sessions"`
-	Queue            []ConversationDelivery         `json:"queue"`
-	Active           *ConversationDelivery          `json:"active,omitempty"`
-	Transcript       []ConversationDelivery         `json:"transcript"`
-	Receipts         map[string]ConversationReceipt `json:"receipts"`
-	Turns            int                            `json:"turns"`
-	Calls            int                            `json:"calls"`
-	MaxCalls         int                            `json:"maxCalls"`
-	Messages         int                            `json:"messages"`
-	MaxMessages      int                            `json:"maxMessages"`
-	Prompt           string                         `json:"prompt"`
-	FinishBy         string                         `json:"finishBy"`
-	Finished         bool                           `json:"finished"`
-	Result           any                            `json:"result,omitempty"`
-	Failure          string                         `json:"failure,omitempty"`
-	FailureClass     string                         `json:"failureClass,omitempty"`
-	IntegrityFailure bool                           `json:"integrityFailure,omitempty"`
-	Deadline         time.Time                      `json:"deadline"`
+	Roles                    []string                       `json:"roles"`
+	Sessions                 map[string]string              `json:"sessions"`
+	Queue                    []ConversationDelivery         `json:"queue"`
+	Active                   *ConversationDelivery          `json:"active,omitempty"`
+	Transcript               []ConversationDelivery         `json:"transcript"`
+	Receipts                 map[string]ConversationReceipt `json:"receipts"`
+	Turns                    int                            `json:"turns"`
+	Calls                    int                            `json:"calls"`
+	MaxCalls                 int                            `json:"maxCalls"`
+	Messages                 int                            `json:"messages"`
+	MaxMessages              int                            `json:"maxMessages"`
+	Prompt                   string                         `json:"prompt"`
+	FinishBy                 string                         `json:"finishBy"`
+	Finished                 bool                           `json:"finished"`
+	Result                   any                            `json:"result,omitempty"`
+	Failure                  string                         `json:"failure,omitempty"`
+	UnsafeFailureClass       string                         `json:"unsafeFailureClass,omitempty"`
+	WorkerUnsafeFailureClass string                         `json:"workerUnsafeFailureClass,omitempty"`
+	FailureClass             string                         `json:"failureClass,omitempty"`
+	IntegrityFailure         bool                           `json:"integrityFailure,omitempty"`
+	Deadline                 time.Time                      `json:"deadline"`
 }
 
 func conversationPrompt(step Step) string {
@@ -216,13 +218,16 @@ func (c *conversationExecution) failure() error {
 		return fmt.Errorf("%w: %s", ErrActionIntegrity, c.state.Failure)
 	}
 	if c.state.FailureClass != "" {
-		return lifecycleError(StepExecution{Status: RunStatusFailed, Error: c.state.Failure, FailureClass: c.state.FailureClass})
+		return lifecycleError(StepExecution{Status: RunStatusFailed, Error: c.state.Failure, FailureClass: c.state.FailureClass, UnsafeFailureClass: c.state.UnsafeFailureClass, WorkerUnsafeFailureClass: c.state.WorkerUnsafeFailureClass})
 	}
 	return errors.New(c.state.Failure)
 }
 func (c *conversationExecution) fail(ctx context.Context, err error, integrity bool) error {
 	c.state.Failure = err.Error()
 	c.state.FailureClass = classifyFailure(err)
+	c.state.UnsafeFailureClass = unsafeFailureClass(err)
+	c.state.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+	c.err = nil
 	c.state.IntegrityFailure = integrity
 	return errors.Join(c.failure(), c.save(context.WithoutCancel(ctx)))
 }
@@ -246,7 +251,7 @@ func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec ex
 	defer func() {
 		result.FinishedAt = time.Now().UTC()
 		if err != nil {
-			result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+			result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 		}
 		if saveErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); saveErr != nil {
 			err = errors.Join(err, errStepPersistence, saveErr)
@@ -410,7 +415,7 @@ func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec ex
 			observed.Outputs, err = execution.executeConversationTurn(turnCtx, active.To, prompt, args, turnEC, slots)
 			observed.FinishedAt = time.Now().UTC()
 			if err != nil {
-				observed.Status, observed.Error, observed.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+				observed.Status, observed.Error, observed.FailureClass, observed.UnsafeFailureClass, observed.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 			}
 			if saveErr := journal.Complete(context.WithoutCancel(turnCtx), turn, observed); saveErr != nil {
 				err = errors.Join(err, errStepPersistence, saveErr)
@@ -561,6 +566,11 @@ func (a *conversationAgent) RunAgent(ctx context.Context, req AgentRequest) (map
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	err = errors.Join(err, c.failure())
+	if err != nil && c.state.Failure != "" {
+		// The participant may fail independently after a rejected tool call.
+		// Persist the combined evidence before this active turn can be resumed.
+		err = c.fail(ctx, err, c.state.IntegrityFailure)
+	}
 	if err == nil && c.state.Sessions[a.role] == "" {
 		err = c.fail(ctx, fmt.Errorf("participant did not retain a session"), true)
 	}

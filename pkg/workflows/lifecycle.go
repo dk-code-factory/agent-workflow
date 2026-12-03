@@ -75,8 +75,8 @@ func validateLifecycleShape(steps []Step, depth int, count *int) error {
 }
 
 type retainedLifecycleFailure struct {
-	message, class, unsafeClass string
-	cause                       error
+	message, class, unsafeClass, workerUnsafeClass string
+	cause                                          error
 }
 
 func (err *retainedLifecycleFailure) Error() string { return err.message }
@@ -110,7 +110,7 @@ func lifecycleError(result StepExecution) error {
 	if result.UnsafeFailureClass == "canceled" && result.FailureClass != "canceled" {
 		cause = errors.Join(cause, errors.New(result.Error), context.Canceled)
 	}
-	return &retainedLifecycleFailure{message: result.Error, class: result.FailureClass, unsafeClass: result.UnsafeFailureClass, cause: cause}
+	return &retainedLifecycleFailure{message: result.Error, class: result.FailureClass, unsafeClass: result.UnsafeFailureClass, workerUnsafeClass: result.WorkerUnsafeFailureClass, cause: cause}
 }
 
 func lifecycleContextError(ctx context.Context, err error) error {
@@ -185,6 +185,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 			result.Error = returned.Error()
 			result.FailureClass = classifyFailure(returned)
 			result.UnsafeFailureClass = unsafeFailureClass(returned)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(returned)
 		}
 	}()
 	if err := ctx.Err(); err != nil {
@@ -263,6 +264,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 			result.Error = err.Error()
 			result.FailureClass = classifyFailure(err)
 			result.UnsafeFailureClass = unsafeFailureClass(err)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 		}
 		if hasLifecycle(step) {
 			bound := 30 * time.Second
@@ -549,6 +551,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 		result.Error = err.Error()
 		result.FailureClass = classifyFailure(err)
 		result.UnsafeFailureClass = unsafeFailureClass(err)
+		result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 	}
 	if durable {
 		if hasLifecycle(step) || child || hasChecklist(step) && (err == nil || errors.Is(err, errChecklistExhausted)) || ctx.Value(checklistCommandKey{}) != nil && checklistCommandFailed(result) {

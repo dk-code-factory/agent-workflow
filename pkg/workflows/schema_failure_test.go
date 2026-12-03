@@ -632,3 +632,191 @@ func TestMixedOrdinaryCancellationRunRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaAuthorizationRunRecoveryAndWorkerReceipt(t *testing.T) {
+	for _, denial := range []string{"403 Forbidden", "authorization failed", "permission denied", "access denied", "unauthorized"} {
+		for _, reusable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reusable=%v", denial, reusable), func(t *testing.T) {
+				source := `jobs:
+  task:
+    steps:
+      - id: invalid
+        argv: [schema-output]
+        with:
+          output:
+            format: json
+            schema: {type: object, required: [disk-private-token], properties: {disk-private-token: {type: string}}}
+        onFailure:
+          - id: observer
+            argv: [authorization-error]
+`
+				e, store := durableExecutor(t, source, nil)
+				jobID := "task"
+				if reusable {
+					writeWorkflow(t, e.WorkspaceDir, "child.yml", "on: {workflow_call: {}}\n"+source)
+					writeWorkflow(t, e.WorkspaceDir, "main.yml", "jobs: {call: {uses: workflows/child.yml}}\n")
+					jobID = "call"
+				}
+				var calls atomic.Int32
+				e.Boundary = &scriptedCommandBoundary{run: func(_ context.Context, req CommandRequest) (map[string]any, error) {
+					calls.Add(1)
+					if req.Argv[0] == "schema-output" {
+						return map[string]any{"stdout": "{}"}, nil
+					}
+					return nil, errors.New("provider failed: " + denial)
+				}}
+				ctx := t.Context()
+				assertOutcome := func(run *Run, err error) {
+					t.Helper()
+					if run == nil || err == nil || FailureClass(err) != "schema" || run.FailureClass != "schema" || hardExecutionFailure(err) || unsafeWorkerFailureClass(err) != "authentication" || retainedJobWorkerUnsafeClass(run.Jobs[jobID]) != "authentication" {
+						t.Fatalf("independent worker authorization lost: run=%+v err=%v shared=%s worker=%s", run, err, unsafeFailureClass(err), unsafeWorkerFailureClass(err))
+					}
+					// Both partial schema redaction and complete authorization redaction
+					// must preserve the policy identity in the retained error tree.
+					redacted := RedactError(err, map[string]string{"schema": "private-token", "provider": denial})
+					if strings.Contains(redacted.Error(), denial) || FailureClass(redacted) != "schema" || unsafeWorkerFailureClass(redacted) != "authentication" {
+						t.Fatalf("redaction changed retained policy: %v", redacted)
+					}
+				}
+				run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+				assertOutcome(run, err)
+				manager, req, msg := failureFixtureWithSession(t, &failedNativeSession{failure: err})
+				if msg.UnsafeFailureClass != "authentication" {
+					t.Fatalf("run error lost worker message barrier: %+v", msg)
+				}
+				if _, ackErr := manager.AcknowledgeFailure(failureTestContext(t), req); ackErr == nil {
+					t.Fatal("aggregated authorization failure was acknowledged")
+				}
+				if stopErr := manager.StopRun(failureTestContext(t), req.RunID); !errors.Is(stopErr, process.ErrCleanup) {
+					t.Fatalf("aggregated authorization lost cleanup barrier: %v", stopErr)
+				}
+				saved, _, loadErr := store.Load(ctx, run.ID)
+				if loadErr != nil || saved.Jobs[jobID].WorkerUnsafeFailureClass != "authentication" {
+					t.Fatalf("missing durable worker evidence: %+v %v", saved, loadErr)
+				}
+				// A job without the new summary can still use its retained step
+				// and reusable-child policy evidence.
+				var strip func(map[string]JobExecution)
+				strip = func(jobs map[string]JobExecution) {
+					for id, job := range jobs {
+						job.WorkerUnsafeFailureClass = ""
+						strip(job.ChildJobs)
+						jobs[id] = job
+					}
+				}
+				strip(saved.Jobs)
+				if saveErr := store.Save(ctx, saved); saveErr != nil {
+					t.Fatal(saveErr)
+				}
+				if closeErr := store.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				reopened, openErr := OpenSQLite(store.Dir)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				t.Cleanup(func() { _ = reopened.Close() })
+				e.Store = reopened
+				if recoverErr := reopened.Recover(ctx); recoverErr != nil {
+					t.Fatal(recoverErr)
+				}
+				resumed, resumeErr := e.Resume(ctx, run.ID, nil, false)
+				assertOutcome(resumed, resumeErr)
+				if calls.Load() != 2 {
+					t.Fatalf("replayed provider effects: %d", calls.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestConversationMixedFailureRecovery(t *testing.T) {
+	for _, name := range []string{"answer", "disk", "permission denied"} {
+		for _, independent := range []struct {
+			name           string
+			err            error
+			shared, worker string
+		}{
+			{"canceled", context.Canceled, "canceled", "canceled"},
+			{"authorization", errors.New("provider failed: 403 Forbidden"), "", "authentication"},
+		} {
+			t.Run(name+"/"+independent.name, func(t *testing.T) {
+				runner := newConversationSession(func(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
+					result := conversationEvent(req, emit)
+					if req.AgentID == "builder" {
+						return result, conversationCall(ctx, req, "next", "send", `{"to":"reviewer","message":"review"}`)
+					}
+					if callErr := conversationCall(ctx, req, "invalid", "finish", `{}`); callErr == nil {
+						t.Fatal("invalid completion accepted")
+					}
+					return result, independent.err
+				})
+				source := strings.ReplaceAll(conversationYAML, "answer:", fmt.Sprintf("%q:", name))
+				source = strings.Replace(source, "required: [answer]", fmt.Sprintf("required: [%q]", name), 1)
+				source = strings.Replace(source, "        conversation:", "        continue-on-error: true\n        conversation:", 1)
+				// Cancellation must block continuation. Worker-only authorization
+				// remains subject to the existing shared continuation policy.
+				if independent.shared != "" {
+					source += "      - id: after\n        argv: [must-not-run]\n"
+				}
+				e, store := durableExecutor(t, source, runner)
+				boundary := &failureCommandBoundary{failure: errors.New("unexpected downstream command")}
+				e.Boundary = boundary
+				ctx := t.Context()
+				assertOutcome := func(run *Run, err error) {
+					t.Helper()
+					step := run.Jobs["solve"].Steps["solution"]
+					if ctx.Err() != nil || step.FailureClass != "schema" || step.UnsafeFailureClass != independent.shared || step.WorkerUnsafeFailureClass != independent.worker {
+						t.Fatalf("conversation lost mixed evidence: %+v err=%v", step, err)
+					}
+					if independent.shared != "" && (err == nil || !errors.Is(err, context.Canceled) || !hardExecutionFailure(err) || run.Status != RunStatusFailed || boundary.calls != 0) {
+						t.Fatalf("conversation admitted canceled failure: %+v %v calls=%d", run, err, boundary.calls)
+					}
+				}
+				run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"task": "task"}})
+				if run == nil {
+					t.Fatal(err)
+				}
+				assertOutcome(run, err)
+				attempts, attemptErr := store.Attempts(ctx, run.ID)
+				if attemptErr != nil {
+					t.Fatal(attemptErr)
+				}
+				found := false
+				for _, attempt := range attempts {
+					if attempt.Conversation == nil || attempt.Conversation.Failure == "" {
+						continue
+					}
+					found = true
+					restored := (&conversationExecution{state: attempt.Conversation}).failure()
+					if FailureClass(restored) != "schema" || unsafeFailureClass(restored) != independent.shared || unsafeWorkerFailureClass(restored) != independent.worker {
+						t.Fatalf("conversation checkpoint dropped independent failure: %+v %v", attempt.Conversation, restored)
+					}
+				}
+				if !found {
+					t.Fatal("missing conversation failure checkpoint")
+				}
+				if closeErr := store.Close(); closeErr != nil {
+					t.Fatal(closeErr)
+				}
+				reopened, openErr := OpenSQLite(store.Dir)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				t.Cleanup(func() { _ = reopened.Close() })
+				e.Store = reopened
+				if recoverErr := reopened.Recover(ctx); recoverErr != nil {
+					t.Fatal(recoverErr)
+				}
+				resumed, resumeErr := e.Resume(ctx, run.ID, nil, true)
+				if resumed == nil {
+					t.Fatal(resumeErr)
+				}
+				assertOutcome(resumed, resumeErr)
+				if runner.calls.Load() != 2 {
+					t.Fatalf("replayed failed participant: %d", runner.calls.Load())
+				}
+			})
+		}
+	}
+}
