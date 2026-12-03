@@ -18,17 +18,30 @@ import (
 // No validation state or borrowed token survives the call.
 func nativePlanValidateJSON(raw []byte, maxDepth int) error {
 	d := jsontext.NewDecoder(bytes.NewBuffer(raw), json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false))
+	return nativePlanValidateJSONTokens(d, maxDepth)
+}
+
+func nativePlanValidateJSONTokens(d *jsontext.Decoder, maxDepth int) error {
 	for {
 		depth := d.StackDepth()
 		kind, index := d.StackIndex(depth)
-		token, err := d.ReadToken()
-		if err != nil {
-			return nativePlanInvalid()
+		if depth > maxDepth {
+			// Match the recursive walk's guard before Token consumes a value.
+			// More only peeks past whitespace/separators; it does not scan a
+			// potentially large escaped string or numeric payload. Object
+			// names and closing delimiters are not recursive value calls.
+			// After an object name, the old walk guards before reading even
+			// the colon or value whitespace. Arrays first call More to peek.
+			if depth == 0 || kind == '{' && index%2 == 1 {
+				return nativePlanInvalid()
+			}
+			next := d.PeekKind()
+			name := kind == '{' && index%2 == 0 && next == '"'
+			if !name && next != '}' && next != ']' {
+				return nativePlanInvalid()
+			}
 		}
-		k := token.Kind()
-		// Names and closing delimiters are not recursive value calls in the old walk.
-		name := kind == '{' && index%2 == 0 && k == '"'
-		if !name && k != '}' && k != ']' && depth > maxDepth {
+		if _, err := d.ReadToken(); err != nil {
 			return nativePlanInvalid()
 		}
 		if d.StackDepth() == 0 {
