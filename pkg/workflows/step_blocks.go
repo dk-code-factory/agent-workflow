@@ -67,7 +67,7 @@ func mapSteps(steps []Step, prefix string, f func(Step) (Step, error)) ([]Step, 
 	return out, nil
 }
 
-func isStepBlock(step Step) bool { return step.Parallel != nil || step.Sequence != nil }
+func isStepBlock(step Step) bool { return describeStep(step).Kind == stepBlock }
 
 func hasStepBlocks(steps []Step) bool {
 	for _, step := range steps {

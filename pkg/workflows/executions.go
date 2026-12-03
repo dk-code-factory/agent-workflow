@@ -176,7 +176,7 @@ AND length(json_extract(CAST(m.record AS TEXT),'$.failure_acknowledgement.reques
 		if _, err = tx.ExecContext(ctx, "UPDATE executions SET status=?,record=? WHERE run_id=? AND generation=?", run.Status, b, id, run.Generation); err != nil {
 			return nil, err
 		}
-		if err = addEvent(ctx, tx, id, "run.waiting", run); err != nil {
+		if err = addRunCheckpointEvent(ctx, tx, &run); err != nil {
 			return nil, err
 		}
 		return &run, tx.Commit()

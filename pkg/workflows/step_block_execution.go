@@ -63,26 +63,27 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 	if err = validateReuseBindings(step, ec); err != nil {
 		return
 	}
-	if isStepBlock(step) {
+	form := describeStep(step)
+	if form.Kind == stepBlock {
 		return e.executeStepBlock(ctx, step, path, ec, req, slots)
 	}
-	if step.Conversation != nil {
+	if form.Kind == stepConversation {
 		return e.executeConversationStep(ctx, step, ec, req, slots)
 	}
-	if step.Protocol == ContainerActionV1 {
+	if form.Kind == stepContainerAction {
 		return e.executeContainerAction(ctx, step, ec, slots)
 	}
 	step, err = e.bindSkillOccurrence(ctx, step, ec)
 	if err != nil {
 		return
 	}
-	if hasLifecycle(step) || hasChecklist(step) {
+	if form.Lifecycle || form.Checklist {
 		return e.executeLifecycleStep(ctx, step, ec, slots, req.RetryUncertain, false)
 	}
-	if step.Uses == "input/wait" {
+	if form.Kind == stepInputWait {
 		return e.executeInputWait(ctx, step, ec)
 	}
-	if isApplicationAction(step.Uses) {
+	if form.Kind == stepRegisteredAction {
 		return e.executeApplicationAction(ctx, step, ec)
 	}
 	var attempt Attempt
