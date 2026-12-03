@@ -289,6 +289,18 @@ func retainedJobWorkerUnsafeClass(job JobExecution) string {
 	if job.WorkerUnsafeFailureClass != "" {
 		return job.WorkerUnsafeFailureClass
 	}
+	// Older records have no worker-policy summary. An independently retained
+	// non-schema failure still supplies its own diagnostic evidence. The main
+	// schema error may contain arbitrary property names or combined messages.
+	legacyClass := func(status, class, unsafeClass, message string) string {
+		if status == RunStatusSucceeded || status == RunStatusSkipped || class == "" || class == "schema" || message == "" {
+			return ""
+		}
+		return unsafeWorkerFailureClass(lifecycleError(StepExecution{Status: status, FailureClass: class, UnsafeFailureClass: unsafeClass, Error: message}))
+	}
+	if class := legacyClass(job.Status, job.FailureClass, job.UnsafeFailureClass, job.Error); class != "" {
+		return class
+	}
 	var stepClass func(StepExecution) string
 	stepClass = func(step StepExecution) string {
 		if step.Status == RunStatusSucceeded || step.Status == RunStatusSkipped {
@@ -296,6 +308,9 @@ func retainedJobWorkerUnsafeClass(job JobExecution) string {
 		}
 		if step.WorkerUnsafeFailureClass != "" {
 			return step.WorkerUnsafeFailureClass
+		}
+		if class := legacyClass(step.Status, step.FailureClass, step.UnsafeFailureClass, step.Error); class != "" {
+			return class
 		}
 		if step.Lifecycle != nil {
 			for _, handlers := range step.Lifecycle.Handlers {

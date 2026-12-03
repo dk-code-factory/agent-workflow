@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -645,7 +646,7 @@ func TestSchemaAuthorizationRunRecoveryAndWorkerReceipt(t *testing.T) {
         with:
           output:
             format: json
-            schema: {type: object, required: [disk-private-token], properties: {disk-private-token: {type: string}}}
+            schema: {type: object, required: [field-private-token], properties: {field-private-token: {type: string}}}
         onFailure:
           - id: observer
             argv: [authorization-error]
@@ -665,7 +666,8 @@ func TestSchemaAuthorizationRunRecoveryAndWorkerReceipt(t *testing.T) {
 					}
 					return nil, errors.New("provider failed: " + denial)
 				}}
-				ctx := t.Context()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
 				assertOutcome := func(run *Run, err error) {
 					t.Helper()
 					if run == nil || err == nil || FailureClass(err) != "schema" || run.FailureClass != "schema" || hardExecutionFailure(err) || unsafeWorkerFailureClass(err) != "authentication" || retainedJobWorkerUnsafeClass(run.Jobs[jobID]) != "authentication" {
@@ -694,20 +696,9 @@ func TestSchemaAuthorizationRunRecoveryAndWorkerReceipt(t *testing.T) {
 				if loadErr != nil || saved.Jobs[jobID].WorkerUnsafeFailureClass != "authentication" {
 					t.Fatalf("missing durable worker evidence: %+v %v", saved, loadErr)
 				}
-				// A job without the new summary can still use its retained step
-				// and reusable-child policy evidence.
-				var strip func(map[string]JobExecution)
-				strip = func(jobs map[string]JobExecution) {
-					for id, job := range jobs {
-						job.WorkerUnsafeFailureClass = ""
-						strip(job.ChildJobs)
-						jobs[id] = job
-					}
-				}
-				strip(saved.Jobs)
-				if saveErr := store.Save(ctx, saved); saveErr != nil {
-					t.Fatal(saveErr)
-				}
+				// Remove every introduced worker field in root/child runs and
+				// attempts, including nested handlers, to model a legacy database.
+				stripLegacyWorkerCheckpoints(t, ctx, store, run.ID, map[string]bool{})
 				if closeErr := store.Close(); closeErr != nil {
 					t.Fatal(closeErr)
 				}
@@ -746,10 +737,7 @@ func TestConversationMixedFailureRecovery(t *testing.T) {
 					if req.AgentID == "builder" {
 						return result, conversationCall(ctx, req, "next", "send", `{"to":"reviewer","message":"review"}`)
 					}
-					if callErr := conversationCall(ctx, req, "invalid", "finish", `{}`); callErr == nil {
-						t.Fatal("invalid completion accepted")
-					}
-					return result, independent.err
+					return result, rejectedConversationFinish(ctx, req, independent.err)
 				})
 				source := strings.ReplaceAll(conversationYAML, "answer:", fmt.Sprintf("%q:", name))
 				source = strings.Replace(source, "required: [answer]", fmt.Sprintf("required: [%q]", name), 1)
@@ -762,7 +750,8 @@ func TestConversationMixedFailureRecovery(t *testing.T) {
 				e, store := durableExecutor(t, source, runner)
 				boundary := &failureCommandBoundary{failure: errors.New("unexpected downstream command")}
 				e.Boundary = boundary
-				ctx := t.Context()
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
 				assertOutcome := func(run *Run, err error) {
 					t.Helper()
 					step := run.Jobs["solve"].Steps["solution"]
@@ -818,5 +807,167 @@ func TestConversationMixedFailureRecovery(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func stripLegacyWorkerStepMetadata(step StepExecution) StepExecution {
+	step.WorkerUnsafeFailureClass = ""
+	if step.Lifecycle != nil {
+		for kind, handlers := range step.Lifecycle.Handlers {
+			for index, handler := range handlers {
+				handlers[index] = stripLegacyWorkerStepMetadata(handler)
+			}
+			step.Lifecycle.Handlers[kind] = handlers
+		}
+	}
+	return step
+}
+
+func stripLegacyWorkerJobMetadata(jobs map[string]JobExecution) (childRuns []string) {
+	for id, job := range jobs {
+		job.WorkerUnsafeFailureClass = ""
+		for stepID, step := range job.Steps {
+			job.Steps[stepID] = stripLegacyWorkerStepMetadata(step)
+		}
+		if job.ChildRunID != "" {
+			childRuns = append(childRuns, job.ChildRunID)
+		}
+		childRuns = append(childRuns, stripLegacyWorkerJobMetadata(job.ChildJobs)...)
+		for _, item := range job.Items {
+			childRuns = append(childRuns, stripLegacyWorkerJobMetadata(item.Jobs)...)
+		}
+		for _, iteration := range job.Iterations {
+			for stepID, step := range iteration.Steps {
+				iteration.Steps[stepID] = stripLegacyWorkerStepMetadata(step)
+			}
+		}
+		jobs[id] = job
+	}
+	return childRuns
+}
+
+func stripLegacyWorkerCheckpoints(t *testing.T, ctx context.Context, store *SQLiteStore, runID string, visited map[string]bool) {
+	t.Helper()
+	if visited[runID] {
+		return
+	}
+	visited[runID] = true
+	run, _, err := store.Load(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childRuns := stripLegacyWorkerJobMetadata(run.Jobs)
+	encoded, err := json.Marshal(run)
+	if err != nil || strings.Contains(string(encoded), "worker_unsafe_failure_class") {
+		t.Fatalf("legacy run still has worker fields: %s %v", encoded, err)
+	}
+	if err := store.Save(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	attempts, err := store.Attempts(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range attempts {
+		attempt.Result = stripLegacyWorkerStepMetadata(attempt.Result)
+		if attempt.Conversation != nil {
+			attempt.Conversation.WorkerUnsafeFailureClass = ""
+		}
+		encoded, err := json.Marshal(attempt)
+		if err != nil || strings.Contains(string(encoded), "worker_unsafe_failure_class") || strings.Contains(string(encoded), "workerUnsafeFailureClass") {
+			t.Fatalf("legacy attempt still has worker fields: %s %v", encoded, err)
+		}
+		// Completed attempts are immutable through the production journal API.
+		// This disposable fixture deliberately writes the older wire format.
+		if _, err := store.db.ExecContext(ctx, "UPDATE attempts SET record=? WHERE id=?", encoded, attempt.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, childID := range childRuns {
+		stripLegacyWorkerCheckpoints(t, ctx, store, childID, visited)
+	}
+}
+
+func TestLegacyWorkerAuthorizationCheckpointEvidence(t *testing.T) {
+	for _, location := range []string{"step", "handler", "child", "child-summary", "item", "item-summary", "history"} {
+		for _, independent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/independent=%v", location, independent), func(t *testing.T) {
+				// The schema diagnostic itself contains worker authorization
+				// signal. Only the separate ordinary failure may establish a guard.
+				schema := StepExecution{Status: RunStatusFailed, FailureClass: "schema", Error: "invalid structured output: missing 403 forbidden permission denied authorization credential"}
+				evidence := schema
+				if independent {
+					evidence = StepExecution{Status: RunStatusFailed, FailureClass: "execution", Error: "provider failed: 403 Forbidden"}
+				}
+				job := JobExecution{Status: RunStatusFailed, FailureClass: "schema", Error: schema.Error, Steps: map[string]StepExecution{"invalid": schema}}
+				child := JobExecution{Status: RunStatusFailed, FailureClass: "schema", Error: schema.Error, Steps: map[string]StepExecution{"evidence": evidence}}
+				if strings.HasSuffix(location, "-summary") {
+					child.Steps = nil
+					child.FailureClass, child.Error = evidence.FailureClass, evidence.Error
+				}
+				switch location {
+				case "step":
+					job.Steps["evidence"] = evidence
+				case "handler":
+					schema.Lifecycle = &StepLifecycle{Handlers: map[string][]StepExecution{"onFailure": {evidence}}}
+					job.Steps["invalid"] = schema
+				case "child", "child-summary":
+					job.ChildJobs = map[string]JobExecution{"child": child}
+				case "item", "item-summary":
+					job.Items = []IterationItemResult{{Jobs: map[string]JobExecution{"child": child}}}
+				case "history":
+					job.Iterations = []JobIteration{{Steps: map[string]StepExecution{"evidence": evidence}}}
+				}
+				// Round-trip the legacy wire representation, which has none of
+				// the new optional worker-policy summaries at any depth.
+				encoded, err := json.Marshal(job)
+				if err != nil || strings.Contains(string(encoded), "worker_unsafe_failure_class") {
+					t.Fatalf("invalid legacy fixture: %s %v", encoded, err)
+				}
+				var restored JobExecution
+				if err := json.Unmarshal(encoded, &restored); err != nil {
+					t.Fatal(err)
+				}
+				outcome := jobRunOutcome(map[string]Job{"task": {}}, map[string]JobExecution{"task": restored}, []string{"task"}, false, nil, nil)
+				want := ""
+				if independent {
+					want = "authentication"
+				}
+				if outcome.status != RunStatusFailed || outcome.failureClass != "schema" || hardExecutionFailure(outcome.err) || unsafeWorkerFailureClass(outcome.err) != want {
+					t.Fatalf("legacy arbitration changed policy: %+v worker=%s want=%s", outcome, unsafeWorkerFailureClass(outcome.err), want)
+				}
+				redacted := RedactError(outcome.err, map[string]string{"secret": "invalid structured output"})
+				if FailureClass(redacted) != "schema" || unsafeWorkerFailureClass(redacted) != want {
+					t.Fatalf("legacy redaction lost policy: %v", redacted)
+				}
+			})
+		}
+	}
+}
+
+func rejectedConversationFinish(ctx context.Context, req SessionRequest, independent error) error {
+	if err := conversationCall(ctx, req, "invalid", "finish", `{}`); err == nil {
+		return errors.New("invalid completion accepted")
+	}
+	return independent
+}
+
+func TestConversationAcceptedFinishReturnsPromptly(t *testing.T) {
+	runner := newConversationSession(func(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
+		result := conversationEvent(req, emit)
+		if req.AgentID == "builder" {
+			return result, conversationCall(ctx, req, "next", "send", `{"to":"reviewer","message":"review"}`)
+		}
+		return result, rejectedConversationFinish(ctx, req, context.Canceled)
+	})
+	// Deliberately accept the empty completion to exercise the regression
+	// callback's failure branch without exiting the executor's worker goroutine.
+	source := strings.Replace(conversationYAML, "required: [answer]", "required: []", 1)
+	e, _ := durableExecutor(t, source, runner)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"task": "task"}})
+	if ctx.Err() != nil || run == nil || run.Status != RunStatusFailed || err == nil || !strings.Contains(err.Error(), "invalid completion accepted") || runner.calls.Load() != 2 {
+		t.Fatalf("accepted completion failed to return its diagnostic: run=%+v err=%v calls=%d", run, err, runner.calls.Load())
 	}
 }
