@@ -56,16 +56,15 @@ func (s *Server) executeOwner(ctx context.Context, cancel context.CancelFunc, id
 		s.logExecutionFailure(id, generation, err)
 		current, _, loadErr := s.Store.Load(context.Background(), id)
 		if loadErr == nil && current.Generation == generation {
-			if current.Status == workflows.RunStatusQueued || current.Status == workflows.RunStatusRunning || errors.Is(err, process.ErrCleanup) {
-				current.Status = workflows.RunStatusNeedsAttention
-				if errors.Is(err, context.Canceled) && !errors.Is(err, process.ErrCleanup) {
-					if requested, cancelErr := s.Store.CancellationRequested(context.Background(), id); cancelErr == nil && requested {
-						current.Status = workflows.RunStatusCanceled
-					}
+			requested := false
+			if errors.Is(err, context.Canceled) && !errors.Is(err, process.ErrCleanup) {
+				if observed, cancelErr := s.Store.CancellationRequested(context.Background(), id); cancelErr == nil {
+					requested = observed
 				}
-				current.Error = workflows.Redact(err.Error(), secrets)
-				current.FailureClass = workflows.FailureClass(err)
-				current.FinishedAt = time.Now().UTC()
+			}
+			if outcome, publish := fallbackExecutionOutcome(*current, err, requested, time.Now().UTC()); publish {
+				outcome.errorText = workflows.Redact(outcome.errorText, secrets)
+				outcome.apply(current)
 				if saveErr := s.Store.Save(context.Background(), current); saveErr != nil {
 					s.storageErrors.Add(1)
 					slog.Error("failed to persist execution outcome", "run_id", id, "generation", generation, "failure_class", "storage")

@@ -283,14 +283,7 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Run) error {
 		if controlErr != nil {
 			return controlErr
 		}
-		if control.Canceled {
-			final.Status = RunStatusCanceled
-			final.FinishedAt = time.Now().UTC()
-		} else if origin == r.ID && control.Paused && (final.FailureClass == "" || final.FailureClass == "canceled") {
-			final.Status = RunStatusInterrupted
-			final.Error, final.FailureClass = "", ""
-			final.FinishedAt = time.Time{}
-		}
+		publicationRunOutcome(final, control, origin == r.ID, time.Now().UTC()).apply(&final)
 	}
 	if err = saveRunTx(ctx, tx, &final); err != nil {
 		return err
