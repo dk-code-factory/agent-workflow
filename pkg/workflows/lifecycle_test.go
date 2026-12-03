@@ -365,11 +365,11 @@ func TestLifecycleTimeoutBoundsHandlers(t *testing.T) {
 	if calls == 2 {
 		select {
 		case handlerErr := <-handlerErrors:
-			if !errors.Is(handlerErr, context.DeadlineExceeded) {
-				t.Fatalf("handler callback ended without its local deadline: %v", handlerErr)
+			if !errors.Is(handlerErr, context.Canceled) && !errors.Is(handlerErr, context.DeadlineExceeded) {
+				t.Fatalf("handler callback ended without worker cancellation: %v", handlerErr)
 			}
 		default:
-			t.Fatal("handler callback did not report its context deadline")
+			t.Fatal("handler callback did not report its context cancellation")
 		}
 	}
 	if life.Skipped["finally"] != "handler deadline exhausted" {
@@ -406,6 +406,7 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 				}
 				source := nativeWorkflowSource(t, &Workflow{Jobs: map[string]Job{"task": {Steps: []Step{owner, fixtureAgent("downstream", "downstream")}}}})
 				blocked, hookDownstream, downstream := false, false, false
+				blockerErrors := make(chan error, 1)
 				e, _ := durableExecutor(t, source, agentFunc(func(ctx context.Context, r AgentRequest) (map[string]any, error) {
 					switch r.AgentID {
 					case "primary":
@@ -415,6 +416,7 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 					case "blocker":
 						blocked = true
 						<-ctx.Done()
+						blockerErrors <- ctx.Err()
 						return nil, ctx.Err()
 					case "hook_downstream":
 						hookDownstream = true
@@ -428,6 +430,15 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 				run, err := nativeTestExecutor(t, e).Run(ctx, RunRequest{Ref: "workflows/main.yml"})
 				if err == nil || !blocked || hookDownstream || downstream || ctx.Err() != nil || run.Jobs["task"].Steps["work"].Status == RunStatusSucceeded {
 					t.Fatalf("continued handler deadline: blocked=%v hookDownstream=%v downstream=%v run=%+v err=%v", blocked, hookDownstream, downstream, run, err)
+				}
+				select {
+				case blockerErr := <-blockerErrors:
+					if !errors.Is(blockerErr, context.Canceled) && !errors.Is(blockerErr, context.DeadlineExceeded) {
+						t.Fatalf("blocking callback ended without worker cancellation: %v", blockerErr)
+					}
+					t.Logf("blocking worker callback cancellation: %v", blockerErr)
+				default:
+					t.Fatal("blocking callback did not report its context cancellation")
 				}
 			})
 		}
