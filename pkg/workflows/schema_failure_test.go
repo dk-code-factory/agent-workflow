@@ -1,0 +1,300 @@
+package workflows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dk-code-factory/agent-workflow/pkg/operational"
+	"github.com/dk-code-factory/agent-workflow/pkg/process"
+	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
+)
+
+var schemaDiagnosticNames = []string{"name", "disk", "storage", "credential", "401", "uncertain", "403 forbidden", "authorization", "permission denied"}
+
+func TestStructuredOutputFailureIdentity(t *testing.T) {
+	for _, name := range schemaDiagnosticNames {
+		t.Run(name, func(t *testing.T) {
+			step := Step{With: map[string]any{"output": map[string]any{"format": "json", "schema": map[string]any{"type": "object", "required": []any{name}, "properties": map[string]any{name: map[string]any{"type": "string"}}}}}}
+			_, failure := validateCommandOutput(map[string]any{"stdout": "{}"}, step, expressionContext{})
+			if failure == nil || !strings.Contains(failure.Error(), name) {
+				t.Fatalf("missing validation diagnostic: %v", failure)
+			}
+			retained := lifecycleError(StepExecution{Status: RunStatusFailed, Error: failure.Error(), FailureClass: FailureClass(failure)})
+			for _, err := range []error{failure, fmt.Errorf("step: %w", failure), errors.Join(errors.New("ordinary failure"), failure), retained, fmt.Errorf("step: %w", retained)} {
+				if got := FailureClass(err); got != "schema" {
+					t.Fatalf("schema diagnostic changed class to %s: %v", got, err)
+				}
+				if got := unsafeWorkerFailureClass(err); got != "" {
+					t.Fatalf("schema diagnostic became unsafe %s: %v", got, err)
+				}
+				if hardExecutionFailure(err) {
+					t.Fatalf("schema diagnostic blocked continuation: %v", err)
+				}
+			}
+		})
+	}
+	if FailureClass(structuredOutputFailure("disk")) != "schema" {
+		t.Fatal("typed identity depends on message")
+	}
+}
+
+func TestStructuredOutputFailurePreservesIndependentSafety(t *testing.T) {
+	schema := structuredOutputFailure("invalid structured output: credential disk uncertain")
+	for _, tc := range []struct {
+		name          string
+		err           error
+		class, unsafe string
+	}{
+		{"storage", &runtimeexec.StorageError{Err: errors.New("write: no space left on device")}, "storage", "storage"},
+		{"persistence", errStepPersistence, "storage", "storage"},
+		{"cleanup", process.ErrCleanup, "needs_attention", "needs_attention"},
+		{"integrity", ErrActionIntegrity, "action_integrity", "action_integrity"},
+		{"prerequisite", operational.ErrUnavailable, "prerequisite", "prerequisite"},
+		{"cancellation", context.Canceled, "schema", "canceled"},
+		{"authorization", errors.New("403 forbidden"), "schema", "authentication"},
+		{"authentication", errors.New("401 invalid credential"), "authentication", "authentication"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "storage" && (FailureClass(tc.err) != "storage" || unsafeWorkerFailureClass(tc.err) != "storage") {
+				t.Fatal("explicit storage classifications disagree")
+			}
+			for _, err := range []error{errors.Join(schema, tc.err), errors.Join(tc.err, schema), fmt.Errorf("outer: %w", errors.Join(schema, fmt.Errorf("independent: %w", tc.err)))} {
+				if got := FailureClass(err); got != tc.class {
+					t.Fatalf("class %s want %s: %v", got, tc.class, err)
+				}
+				if got := unsafeWorkerFailureClass(err); got != tc.unsafe {
+					t.Fatalf("unsafe %s want %s: %v", got, tc.unsafe, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCommandSchemaNamesPreserveContinuationAndLifecycleAdmission(t *testing.T) {
+	for _, name := range schemaDiagnosticNames {
+		for _, lifecycle := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lifecycle=%v", name, lifecycle), func(t *testing.T) {
+				hooks := ""
+				if lifecycle {
+					hooks = "        onFailure:\n          - id: report\n            argv: [printf, reported]\n        finally:\n          - id: cleanup\n            argv: [printf, cleaned]\n"
+				}
+				source := fmt.Sprintf(`jobs:
+  task:
+    steps:
+      - id: invalid
+        argv: [printf, '{}']
+        continue-on-error: true
+%s        with:
+          output:
+            format: json
+            schema:
+              type: object
+              required: [%q]
+              properties:
+                %q: {type: string}
+      - id: after
+        argv: [printf, continued]
+`, hooks, name, name)
+				e, store := durableExecutor(t, source, nil)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+				if err != nil || run == nil || run.Status != RunStatusSucceeded {
+					t.Fatalf("schema diagnostic blocked run: %+v %v", run, err)
+				}
+				job := run.Jobs["task"]
+				invalid := job.Steps["invalid"]
+				if invalid.FailureClass != "schema" || job.Steps["after"].Outputs["stdout"] != "continued" {
+					t.Fatalf("schema continuation changed: %+v", job)
+				}
+				if lifecycle {
+					if invalid.Lifecycle == nil || invalid.Lifecycle.OriginalClass != "schema" {
+						t.Fatalf("lost lifecycle schema identity: %+v", invalid)
+					}
+					for _, hook := range []string{"onFailure", "finally"} {
+						results := invalid.Lifecycle.Handlers[hook]
+						if len(results) != 1 || results[0].Status != RunStatusSucceeded {
+							t.Fatalf("%s not admitted: %+v", hook, invalid.Lifecycle)
+						}
+					}
+				}
+				attempts, err := store.Attempts(ctx, run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := 2
+				if lifecycle {
+					expected = 4
+				}
+				if len(attempts) != expected {
+					t.Fatalf("attempts %d want %d", len(attempts), expected)
+				}
+				before := append([]Attempt(nil), attempts...)
+				resumed, _ := e.Resume(ctx, run.ID, nil, false)
+				if resumed == nil {
+					t.Fatal("completed run unavailable on resume")
+				}
+				after, err := store.Attempts(ctx, run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(before, after) {
+					t.Fatal("resume replayed completed schema failure or following effects")
+				}
+			})
+		}
+	}
+}
+
+func TestAgentAndFallbackSchemaNamesPreserveLifecycleAdmission(t *testing.T) {
+	for _, name := range schemaDiagnosticNames {
+		t.Run(name, func(t *testing.T) {
+			source := editNativeWorkflow(t, lifecycleWorkflow, func(w *Workflow) {
+				job := w.Jobs["task"]
+				job.Steps[0].With["output"] = map[string]any{"format": "json", "repair-attempts": 0, "schema": map[string]any{"type": "object", "required": []any{name}, "properties": map[string]any{name: map[string]any{"type": "string"}}}}
+				w.Jobs["task"] = job
+			})
+			var calls []string
+			e, _ := durableExecutor(t, source, agentFunc(func(_ context.Context, req AgentRequest) (map[string]any, error) {
+				calls = append(calls, req.AgentID)
+				if req.AgentID == "primary" {
+					return map[string]any{"text": "{}"}, nil
+				}
+				return map[string]any{"text": "done", "structured": map[string]any{name: "valid"}}, nil
+			}))
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+			if err != nil || run == nil || run.Status != RunStatusSucceeded || !reflect.DeepEqual(calls, []string{"primary", "backup", "cleanup"}) {
+				t.Fatalf("schema rejected recovery: calls=%v run=%+v err=%v", calls, run, err)
+			}
+			result := run.Jobs["task"].Steps["work"]
+			if result.Lifecycle == nil || result.Lifecycle.OriginalClass != "schema" {
+				t.Fatalf("agent validation changed class: %+v", result)
+			}
+			workflow, err := Parse([]byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			invalid := validateLifecycleReplacement(workflow.Jobs["task"].Steps[0], map[string]any{"structured": map[string]any{}}, expressionContext{})
+			if invalid == nil || FailureClass(invalid) != "schema" || unsafeWorkerFailureClass(invalid) != "" {
+				t.Fatalf("fallback diagnostic changed identity: %v", invalid)
+			}
+		})
+	}
+}
+
+func TestSchemaAggregateAuthorizationRetainsWorkerBarrier(t *testing.T) {
+	for _, denial := range []string{"403 Forbidden", "authorization failed", "permission denied", "access denied", "unauthorized"} {
+		t.Run(denial, func(t *testing.T) {
+			failure := errors.Join(structuredOutputFailure("invalid structured output: disk credential uncertain"), errors.New("provider failed: "+denial))
+			manager, req, msg := failureFixtureWithSession(t, &failedNativeSession{failure: failure})
+			ctx := failureTestContext(t)
+			if msg.UnsafeFailureClass != "authentication" {
+				t.Fatalf("independent authorization lost barrier: %+v", msg)
+			}
+			if _, err := manager.AcknowledgeFailure(ctx, req); err == nil {
+				t.Fatal("independent authorization was acknowledged")
+			}
+			messages, err := manager.Messages(ctx, req.RunID, req.WorkerID)
+			if err != nil || len(messages) != 1 || !reflect.DeepEqual(messages[0], msg) {
+				t.Fatalf("durable authorization identity changed: %+v %v", messages, err)
+			}
+			if err := manager.StopRun(ctx, req.RunID); !errors.Is(err, process.ErrCleanup) {
+				t.Fatalf("authorization lost cleanup barrier: %v", err)
+			}
+		})
+	}
+}
+
+func TestConversationSchemaNamesRemainSchemaFailures(t *testing.T) {
+	for _, name := range schemaDiagnosticNames {
+		t.Run(name, func(t *testing.T) {
+			runner := newConversationSession(func(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
+				result := conversationEvent(req, emit)
+				if req.AgentID == "builder" {
+					return result, conversationCall(ctx, req, "next", "send", `{"to":"reviewer","message":"review"}`)
+				}
+				if err := conversationCall(ctx, req, "invalid", "finish", `{}`); err == nil {
+					return result, errors.New("invalid completion accepted")
+				}
+				return result, nil
+			})
+			source := strings.ReplaceAll(conversationYAML, "answer:", fmt.Sprintf("%q:", name))
+			source = strings.Replace(source, "required: [answer]", fmt.Sprintf("required: [%q]", name), 1)
+			e, store := durableExecutor(t, source, runner)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"task": "task"}})
+			if err == nil || run == nil || run.Status != RunStatusFailed || runner.calls.Load() != 2 {
+				t.Fatalf("invalid completion: run=%+v calls=%d err=%v", run, runner.calls.Load(), err)
+			}
+			if result := run.Jobs["solve"].Steps["solution"]; result.FailureClass != "schema" || run.FailureClass != "schema" || FailureClass(err) != "schema" {
+				t.Fatalf("conversation diagnostic changed class: %+v", result)
+			}
+			attempts, err := store.Attempts(ctx, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, attempt := range attempts {
+				if attempt.Conversation == nil || attempt.Conversation.Failure == "" {
+					continue
+				}
+				found = true
+				restored := (&conversationExecution{state: attempt.Conversation}).failure()
+				if FailureClass(restored) != "schema" || unsafeWorkerFailureClass(restored) != "" {
+					t.Fatalf("conversation checkpoint lost schema identity: %v", restored)
+				}
+			}
+			if !found {
+				t.Fatal("missing durable conversation failure")
+			}
+		})
+	}
+}
+
+func TestCommandSchemaFailureRunAndReusableOutcome(t *testing.T) {
+	for _, name := range schemaDiagnosticNames {
+		for _, reusable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reusable=%v", name, reusable), func(t *testing.T) {
+				source := fmt.Sprintf(`jobs:
+  task:
+    steps:
+      - id: invalid
+        argv: [printf, '{}']
+        with:
+          output:
+            format: json
+            schema:
+              type: object
+              required: [%q]
+              properties:
+                %q: {type: string}
+`, name, name)
+				e, store := durableExecutor(t, source, nil)
+				jobID := "task"
+				if reusable {
+					writeWorkflow(t, e.WorkspaceDir, "child.yml", "on: {workflow_call: {}}\n"+source)
+					writeWorkflow(t, e.WorkspaceDir, "main.yml", "jobs: {call: {uses: workflows/child.yml}}\n")
+					jobID = "call"
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+				if err == nil || run == nil || run.Status != RunStatusFailed || run.FailureClass != "schema" || FailureClass(err) != "schema" || run.Jobs[jobID].FailureClass != "schema" {
+					t.Fatalf("run aggregation lost schema identity: %+v %v", run, err)
+				}
+				saved, _, loadErr := store.Load(ctx, run.ID)
+				if loadErr != nil || saved.FailureClass != "schema" || saved.Jobs[jobID].FailureClass != "schema" {
+					t.Fatalf("durable outcome lost schema identity: %+v %v", saved, loadErr)
+				}
+			})
+		}
+	}
+}

@@ -450,6 +450,9 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		}
 		if (job.Status == RunStatusFailed && (!w.Jobs[id].ContinueOnError || (req.ordered && w.Jobs[id].ForEach == nil))) || job.Status == RunStatusNeedsAttention {
 			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
+			if job.FailureClass == "schema" {
+				jobErr = structuredOutputFailure(jobErr.Error())
+			}
 			if job.FailureClass == "provider_failure" {
 				jobErr = fmt.Errorf("%w: %v", ErrProviderFailure, jobErr)
 			}
@@ -995,7 +998,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return outputs, nil
 		}
 		if a.RepairCount >= repairLimit {
-			return failedSchemaOutputs(outputs), fmt.Errorf("invalid structured output: %s (schema repair exhausted)", validated.Error)
+			return failedSchemaOutputs(outputs), structuredOutputFailure(fmt.Sprintf("invalid structured output: %s (schema repair exhausted)", validated.Error))
 		}
 		req.RepairOnly = true
 		req.Prompt = "Previous response failed validation: " + validated.Error + "\nFormat the following data as a corrected complete JSON value. Do not execute tools or repeat the original task.\n" + responseText + "\n" + contract.Instruction()
@@ -1012,7 +1015,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return failedSchemaOutputs(outputs), fmt.Errorf("structured output repair failed: %w", err)
 		}
 		if repaired == nil {
-			return failedSchemaOutputs(outputs), fmt.Errorf("structured output repair returned no result")
+			return failedSchemaOutputs(outputs), structuredOutputFailure("structured output repair returned no result")
 		}
 		a.RepairOutputs = append(a.RepairOutputs, cloneJSONValue(repaired).(map[string]any))
 		a.Phase = "repair_completed"

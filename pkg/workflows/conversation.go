@@ -47,6 +47,7 @@ type ConversationState struct {
 	Finished         bool                           `json:"finished"`
 	Result           any                            `json:"result,omitempty"`
 	Failure          string                         `json:"failure,omitempty"`
+	FailureClass     string                         `json:"failureClass,omitempty"`
 	IntegrityFailure bool                           `json:"integrityFailure,omitempty"`
 	Deadline         time.Time                      `json:"deadline"`
 }
@@ -214,10 +215,14 @@ func (c *conversationExecution) failure() error {
 	if c.state.IntegrityFailure {
 		return fmt.Errorf("%w: %s", ErrActionIntegrity, c.state.Failure)
 	}
+	if c.state.FailureClass != "" {
+		return lifecycleError(StepExecution{Status: RunStatusFailed, Error: c.state.Failure, FailureClass: c.state.FailureClass})
+	}
 	return errors.New(c.state.Failure)
 }
 func (c *conversationExecution) fail(ctx context.Context, err error, integrity bool) error {
 	c.state.Failure = err.Error()
+	c.state.FailureClass = classifyFailure(err)
 	c.state.IntegrityFailure = integrity
 	return errors.Join(c.failure(), c.save(context.WithoutCancel(ctx)))
 }
@@ -618,7 +623,7 @@ func (b *conversationTools) Call(ctx context.Context, req ToolRequest) (json.Raw
 	ownsTurn := c.state.Active != nil && c.state.Active.To == b.role && b.turn == c.attempt.StepID+"/conversation/"+fmt.Sprint(c.state.Turns)
 	rejectArguments := func(err error) error {
 		if req.Tool == "finish" && b.role == c.state.FinishBy && ownsTurn && c.state.Sessions[b.role] != "" && !c.state.Finished {
-			return c.fail(ctx, fmt.Errorf("invalid structured output: %w", err), false)
+			return c.fail(ctx, structuredOutputFailure(fmt.Sprintf("invalid structured output: %s", err)), false)
 		}
 		return err
 	}
@@ -670,11 +675,11 @@ func (b *conversationTools) Call(ctx context.Context, req ToolRequest) (json.Raw
 			return nil, fmt.Errorf("only %s may finish", c.state.FinishBy)
 		}
 		if _, ok := value.(map[string]any); !ok {
-			return nil, c.fail(ctx, fmt.Errorf("invalid structured output: completion must be a JSON object"), false)
+			return nil, c.fail(ctx, structuredOutputFailure("invalid structured output: completion must be a JSON object"), false)
 		}
 		checked := ValidateAgentStructuredOutput(string(req.Arguments), c.contract)
 		if !checked.Valid {
-			return nil, c.fail(ctx, fmt.Errorf("invalid structured output: %s", checked.Error), false)
+			return nil, c.fail(ctx, structuredOutputFailure(fmt.Sprintf("invalid structured output: %s", checked.Error)), false)
 		}
 		c.state.Finished = true
 		c.state.Result = checked.Structured

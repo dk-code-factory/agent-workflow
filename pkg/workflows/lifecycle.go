@@ -575,10 +575,10 @@ func validateLifecycleReplacement(step Step, outputs map[string]any, ec expressi
 	}
 	value, ok := outputs["structured"]
 	if !ok {
-		return fmt.Errorf("structured output fallback is missing structured result")
+		return structuredOutputFailure("structured output fallback is missing structured result")
 	}
 	if err := validateJSONSchemaValue(value, contract.Schema, "$"); err != nil {
-		return fmt.Errorf("structured output fallback: %w", err)
+		return structuredOutputFailure(fmt.Sprintf("structured output fallback: %s", err))
 	}
 	return nil
 }
