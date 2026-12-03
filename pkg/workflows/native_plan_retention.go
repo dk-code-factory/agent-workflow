@@ -153,8 +153,16 @@ func nativePlanStrictJSONDepth(raw []byte, value any, maxDepth int) error {
 	return nil
 }
 
+// Marker detection needs decoded object names, never retained value bytes.
+// json.Unmarshal validates the complete input before invoking value callbacks,
+// just as it does for RawMessage; discarding a validated value removes only its
+// byte copy. Keep the map and EqualFold matching, including null and duplicates.
+type nativePlanJSONDiscard struct{}
+
+func (*nativePlanJSONDiscard) UnmarshalJSON([]byte) error { return nil }
+
 func nativePlanJSONField(raw []byte, name string) bool {
-	var fields map[string]json.RawMessage
+	var fields map[string]nativePlanJSONDiscard
 	if json.Unmarshal(raw, &fields) != nil {
 		return false
 	}
