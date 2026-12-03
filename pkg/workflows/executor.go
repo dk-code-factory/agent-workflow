@@ -435,6 +435,7 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		if active == 0 {
 			break
 		}
+		observeOrchestration(ctx, orchestrationObservation{phase: "wait", kind: "jobs", width: len(w.Jobs), active: active})
 		finished := <-done
 		active--
 		run.Jobs[finished.id] = finished.result

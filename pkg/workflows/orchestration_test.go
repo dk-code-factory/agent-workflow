@@ -84,6 +84,18 @@ func TestOrchestrationWideQueuesCancelAndJoin(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
+			observations := make(chan orchestrationObservation, 128)
+			var snapshots atomic.Int32
+			ctx = context.WithValue(ctx, orchestrationObserverKey{}, func(observation orchestrationObservation) {
+				if observation.phase == "snapshot" {
+					snapshots.Add(1)
+					return
+				}
+				select {
+				case observations <- observation:
+				case <-ctx.Done():
+				}
+			})
 			root := t.TempDir()
 			writeWorkflow(t, root, "main.yml", wideOrchestrationSource(kind, 1000))
 			// Block the execution lease before starting, so no fake effect can
@@ -109,6 +121,42 @@ func TestOrchestrationWideQueuesCancelAndJoin(t *testing.T) {
 					}
 				}
 			}()
+			// Wait for each scheduler to finish its initial admission pass.
+			// Effects are blocked, so no completion can reopen a window. An eager
+			// scheduler must report its full fan-out here before cancellation can
+			// hide late workers behind the leaf's context guards.
+			passes := 1
+			if kind == "nested" {
+				passes = 5 // one job scheduler and four parallel-block schedulers
+			}
+			for range passes {
+				select {
+				case observed := <-observations:
+					wantWidth, wantActive := 1000, orchestrationWindow
+					if kind == "nested" {
+						if observed.kind == "jobs" {
+							wantWidth, wantActive = 4, 4
+						} else {
+							wantActive = orchestrationWindow / 4
+						}
+					}
+					if observed.phase != "wait" || observed.width != wantWidth || observed.active != wantActive {
+						t.Fatalf("completed admission pass: %+v; want width=%d active=%d", observed, wantWidth, wantActive)
+					}
+				case got := <-done:
+					joined = true
+					t.Fatalf("execution stopped before admission observation: %v", got.err)
+				case <-ctx.Done():
+					t.Fatal("scheduler did not reach its completion wait")
+				}
+			}
+			wantSnapshots := int32(orchestrationWindow)
+			if kind == "jobs" {
+				wantSnapshots = 0
+			}
+			if snapshots.Load() != wantSnapshots {
+				t.Fatalf("private contexts before cancellation=%d; want %d", snapshots.Load(), wantSnapshots)
+			}
 			for range orchestrationWindow {
 				select {
 				case <-b.entered:

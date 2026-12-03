@@ -208,6 +208,7 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 					cancel()
 					break
 				}
+				observeOrchestration(branchCtx, orchestrationObservation{phase: "snapshot", kind: "branches"})
 				active++
 				execute := func() {
 					r, failure := e.executeDeclaredStep(childCtx, child, childPath, childEC, req, slots)
@@ -233,6 +234,7 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 			if active == 0 {
 				break
 			}
+			observeOrchestration(branchCtx, orchestrationObservation{phase: "wait", kind: "branches", width: len(children), active: active})
 			child := <-done
 			active--
 			children[child.index] = child

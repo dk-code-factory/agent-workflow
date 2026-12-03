@@ -27,3 +27,22 @@ func orchestrationChildren(ctx context.Context, count int) (int, context.Context
 	}
 	return window, context.WithValue(ctx, orchestrationAllowanceKey{}, allowance/window)
 }
+
+// The optional internal observer exposes scheduler boundaries to deterministic
+// tests. Observations supply no admission decisions. Calls can overlap across child
+// schedulers, so an observer must be concurrency-safe and return promptly.
+// A snapshot observation follows creation of a private branch context (excluding
+// shared preflight validation). A wait observation follows the admission pass,
+// before receiving a completion; active includes all admitted, uncollected work.
+type orchestrationObserverKey struct{}
+
+type orchestrationObservation struct {
+	phase, kind   string
+	width, active int
+}
+
+func observeOrchestration(ctx context.Context, observation orchestrationObservation) {
+	if observe, ok := ctx.Value(orchestrationObserverKey{}).(func(orchestrationObservation)); ok {
+		observe(observation)
+	}
+}
