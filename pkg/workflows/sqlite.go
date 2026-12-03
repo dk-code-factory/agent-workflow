@@ -322,7 +322,7 @@ func saveRunTx(ctx context.Context, tx *sql.Tx, r *Run) error {
 	if _, err = tx.ExecContext(ctx, "UPDATE executions SET status=?,record=? WHERE run_id=? AND generation=?", r.Status, b, r.ID, r.Generation); err != nil {
 		return err
 	}
-	if err = addEvent(ctx, tx, r.ID, "run."+r.Status, r); err != nil {
+	if err = addRunCheckpointEvent(ctx, tx, r); err != nil {
 		return err
 	}
 	r.Owner = owner
@@ -597,6 +597,7 @@ func (s *SQLiteStore) Events(ctx context.Context, id string, after int64) ([]Eve
 		if err = rows.Scan(&e.Sequence, &e.RunID, &stamp, &e.Type, &e.Data); err != nil {
 			return nil, err
 		}
+		e.Version = checkpointEventVersion(e.Type, e.Data)
 		e.Time, _ = time.Parse(time.RFC3339Nano, stamp)
 		out = append(out, e)
 	}
