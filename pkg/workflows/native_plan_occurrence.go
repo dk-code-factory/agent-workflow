@@ -255,20 +255,7 @@ func nativePlanOccurrences(ctx context.Context, all map[string]*Workflow, files 
 					}
 					step = nativePlanLifecycleStep(step, parentOutput, handler)
 				}
-				if envelope && step.Uses != "agent/run" && len(step.Sequence) == 0 && len(step.Parallel) == 0 && len(step.Conversation) == 0 {
-					kind := "orchestration"
-					switch {
-					case step.Protocol == ContainerActionV1:
-						kind = "container-action"
-					case isDockerStep(step):
-						kind = "container"
-					case step.Run != "" || len(step.Argv) > 0:
-						kind = "command"
-					case isApplicationAction(step.Uses):
-						kind = "registered-action"
-					case step.Uses == "input/wait":
-						kind = "external-input"
-					}
+				if kind := describeStep(step).inspectionBoundary(); envelope && kind != "" {
 					result.Boundaries = append(result.Boundaries, NativePlanBoundary{Coordinate: position, Kind: kind, Identity: actionHash(step), Status: "pending_execution_admission"})
 				}
 				if step.Uses == "agent/run" {
