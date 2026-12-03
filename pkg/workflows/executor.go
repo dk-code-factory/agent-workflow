@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/dk-code-factory/agent-workflow/pkg/operational"
-	"github.com/dk-code-factory/agent-workflow/pkg/process"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"maps"
 	"os"
@@ -389,7 +388,8 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		id     string
 		result JobExecution
 	}
-	done := make(chan completion, len(w.Jobs))
+	window, jobCtx := orchestrationChildren(ctx, len(w.Jobs))
+	done := make(chan completion, window)
 	started := map[string]bool{}
 	for id := range run.Jobs {
 		started[id] = true
@@ -399,6 +399,9 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	var storeErr error
 	for len(run.Jobs) < len(w.Jobs) {
 		for _, id := range order {
+			if active >= window || ctx.Err() != nil {
+				break
+			}
 			if started[id] {
 				continue
 			}
@@ -418,14 +421,20 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			}
 			started[id] = true
 			active++
-			go func(id string, job Job, needs map[string]JobExecution) {
-				result := e.executeJob(ctx, id, job, inputs, req, needs, all, slots, depth)
+			execute := func() {
+				result := e.executeJob(jobCtx, id, job, inputs, req, needs, all, slots, depth)
 				done <- completion{id, result}
-			}(id, job, needs)
+			}
+			if window == 1 {
+				execute()
+			} else {
+				go execute()
+			}
 		}
 		if active == 0 {
 			break
 		}
+		observeOrchestration(ctx, orchestrationObservation{phase: "wait", kind: "jobs", width: len(w.Jobs), active: active})
 		finished := <-done
 		active--
 		run.Jobs[finished.id] = finished.result
@@ -436,143 +445,55 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			}
 		}
 	}
-	run.Status = RunStatusSucceeded
-	var runErr error
-	needsAttention := false
-	waiting := false
-	for _, id := range order {
-		job := run.Jobs[id]
-		if job.Status == RunStatusWaiting || job.Status == RunStatusInterrupted {
-			waiting = true
-		}
-		if job.Status == RunStatusNeedsAttention {
-			needsAttention = true
-		}
-		if (job.Status == RunStatusFailed && (!w.Jobs[id].ContinueOnError || (req.ordered && w.Jobs[id].ForEach == nil))) || job.Status == RunStatusNeedsAttention {
-			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
-			if job.FailureClass == "provider_failure" {
-				jobErr = fmt.Errorf("%w: %v", ErrProviderFailure, jobErr)
-			}
-			if job.FailureClass == "usage_exhausted" {
-				jobErr = fmt.Errorf("%w: %v", ErrUsageExhausted, jobErr)
-			}
-			// Structural iteration controllers retain cancellation as a hard
-			// checkpoint guard. Preserve its cause through enclosing reusable
-			// workflows so a clean sibling cancellation cannot override an input
-			// suspension; independent cleanup failures keep their own class.
-			if job.FailureClass == "canceled" && ctx.Err() == context.Canceled {
-				jobErr = fmt.Errorf("job %s: %w", id, context.Canceled)
-			}
-			if req.ordered && job.FailureClass != "provider_failure" && job.FailureClass != "usage_exhausted" && !cancellationOnly(jobErr) {
-				jobErr = fmt.Errorf("%w: %w", errIterationBlocked, jobErr)
-			}
-			if job.FailureClass == "action_integrity" {
-				jobErr = fmt.Errorf("%w: %v", ErrActionIntegrity, jobErr)
-			}
-			runErr = errors.Join(runErr, jobErr)
-		}
-	}
-	if waiting {
-		run.Status = RunStatusWaiting
-	}
-	if ctx.Err() != nil {
-		run.Status = RunStatusCanceled
-		runErr = errors.Join(runErr, ctx.Err())
-		if ctx.Err() == context.Canceled && !cancellationOnly(runErr) {
-			run.Status = RunStatusFailed
-		}
-	} else if runErr != nil {
-		run.Status = RunStatusFailed
-	}
-	if needsAttention || errors.Is(runErr, process.ErrCleanup) {
-		run.Status = RunStatusNeedsAttention
-	}
-	if storeErr != nil {
-		run.Status = RunStatusFailed
-		runErr = errors.Join(runErr, iterationPersistence(storeErr, req.ordered))
-	}
-	if w.On.WorkflowCall != nil && runErr == nil && run.Status == RunStatusSucceeded {
+	outcome := jobRunOutcome(w.Jobs, run.Jobs, order, req.ordered, ctx.Err(), storeErr)
+	if w.On.WorkflowCall != nil && outcome.err == nil && outcome.status == RunStatusSucceeded {
 		run.Outputs = map[string]any{}
 		for key, output := range w.On.WorkflowCall.Outputs {
 			value, err := renderString(output.Value, expressionContext{Package: e.packageContext(), Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Jobs: run.Jobs})
 			if err != nil {
-				runErr = err
-				run.Status = RunStatusFailed
+				outcome = newRunOutcome(RunStatusFailed, err)
 				break
 			}
 			run.Outputs[key] = value
 		}
 	}
-	if runErr != nil {
-		run.Error = runErr.Error()
-	}
+	outcome.apply(run)
 	if depth == 0 {
 		if store := invocationStore(e.Store); store != nil {
 			if err := store.BeginFinalization(context.WithoutCancel(ctx), run); err != nil {
-				runErr = errors.Join(runErr, err)
-				run.Status = RunStatusNeedsAttention
-				run.Error = runErr.Error()
+				outcome = attentionRunOutcome(outcome, err)
+				outcome.apply(run)
 			}
 		}
 	}
 	if depth == 0 && e.BeforeFinalize != nil {
 		if err := e.BeforeFinalize(context.WithoutCancel(ctx), run.ID); err != nil {
-			runErr = errors.Join(runErr, err)
-			run.Status = RunStatusNeedsAttention
-			run.Error = runErr.Error()
+			outcome = attentionRunOutcome(outcome, err)
 		}
 	}
+	var final runFinalization
 	if depth == 0 {
 		if store := invocationStore(e.Store); store != nil {
 			finalCtx := context.WithoutCancel(ctx)
-			if err := errors.Join(store.ReconcileInvocations(finalCtx, run.ID), store.CheckInvocationCleanup(finalCtx, run.ID), store.CheckToolEffects(finalCtx, run.ID)); err != nil {
-				runErr = errors.Join(runErr, err)
-				run.Status = RunStatusNeedsAttention
-				run.Error = runErr.Error()
-			}
+			final.cleanupErr = errors.Join(store.ReconcileInvocations(finalCtx, run.ID), store.CheckInvocationCleanup(finalCtx, run.ID), store.CheckToolEffects(finalCtx, run.ID))
 		}
 	}
-	if ctx.Err() != nil && run.Status != RunStatusNeedsAttention {
-		run.Status = RunStatusCanceled
-		runErr = errors.Join(runErr, ctx.Err())
-		if ctx.Err() == context.Canceled && !cancellationOnly(runErr) {
-			run.Status = RunStatusFailed
-		}
-		run.Error = runErr.Error()
-	}
+	final.cancelErr = ctx.Err()
 	if depth == 0 {
 		if store := invocationStore(e.Store); store != nil {
 			if report, usageErr := store.Usage(context.WithoutCancel(ctx), run.ID); usageErr != nil {
-				runErr = errors.Join(runErr, usageErr)
-				run.Status = RunStatusNeedsAttention
-				run.Error = runErr.Error()
+				final.usageErr = usageErr
 			} else {
 				run.Usage = &report.Summary
 			}
 		}
 	}
-	run.FailureClass = classifyFailure(runErr)
-	run.FinishedAt = time.Now().UTC()
 	if j := externalInputJournal(e.Store); j != nil && depth == 0 {
-		control, controlErr := j.InputControl(context.WithoutCancel(ctx), run.ID)
-		if controlErr != nil {
-			runErr = errors.Join(runErr, controlErr)
-			run.Status = RunStatusNeedsAttention
-			run.Error = runErr.Error()
-		}
-		if controlErr == nil && control.Canceled && run.Status != RunStatusNeedsAttention {
-			run.Status = RunStatusCanceled
-		}
-		if controlErr == nil && control.Paused && !control.Canceled && run.Status != RunStatusNeedsAttention && (runErr == nil || cancellationOnly(runErr)) {
-			run.Status = RunStatusInterrupted
-			runErr = nil
-			run.Error = ""
-			run.FailureClass = ""
-		}
+		final.control, final.controlErr = j.InputControl(context.WithoutCancel(ctx), run.ID)
 	}
-	if run.Status == RunStatusWaiting || run.Status == RunStatusInterrupted {
-		run.FinishedAt = time.Time{}
-	}
+	outcome = finalizedRunOutcome(outcome, final, time.Now().UTC())
+	outcome.apply(run)
+	runErr := outcome.err
 	if err := e.save(context.WithoutCancel(ctx), run); err != nil {
 		return run, errors.Join(runErr, iterationPersistence(err, req.ordered))
 	}
@@ -604,6 +525,8 @@ func (e *Executor) executeJob(ctx context.Context, id string, job Job, inputs ma
 		if err != nil {
 			result.Status = executionFailureStatus(ctx, err)
 			result.FailureClass = classifyFailure(err)
+			result.UnsafeFailureClass = unsafeFailureClass(err)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 			result.Error = err.Error()
 			return result
 		}
@@ -639,6 +562,8 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.Status = executionFailureStatus(ctx, err)
 		out.Error = err.Error()
 		out.FailureClass = classifyFailure(err)
+		out.UnsafeFailureClass = unsafeFailureClass(err)
+		out.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 		return out
 	}
 	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
@@ -692,6 +617,8 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			out.Status = RunStatusNeedsAttention
 			out.Error = err.Error()
 			out.FailureClass = classifyFailure(err)
+			out.UnsafeFailureClass = unsafeFailureClass(err)
+			out.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 			return out
 		}
 		*repeatLimit = limit
@@ -767,14 +694,14 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			suspended, proofErr := e.inputSuspension(context.WithoutCancel(ctx), child, err, req)
 			if proofErr != nil {
 				combined := errors.Join(err, proofErr)
-				result.Error, result.FailureClass = combined.Error(), classifyFailure(combined)
+				result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = combined.Error(), classifyFailure(combined), unsafeFailureClass(combined), unsafeWorkerFailureClass(combined)
 				if result.Status != RunStatusNeedsAttention {
 					result.Status = executionFailureStatus(ctx, combined)
 				}
 				return result
 			}
 			if suspended {
-				result.Status, result.Error, result.FailureClass = RunStatusInterrupted, "", ""
+				result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = RunStatusInterrupted, "", "", "", ""
 			}
 			return result
 		}
@@ -804,7 +731,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		ctx = context.WithValue(ctx, jobContainerKey{}, scope)
 		defer func() {
 			if err := scope.close(ctx); err != nil {
-				out = fail(errors.Join(err, errors.New(out.Error)))
+				out = fail(errors.Join(err, lifecycleError(StepExecution{Status: out.Status, Error: out.Error, FailureClass: out.FailureClass, UnsafeFailureClass: retainedJobUnsafeClass(out), WorkerUnsafeFailureClass: retainedJobWorkerUnsafeClass(out)})))
 			}
 		}()
 	}
@@ -860,7 +787,8 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return nil, err
 		}
 	}
-	if IsControllerAction(step.Uses) {
+	form := describeStep(step)
+	if form.Operation == stepControllerAction {
 		if e.Actions == nil {
 			return nil, fmt.Errorf("controller actions are not configured")
 		}
@@ -870,7 +798,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 		}
 		return e.Actions.RunAction(ctx, ActionRequest{RunID: ec.RunID, JobID: ec.JobID, StepID: step.ID, Iteration: ec.IterationNumber, Uses: step.Uses, With: args, Metadata: ec.Metadata, Secrets: e.redactions(ec.Secrets), Needs: ec.Needs, Steps: ec.Steps})
 	}
-	if len(step.Argv) > 0 || step.Run != "" || isDockerStep(step) {
+	if form.Operation == stepCommand || form.Operation == stepContainer {
 		return e.executeCommand(ctx, step, ec, slots)
 	}
 	if e.Agents == nil {
@@ -995,7 +923,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return outputs, nil
 		}
 		if a.RepairCount >= repairLimit {
-			return failedSchemaOutputs(outputs), fmt.Errorf("invalid structured output: %s (schema repair exhausted)", validated.Error)
+			return failedSchemaOutputs(outputs), structuredOutputFailure(fmt.Sprintf("invalid structured output: %s (schema repair exhausted)", validated.Error))
 		}
 		req.RepairOnly = true
 		req.Prompt = "Previous response failed validation: " + validated.Error + "\nFormat the following data as a corrected complete JSON value. Do not execute tools or repeat the original task.\n" + responseText + "\n" + contract.Instruction()
@@ -1012,7 +940,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return failedSchemaOutputs(outputs), fmt.Errorf("structured output repair failed: %w", err)
 		}
 		if repaired == nil {
-			return failedSchemaOutputs(outputs), fmt.Errorf("structured output repair returned no result")
+			return failedSchemaOutputs(outputs), structuredOutputFailure("structured output repair returned no result")
 		}
 		a.RepairOutputs = append(a.RepairOutputs, cloneJSONValue(repaired).(map[string]any))
 		a.Phase = "repair_completed"

@@ -36,7 +36,7 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 		if onlyError(err, ErrExternalInputCanceled) {
 			result.Status, result.Error, result.FailureClass, err = RunStatusWaiting, "", "", nil
 		} else if err != nil {
-			result.Status, result.FailureClass, result.Error = executionFailureStatus(ctx, err), classifyFailure(err), err.Error()
+			result.Status, result.FailureClass, result.Error, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), classifyFailure(err), err.Error(), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 		}
 	}()
 	if err = ctx.Err(); err != nil {
@@ -63,26 +63,27 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 	if err = validateReuseBindings(step, ec); err != nil {
 		return
 	}
-	if isStepBlock(step) {
+	form := describeStep(step)
+	if form.Kind == stepBlock {
 		return e.executeStepBlock(ctx, step, path, ec, req, slots)
 	}
-	if step.Conversation != nil {
+	if form.Kind == stepConversation {
 		return e.executeConversationStep(ctx, step, ec, req, slots)
 	}
-	if step.Protocol == ContainerActionV1 {
+	if form.Kind == stepContainerAction {
 		return e.executeContainerAction(ctx, step, ec, slots)
 	}
 	step, err = e.bindSkillOccurrence(ctx, step, ec)
 	if err != nil {
 		return
 	}
-	if hasLifecycle(step) || hasChecklist(step) {
+	if form.Lifecycle || form.Checklist {
 		return e.executeLifecycleStep(ctx, step, ec, slots, req.RetryUncertain, false)
 	}
-	if step.Uses == "input/wait" {
+	if form.Kind == stepInputWait {
 		return e.executeInputWait(ctx, step, ec)
 	}
-	if isApplicationAction(step.Uses) {
+	if form.Kind == stepRegisteredAction {
 		return e.executeApplicationAction(ctx, step, ec)
 	}
 	var attempt Attempt
@@ -111,7 +112,7 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 		result.Status, err = RunStatusWaiting, nil
 	}
 	if err != nil {
-		result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+		result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 	}
 	if durable {
 		if persistErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); persistErr != nil {
@@ -128,6 +129,10 @@ func branchContext(ec expressionContext) (expressionContext, error) {
 	if err != nil {
 		return expressionContext{}, err
 	}
+	return decodeBranchContext(data)
+}
+
+func decodeBranchContext(data []byte) (expressionContext, error) {
 	var copy expressionContext
 	if err := decodeJSONWithNumbers(data, &copy); err != nil {
 		return expressionContext{}, err
@@ -141,11 +146,14 @@ func branchContext(ec expressionContext) (expressionContext, error) {
 
 func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string, ec expressionContext, req RunRequest, slots chan struct{}) (result StepExecution, err error) {
 	result = StepExecution{ID: step.ID, Status: RunStatusSucceeded, StartedAt: time.Now().UTC()}
-	// Prepare every snapshot before starting branches or recording orchestration.
-	// A serialization failure must not dispatch work with an empty context.
-	contexts := make([]expressionContext, len(step.Parallel))
-	for i := range contexts {
-		contexts[i], err = branchContext(ec)
+	// Validate the shared snapshot before recording or dispatching any branch.
+	// Decode only admitted branches, so queued branches retain no context copy.
+	var snapshot []byte
+	if step.Parallel != nil {
+		snapshot, err = json.Marshal(ec)
+		if err == nil {
+			_, err = decodeBranchContext(snapshot)
+		}
 		if err != nil {
 			result.FinishedAt = time.Now().UTC()
 			return result, fmt.Errorf("parallel branch snapshot: %w", err)
@@ -181,32 +189,69 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 			err    error
 		}
 		children := make([]branchResult, len(step.Parallel))
-		done := make(chan branchResult, len(children))
 		branchCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		for i, child := range step.Parallel {
-			childPath := stepPath(path+"_parallel", i)
-			if child.ID == "" {
-				child.ID = childPath
-			}
-			childEC := contexts[i]
-			go func(i int, child Step, childPath string, childEC expressionContext) {
-				r, failure := e.executeDeclaredStep(branchCtx, child, childPath, childEC, req, slots)
-				childEC.Steps[child.ID] = r
-				// A continued leaf failure is a completed branch. Structural
-				// branches propagate all unhandled errors from their sequences.
-				if failure != nil && !isStepBlock(child) && child.ContinueOnError && !req.ordered && !hardExecutionFailure(failure) {
-					failure = nil
+		window, childCtx := orchestrationChildren(branchCtx, len(children))
+		done := make(chan branchResult, window)
+		next, active := 0, 0
+		for next < len(children) || active > 0 {
+			for next < len(children) && active < window && branchCtx.Err() == nil {
+				i := next
+				next++
+				child := step.Parallel[i]
+				childPath := stepPath(path+"_parallel", i)
+				if child.ID == "" {
+					child.ID = childPath
 				}
-				done <- branchResult{i, r, childEC.Steps, failure}
-			}(i, child, childPath, childEC)
-		}
-		for range children {
+				childEC, snapshotErr := decodeBranchContext(snapshot)
+				if snapshotErr != nil {
+					err = errors.Join(err, fmt.Errorf("parallel branch snapshot: %w", snapshotErr))
+					cancel()
+					break
+				}
+				observeOrchestration(branchCtx, orchestrationObservation{phase: "snapshot", kind: "branches"})
+				active++
+				execute := func() {
+					r, failure := e.executeDeclaredStep(childCtx, child, childPath, childEC, req, slots)
+					childEC.Steps[child.ID] = r
+					// The join needs only new descendants, not a retained copy of
+					// every incoming result for each completed branch.
+					for id := range ec.Steps {
+						delete(childEC.Steps, id)
+					}
+					// A continued leaf failure is a completed branch. Structural
+					// branches propagate all unhandled errors from their sequences.
+					if failure != nil && !isStepBlock(child) && child.ContinueOnError && !req.ordered && !hardExecutionFailure(failure) {
+						failure = nil
+					}
+					done <- branchResult{i, r, childEC.Steps, failure}
+				}
+				if window == 1 {
+					execute()
+				} else {
+					go execute()
+				}
+			}
+			if active == 0 {
+				break
+			}
+			observeOrchestration(branchCtx, orchestrationObservation{phase: "wait", kind: "branches", width: len(children), active: active})
 			child := <-done
+			active--
 			children[child.index] = child
 			if child.err != nil {
 				cancel()
 			}
+		}
+		// Queued branches have no attempt, effect, or branch-local context. Keep
+		// declaration order and identities in the aggregate even on cancellation.
+		for i := next; i < len(children); i++ {
+			id := step.Parallel[i].ID
+			if id == "" {
+				id = stepPath(path+"_parallel", i)
+			}
+			failure := branchCtx.Err()
+			children[i] = branchResult{index: i, result: StepExecution{ID: id, Status: executionFailureStatus(branchCtx, failure), Error: failure.Error(), FailureClass: classifyFailure(failure)}, err: failure}
 		}
 		ordered := make([]any, 0, len(children))
 		for _, child := range children {
@@ -225,7 +270,7 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 	}
 	result.FinishedAt = time.Now().UTC()
 	if err != nil {
-		result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+		result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
 	}
 	if durable && !reused {
 		if persistErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); persistErr != nil {

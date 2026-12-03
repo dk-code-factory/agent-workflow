@@ -283,14 +283,7 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Run) error {
 		if controlErr != nil {
 			return controlErr
 		}
-		if control.Canceled {
-			final.Status = RunStatusCanceled
-			final.FinishedAt = time.Now().UTC()
-		} else if origin == r.ID && control.Paused && (final.FailureClass == "" || final.FailureClass == "canceled") {
-			final.Status = RunStatusInterrupted
-			final.Error, final.FailureClass = "", ""
-			final.FinishedAt = time.Time{}
-		}
+		publicationRunOutcome(final, control, origin == r.ID, time.Now().UTC()).apply(&final)
 	}
 	if err = saveRunTx(ctx, tx, &final); err != nil {
 		return err
@@ -329,7 +322,7 @@ func saveRunTx(ctx context.Context, tx *sql.Tx, r *Run) error {
 	if _, err = tx.ExecContext(ctx, "UPDATE executions SET status=?,record=? WHERE run_id=? AND generation=?", r.Status, b, r.ID, r.Generation); err != nil {
 		return err
 	}
-	if err = addEvent(ctx, tx, r.ID, "run."+r.Status, r); err != nil {
+	if err = addRunCheckpointEvent(ctx, tx, r); err != nil {
 		return err
 	}
 	r.Owner = owner
@@ -604,6 +597,7 @@ func (s *SQLiteStore) Events(ctx context.Context, id string, after int64) ([]Eve
 		if err = rows.Scan(&e.Sequence, &e.RunID, &stamp, &e.Type, &e.Data); err != nil {
 			return nil, err
 		}
+		e.Version = checkpointEventVersion(e.Type, e.Data)
 		e.Time, _ = time.Parse(time.RFC3339Nano, stamp)
 		out = append(out, e)
 	}

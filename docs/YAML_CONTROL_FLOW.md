@@ -78,6 +78,27 @@ answered. Completed sibling work is reused when the workflow resumes.
 Structural blocks consume no execution slot. Ordinary agent and command
 steps use the existing shared host capacity, including nested blocks and
 reusable workflows; capacity one therefore cannot deadlock on a parent block.
+Ordinary jobs and structural parallel branches use a separate orchestration
+allowance of 32. Each scheduler chooses a fixed window equal to the smaller
+of its inherited allowance and total declared child count, then gives each
+admitted child the inherited allowance divided by that window, rounding down.
+The job scheduler counts all declared jobs, including completed jobs and jobs
+waiting on dependencies, when choosing its window. It does not redistribute
+unused allowance when fewer children are ready. A single-child window executes
+inline. Nested blocks and reusable workflows therefore share at most 32 active
+ordinary leaf lanes and 31 waiting forks, regardless of ready-job or branch
+width. A wide parent can reduce concurrency inside each child; execution leases
+still enforce the configured host capacity.
+Dynamic iteration retains its separate admitted item-concurrency bound; the
+ordinary allowance applies within each item, rather than replacing that bound.
+Queued jobs and branches have no goroutine or private branch-context copy.
+Definitions, completed results, and the ordered join output still scale with
+workflow width. A parallel block validates its shared input snapshot before
+starting effects, then materializes private contexts only as branches enter the
+window. Cancellation stops queue admission and joins every started child.
+Waiting input gates return their waiting result and free their lane, allowing
+other queued branches to run before the join suspends.
+
 Blocks do not grant additional tools, credentials, filesystem access, or
 publication permissions.
 
