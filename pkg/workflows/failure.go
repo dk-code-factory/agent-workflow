@@ -230,3 +230,55 @@ func iterationPersistence(err error, ordered bool) error {
 	}
 	return fmt.Errorf("%w: %w", errIterationBlocked, err)
 }
+
+// Older job checkpoints predate the job-level admission class. Recover the
+// independent cancellation guard from retained step and reusable-job evidence.
+func retainedJobUnsafeClass(job JobExecution) string {
+	if job.UnsafeFailureClass != "" {
+		return job.UnsafeFailureClass
+	}
+	for _, step := range job.Steps {
+		if retainedStepCancellation(step) {
+			return "canceled"
+		}
+	}
+	for _, child := range job.ChildJobs {
+		if retainedJobUnsafeClass(child) == "canceled" {
+			return "canceled"
+		}
+	}
+	for _, item := range job.Items {
+		for _, child := range item.Jobs {
+			if retainedJobUnsafeClass(child) == "canceled" {
+				return "canceled"
+			}
+		}
+	}
+	for _, iteration := range job.Iterations {
+		for _, step := range iteration.Steps {
+			if retainedStepCancellation(step) {
+				return "canceled"
+			}
+		}
+	}
+	return ""
+}
+
+func retainedStepCancellation(step StepExecution) bool {
+	if step.Status == RunStatusSucceeded || step.Status == RunStatusSkipped {
+		return false
+	}
+	if step.UnsafeFailureClass == "canceled" || step.FailureClass == "canceled" {
+		return true
+	}
+	if step.Lifecycle != nil {
+		for _, handlers := range step.Lifecycle.Handlers {
+			for _, handler := range handlers {
+				if retainedStepCancellation(handler) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

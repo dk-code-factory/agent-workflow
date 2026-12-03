@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -429,6 +430,204 @@ func TestTypedSafetyRunAndReusableOutcome(t *testing.T) {
 						t.Fatalf("resume lost storage outcome or replayed effects: calls=%d run=%+v err=%v", boundary.calls, resumed, resumeErr)
 					}
 				}
+			})
+		}
+	}
+}
+
+type scriptedCommandBoundary struct {
+	boundCommandBoundary
+	run func(context.Context, CommandRequest) (map[string]any, error)
+}
+
+func (b scriptedCommandBoundary) RunCommand(ctx context.Context, req CommandRequest) (map[string]any, error) {
+	return b.run(ctx, req)
+}
+
+func TestMixedSchemaCancellationRunRecovery(t *testing.T) {
+	for _, parallel := range []bool{false, true} {
+		for _, reusable := range []bool{false, true} {
+			for _, legacy := range []bool{false, true} {
+				t.Run(fmt.Sprintf("parallel=%v/reusable=%v/legacy=%v", parallel, reusable, legacy), func(t *testing.T) {
+					source := `jobs:
+  task:
+    steps:
+      - id: invalid
+        argv: [schema-output]
+        continue-on-error: true
+        with:
+          output:
+            format: json
+            schema: {type: object, required: [disk], properties: {disk: {type: string}}}
+        onFailure:
+          - id: observer
+            argv: [cancel-observer]
+        finally:
+          - id: cleanup
+            argv: [must-not-run]
+      - id: after
+        argv: [must-not-run]
+`
+					if parallel {
+						source = `jobs:
+  task:
+    steps:
+      - id: block
+        parallel:
+          - id: invalid
+            argv: [schema-output]
+            with:
+              output:
+                format: json
+                schema: {type: object, required: [disk], properties: {disk: {type: string}}}
+          - id: sibling
+            argv: [wait-for-cancel]
+      - id: after
+        argv: [must-not-run]
+`
+					}
+					e, store := durableExecutor(t, source, nil)
+					jobID := "task"
+					if reusable {
+						writeWorkflow(t, e.WorkspaceDir, "child.yml", "on: {workflow_call: {}}\n"+source)
+						writeWorkflow(t, e.WorkspaceDir, "main.yml", "jobs: {call: {uses: workflows/child.yml}}\n")
+						jobID = "call"
+					}
+					siblingStarted := make(chan struct{})
+					var calls atomic.Int32
+					e.Boundary = &scriptedCommandBoundary{run: func(ctx context.Context, req CommandRequest) (map[string]any, error) {
+						calls.Add(1)
+						switch req.Argv[0] {
+						case "schema-output":
+							if parallel {
+								select {
+								case <-siblingStarted:
+								case <-ctx.Done():
+									return nil, ctx.Err()
+								}
+							}
+							return map[string]any{"stdout": "{}"}, nil
+						case "cancel-observer":
+							return nil, context.Canceled
+						case "wait-for-cancel":
+							close(siblingStarted)
+							<-ctx.Done()
+							return nil, ctx.Err()
+						default:
+							return nil, fmt.Errorf("unexpected command %q", req.Argv[0])
+						}
+					}}
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+					assertOutcome := func(run *Run, err error) {
+						t.Helper()
+						if ctx.Err() != nil || err == nil || run == nil || run.Status != RunStatusFailed || run.FailureClass != "schema" || FailureClass(err) != "schema" || !errors.Is(err, context.Canceled) || cancellationOnly(err) || !hardExecutionFailure(err) || unsafeFailureClass(err) != "canceled" || retainedJobUnsafeClass(run.Jobs[jobID]) != "canceled" {
+							t.Fatalf("mixed cancellation identity lost: run=%+v err=%v unsafe=%s", run, err, unsafeFailureClass(err))
+						}
+					}
+					run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+					assertOutcome(run, err)
+					if calls.Load() != 2 {
+						t.Fatalf("unsafe failure admitted extra commands: %d", calls.Load())
+					}
+					saved, _, err := store.Load(ctx, run.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if saved.Jobs[jobID].UnsafeFailureClass != "canceled" {
+						t.Fatalf("job lost durable unsafe identity: %+v", saved.Jobs[jobID])
+					}
+					if legacy {
+						var strip func(map[string]JobExecution)
+						strip = func(jobs map[string]JobExecution) {
+							for id, job := range jobs {
+								job.UnsafeFailureClass = ""
+								strip(job.ChildJobs)
+								jobs[id] = job
+							}
+						}
+						strip(saved.Jobs)
+						if err := store.Save(ctx, saved); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := store.Close(); err != nil {
+						t.Fatal(err)
+					}
+					reopened, err := OpenSQLite(store.Dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = reopened.Close() })
+					e.Store = reopened
+					if err := reopened.Recover(ctx); err != nil {
+						t.Fatal(err)
+					}
+					resumed, resumeErr := e.Resume(ctx, run.ID, nil, false)
+					if parallel {
+						// Failed ordinary branch attempts retain the existing explicit
+						// retry guard; observing recovery must not replay those effects.
+						if resumed != nil || resumeErr == nil || !strings.Contains(resumeErr.Error(), "retry_uncertain") || ctx.Err() != nil {
+							t.Fatalf("parallel recovery bypassed uncertainty guard: %+v %v", resumed, resumeErr)
+						}
+						retained, _, loadErr := reopened.Load(ctx, run.ID)
+						if loadErr != nil || retainedJobUnsafeClass(retained.Jobs[jobID]) != "canceled" {
+							t.Fatalf("guarded parallel recovery lost cancellation evidence: %+v %v", retained, loadErr)
+						}
+					} else {
+						assertOutcome(resumed, resumeErr)
+					}
+					if calls.Load() != 2 {
+						t.Fatalf("resume replayed failed or canceled effects: %d", calls.Load())
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestMixedOrdinaryCancellationRunRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		class   string
+	}{
+		{"command", errors.New("command failed independently"), "command"},
+		{"provider", ErrProviderFailure, "provider_failure"},
+		{"usage", ErrUsageExhausted, "usage_exhausted"},
+	} {
+		for _, reusable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reusable=%v", tc.name, reusable), func(t *testing.T) {
+				source := "jobs: {task: {steps: [{id: fail, argv: [blocked-fake], continue-on-error: true, finally: [{id: cleanup, argv: [must-not-run]}]}, {id: after, argv: [must-not-run]}]}}\n"
+				e, store := durableExecutor(t, source, nil)
+				boundary := &failureCommandBoundary{failure: errors.Join(tc.failure, context.Canceled)}
+				e.Boundary = boundary
+				jobID := "task"
+				if reusable {
+					writeWorkflow(t, e.WorkspaceDir, "child.yml", "on: {workflow_call: {}}\n"+source)
+					writeWorkflow(t, e.WorkspaceDir, "main.yml", "jobs: {call: {uses: workflows/child.yml}}\n")
+					jobID = "call"
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				check := func(run *Run, err error) {
+					t.Helper()
+					if ctx.Err() != nil || run == nil || err == nil || run.Status != RunStatusFailed || run.FailureClass != tc.class || FailureClass(err) != tc.class || !errors.Is(err, context.Canceled) || cancellationOnly(err) || !hardExecutionFailure(err) || run.Jobs[jobID].UnsafeFailureClass != "canceled" || boundary.calls != 1 {
+						t.Fatalf("mixed ordinary cancellation lost identity or barrier: calls=%d run=%+v err=%v", boundary.calls, run, err)
+					}
+					if tc.failure == ErrProviderFailure || tc.failure == ErrUsageExhausted {
+						if !errors.Is(err, tc.failure) {
+							t.Fatalf("lost original typed failure: %v", err)
+						}
+					}
+				}
+				run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+				check(run, err)
+				if err := store.Recover(ctx); err != nil {
+					t.Fatal(err)
+				}
+				resumed, resumeErr := e.Resume(ctx, run.ID, nil, false)
+				check(resumed, resumeErr)
 			})
 		}
 	}

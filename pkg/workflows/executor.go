@@ -450,14 +450,15 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		}
 		if (job.Status == RunStatusFailed && (!w.Jobs[id].ContinueOnError || (req.ordered && w.Jobs[id].ForEach == nil))) || job.Status == RunStatusNeedsAttention {
 			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
-			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) {
-				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass})
+			unsafeClass := retainedJobUnsafeClass(job)
+			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) || unsafeClass != "" {
+				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass, UnsafeFailureClass: unsafeClass})
 			}
 			if job.FailureClass == "provider_failure" {
-				jobErr = fmt.Errorf("%w: %v", ErrProviderFailure, jobErr)
+				jobErr = fmt.Errorf("%w: %w", ErrProviderFailure, jobErr)
 			}
 			if job.FailureClass == "usage_exhausted" {
-				jobErr = fmt.Errorf("%w: %v", ErrUsageExhausted, jobErr)
+				jobErr = fmt.Errorf("%w: %w", ErrUsageExhausted, jobErr)
 			}
 			// Structural iteration controllers retain cancellation as a hard
 			// checkpoint guard. Preserve its cause through enclosing reusable
@@ -470,7 +471,7 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 				jobErr = fmt.Errorf("%w: %w", errIterationBlocked, jobErr)
 			}
 			if job.FailureClass == "action_integrity" {
-				jobErr = fmt.Errorf("%w: %v", ErrActionIntegrity, jobErr)
+				jobErr = fmt.Errorf("%w: %w", ErrActionIntegrity, jobErr)
 			}
 			runErr = errors.Join(runErr, jobErr)
 		}
@@ -607,6 +608,7 @@ func (e *Executor) executeJob(ctx context.Context, id string, job Job, inputs ma
 		if err != nil {
 			result.Status = executionFailureStatus(ctx, err)
 			result.FailureClass = classifyFailure(err)
+			result.UnsafeFailureClass = unsafeFailureClass(err)
 			result.Error = err.Error()
 			return result
 		}
@@ -642,6 +644,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.Status = executionFailureStatus(ctx, err)
 		out.Error = err.Error()
 		out.FailureClass = classifyFailure(err)
+		out.UnsafeFailureClass = unsafeFailureClass(err)
 		return out
 	}
 	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
@@ -695,6 +698,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			out.Status = RunStatusNeedsAttention
 			out.Error = err.Error()
 			out.FailureClass = classifyFailure(err)
+			out.UnsafeFailureClass = unsafeFailureClass(err)
 			return out
 		}
 		*repeatLimit = limit
@@ -770,14 +774,14 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			suspended, proofErr := e.inputSuspension(context.WithoutCancel(ctx), child, err, req)
 			if proofErr != nil {
 				combined := errors.Join(err, proofErr)
-				result.Error, result.FailureClass = combined.Error(), classifyFailure(combined)
+				result.Error, result.FailureClass, result.UnsafeFailureClass = combined.Error(), classifyFailure(combined), unsafeFailureClass(combined)
 				if result.Status != RunStatusNeedsAttention {
 					result.Status = executionFailureStatus(ctx, combined)
 				}
 				return result
 			}
 			if suspended {
-				result.Status, result.Error, result.FailureClass = RunStatusInterrupted, "", ""
+				result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass = RunStatusInterrupted, "", "", ""
 			}
 			return result
 		}
@@ -807,7 +811,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		ctx = context.WithValue(ctx, jobContainerKey{}, scope)
 		defer func() {
 			if err := scope.close(ctx); err != nil {
-				out = fail(errors.Join(err, errors.New(out.Error)))
+				out = fail(errors.Join(err, lifecycleError(StepExecution{Status: out.Status, Error: out.Error, FailureClass: out.FailureClass, UnsafeFailureClass: retainedJobUnsafeClass(out)})))
 			}
 		}()
 	}

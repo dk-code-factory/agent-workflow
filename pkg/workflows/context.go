@@ -62,17 +62,18 @@ type JobIteration struct {
 }
 
 type JobExecution struct {
-	ChildRunID   string                   `json:"child_run_id,omitempty"`
-	ChildJobs    map[string]JobExecution  `json:"child_jobs,omitempty"`
-	Items        []IterationItemResult    `json:"items,omitempty"`
-	Complete     bool                     `json:"complete,omitempty"`
-	FailureClass string                   `json:"failure_class,omitempty"`
-	Iterations   []JobIteration           `json:"iterations,omitempty"`
-	ID           string                   `json:"id"`
-	Status       string                   `json:"status"`
-	Outputs      map[string]any           `json:"outputs,omitempty"`
-	Steps        map[string]StepExecution `json:"steps,omitempty"`
-	Error        string                   `json:"error,omitempty"`
+	ChildRunID         string                   `json:"child_run_id,omitempty"`
+	ChildJobs          map[string]JobExecution  `json:"child_jobs,omitempty"`
+	Items              []IterationItemResult    `json:"items,omitempty"`
+	Complete           bool                     `json:"complete,omitempty"`
+	FailureClass       string                   `json:"failure_class,omitempty"`
+	UnsafeFailureClass string                   `json:"unsafe_failure_class,omitempty"`
+	Iterations         []JobIteration           `json:"iterations,omitempty"`
+	ID                 string                   `json:"id"`
+	Status             string                   `json:"status"`
+	Outputs            map[string]any           `json:"outputs,omitempty"`
+	Steps              map[string]StepExecution `json:"steps,omitempty"`
+	Error              string                   `json:"error,omitempty"`
 }
 
 type AgentRequest struct {
