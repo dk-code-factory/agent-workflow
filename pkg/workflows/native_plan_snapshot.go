@@ -11,6 +11,7 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"reflect"
 	"sort"
+	"sync"
 )
 
 // Only the unpublished bound version uses this representation. Legacy snapshots
@@ -287,6 +288,44 @@ func compactNativeDefinitions(ctx context.Context, all map[string]*Workflow) (*n
 	return &b.data, nil
 }
 
+type nativeSnapshotTypeMetadata struct {
+	fields  []int
+	encoder bool
+}
+
+// Only immutable Go type information is shared. Never retain a value, its size
+// allowance, decoded bytes or a successful validation. Bound dynamic type
+// retention; types beyond the limit still receive exactly the same checks.
+type nativeSnapshotTypeCache struct {
+	sync.Map
+	mu    sync.Mutex
+	count int
+}
+
+var nativeSnapshotTypes nativeSnapshotTypeCache
+
+func (c *nativeSnapshotTypeCache) metadata(t reflect.Type) nativeSnapshotTypeMetadata {
+	if cached, ok := c.Load(t); ok {
+		return cached.(nativeSnapshotTypeMetadata)
+	}
+	m := nativeSnapshotTypeMetadata{encoder: t.Implements(reflect.TypeFor[json.Marshaler]()) || t.Implements(reflect.TypeFor[encoding.TextMarshaler]())}
+	if t.Kind() == reflect.Struct {
+		for i := 0; i < t.NumField(); i++ {
+			if t.Field(i).PkgPath == "" {
+				m.fields = append(m.fields, i)
+			}
+		}
+	}
+	c.mu.Lock()
+	if c.count < 256 {
+		if _, loaded := c.LoadOrStore(t, m); !loaded {
+			c.count++
+		}
+	}
+	c.mu.Unlock()
+	return m
+}
+
 // A conservative encoded-size/depth allowance; no JSON buffer or expanded copy
 // is allocated by this walk. The already interned representation is inspected.
 func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
@@ -297,22 +336,25 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 		return false
 	}
 	*remaining -= 32
-	if v.CanInterface() {
-		interfaceValue := v.Interface()
-		_, bundleValue := interfaceValue.(AssetBundle)
-		_, bundlePointer := interfaceValue.(*AssetBundle)
-
-		if value, ok := interfaceValue.(AssetBundle); ok && value.nativePlanAssets != nil {
-			return false
+	if v.CanInterface() && !(v.Kind() == reflect.Interface && v.IsNil()) {
+		// Interface assertions inspect the dynamic type, including a typed nil
+		// pointer. Use that same type without copying ordinary struct values.
+		t := v.Type()
+		if v.Kind() == reflect.Interface && !v.IsNil() {
+			t = v.Elem().Type()
 		}
-		if value, ok := interfaceValue.(*AssetBundle); ok && value != nil && value.nativePlanAssets != nil {
-			return false
-		}
-		if _, ok := interfaceValue.(json.RawMessage); !ok && !bundleValue && !bundlePointer {
-			if _, custom := interfaceValue.(json.Marshaler); custom {
+		switch t {
+		case reflect.TypeFor[AssetBundle]():
+			if v.Interface().(AssetBundle).nativePlanAssets != nil {
 				return false
 			}
-			if _, custom := interfaceValue.(encoding.TextMarshaler); custom {
+		case reflect.TypeFor[*AssetBundle]():
+			if value := v.Interface().(*AssetBundle); value != nil && value.nativePlanAssets != nil {
+				return false
+			}
+		case reflect.TypeFor[json.RawMessage]():
+		default:
+			if nativeSnapshotTypes.metadata(t).encoder {
 				return false
 			}
 		}
@@ -329,8 +371,8 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 		}
 		*remaining -= n
 	case reflect.Struct:
-		for i := 0; i < v.NumField(); i++ {
-			if v.Type().Field(i).PkgPath == "" && !nativeSnapshotWeight(v.Field(i), remaining, depth+1) {
+		for _, i := range nativeSnapshotTypes.metadata(v.Type()).fields {
+			if !nativeSnapshotWeight(v.Field(i), remaining, depth+1) {
 				return false
 			}
 		}
@@ -358,7 +400,21 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 	}
 	return true
 }
+
+type nativeSnapshotHydration struct {
+	workflows map[string]*Workflow
+	canonical *nativeSnapshotDefinitions
+}
+
 func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow, error) {
+	hydrated, err := d.hydrateCanonical()
+	if err != nil {
+		return nil, err
+	}
+	return hydrated.workflows, nil
+}
+
+func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration, error) {
 	remaining := int64(maxNativeSnapshotBytes)
 	if d == nil || !nativeSnapshotWeight(reflect.ValueOf(d), &remaining, 0) {
 		return nil, nativeSnapshotLimit()
@@ -531,7 +587,7 @@ func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow, error) {
 	if err != nil || !bytes.Equal(a, b) {
 		return nil, nativePlanInvalid()
 	}
-	return out, nil
+	return &nativeSnapshotHydration{workflows: out, canonical: canonical}, nil
 }
 
 type snapshotJSON Snapshot
@@ -544,6 +600,12 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.marshalNativeJSON(defs)
+}
+
+// defs must come from this call's compaction, or from the same checkpoint's
+// completed hydration before its graph has been exposed to a caller.
+func (s Snapshot) marshalNativeJSON(defs *nativeSnapshotDefinitions) ([]byte, error) {
 	alias := snapshotJSON(s)
 	alias.Definitions = nil
 	remaining := int64(maxNativeSnapshotBytes)
@@ -569,7 +631,8 @@ func (s *Snapshot) UnmarshalJSON(raw []byte) error {
 // the callback is active, after comparing the complete bytes. This provenance
 // must never be retained across reads or used for a different snapshot.
 type nativeSnapshotStrictWire struct {
-	raw []byte
+	raw       []byte
+	canonical *nativeSnapshotDefinitions
 }
 
 func (w *nativeSnapshotStrictWire) matches(raw []byte) bool {
@@ -616,13 +679,13 @@ func (s *Snapshot) unmarshalJSON(raw []byte) (*nativeSnapshotStrictWire, error) 
 	if err := nativePlanStrictJSONDepth(raw, &wire, 128); err != nil {
 		return nil, err
 	}
-	defs, err := wire.Definitions.hydrate()
+	hydrated, err := wire.Definitions.hydrateCanonical()
 	if err != nil {
 		return nil, err
 	}
 	*s = Snapshot(wire.snapshotJSON)
-	s.Definitions = defs
-	return &nativeSnapshotStrictWire{raw: raw}, nil
+	s.Definitions = hydrated.workflows
+	return &nativeSnapshotStrictWire{raw: raw, canonical: hydrated.canonical}, nil
 }
 
 func nativeSnapshotHashes(all map[string]*Workflow) (map[string]string, error) {
