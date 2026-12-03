@@ -112,6 +112,16 @@ func ParseAgentOutputContract(raw any) (*AgentOutputContract, error) {
 	}
 }
 
+// Runtime contracts contain rendered input data. Keep engine validation failures
+// typed while leaving admission validation and its diagnostics unchanged.
+func parseRuntimeAgentOutputContract(raw any) (*AgentOutputContract, error) {
+	contract, err := ParseAgentOutputContract(raw)
+	if err != nil {
+		return nil, structuredOutputFailure(err.Error())
+	}
+	return contract, nil
+}
+
 func outputRepairCount(options map[string]any, key string, fallback int) int {
 	if value, ok := options[key].(json.Number); ok {
 		if number, ok := parseSchemaDecimal(value); ok {

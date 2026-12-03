@@ -812,6 +812,7 @@ func TestConversationMixedFailureRecovery(t *testing.T) {
 
 func stripLegacyWorkerStepMetadata(step StepExecution) StepExecution {
 	step.WorkerUnsafeFailureClass = ""
+	step.FailureIdentities = nil
 	if step.Lifecycle != nil {
 		for kind, handlers := range step.Lifecycle.Handlers {
 			for index, handler := range handlers {
@@ -826,6 +827,7 @@ func stripLegacyWorkerStepMetadata(step StepExecution) StepExecution {
 func stripLegacyWorkerJobMetadata(jobs map[string]JobExecution) (childRuns []string) {
 	for id, job := range jobs {
 		job.WorkerUnsafeFailureClass = ""
+		job.FailureIdentities = nil
 		for stepID, step := range job.Steps {
 			job.Steps[stepID] = stripLegacyWorkerStepMetadata(step)
 		}
@@ -872,6 +874,7 @@ func stripLegacyWorkerCheckpoints(t *testing.T, ctx context.Context, store *SQLi
 		attempt.Result = stripLegacyWorkerStepMetadata(attempt.Result)
 		if attempt.Conversation != nil {
 			attempt.Conversation.WorkerUnsafeFailureClass = ""
+			attempt.Conversation.FailureIdentities = nil
 		}
 		encoded, err := json.Marshal(attempt)
 		if err != nil || strings.Contains(string(encoded), "worker_unsafe_failure_class") || strings.Contains(string(encoded), "workerUnsafeFailureClass") {
@@ -969,5 +972,233 @@ func TestConversationAcceptedFinishReturnsPromptly(t *testing.T) {
 	run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"task": "task"}})
 	if ctx.Err() != nil || run == nil || run.Status != RunStatusFailed || err == nil || !strings.Contains(err.Error(), "invalid completion accepted") || runner.calls.Load() != 2 {
 		t.Fatalf("accepted completion failed to return its diagnostic: run=%+v err=%v calls=%d", run, err, runner.calls.Load())
+	}
+}
+
+func TestRenderedContractFailurePreservesAdmission(t *testing.T) {
+	for _, name := range schemaDiagnosticNames {
+		for _, kind := range []string{"command", "agent", "conversation"} {
+			for _, lifecycle := range []bool{false, true} {
+				if kind == "conversation" && lifecycle {
+					continue // Conversations cannot own lifecycle handlers.
+				}
+				t.Run(fmt.Sprintf("%s/%s/lifecycle=%v", name, kind, lifecycle), func(t *testing.T) {
+					form, controls := "        argv: [schema-output]\n", ""
+					if kind == "agent" {
+						form, controls = "        uses: agent/run\n", "          agent: primary.yaml\n          prompt: task\n"
+					} else if kind == "conversation" {
+						form = "        conversation: [builder, reviewer]\n        finishBy: reviewer\n        prompt: task\n"
+					}
+					hooks := ""
+					if lifecycle {
+						hooks = "        onFailure:\n          - id: report\n            argv: [reported]\n        finally:\n          - id: cleanup\n            argv: [cleaned]\n"
+					}
+					source := fmt.Sprintf(`jobs:
+  task:
+    steps:
+      - id: invalid
+%s        continue-on-error: true
+%s        with:
+%s          output:
+            format: json
+            schema:
+              type: object
+              properties:
+                %q: {type: string, pattern: '${{ inputs.pattern }}'}
+      - id: after
+        argv: [continued]
+`, form, hooks, controls, name)
+					var providerCalls atomic.Int32
+					var runner AgentRunner = agentFunc(func(context.Context, AgentRequest) (map[string]any, error) {
+						providerCalls.Add(1)
+						return nil, errors.New("unexpected provider dispatch")
+					})
+					if kind == "conversation" {
+						runner = newConversationSession(func(context.Context, SessionRequest, func(ProviderEvent)) (SessionResult, error) {
+							providerCalls.Add(1)
+							return SessionResult{}, errors.New("unexpected conversation dispatch")
+						})
+					}
+					e, _ := durableExecutor(t, source, runner)
+					var commands []string
+					e.Boundary = &scriptedCommandBoundary{run: func(_ context.Context, req CommandRequest) (map[string]any, error) {
+						commands = append(commands, req.Argv[0])
+						return map[string]any{"stdout": "{}"}, nil
+					}}
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+					run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"pattern": "["}})
+					if err != nil || run == nil || run.Status != RunStatusSucceeded || providerCalls.Load() != 0 {
+						t.Fatalf("rendered contract changed admission: run=%+v err=%v provider=%d", run, err, providerCalls.Load())
+					}
+					step := run.Jobs["task"].Steps["invalid"]
+					if step.FailureClass != "schema" || step.UnsafeFailureClass != "" || step.WorkerUnsafeFailureClass != "" || !strings.Contains(step.Error, "invalid agent output schema") || !strings.Contains(step.Error, name) {
+						t.Fatalf("rendered schema data changed identity: %+v", step)
+					}
+					want := []string{}
+					if kind == "command" {
+						want = append(want, "schema-output")
+					}
+					if lifecycle {
+						want = append(want, "reported", "cleaned")
+					}
+					want = append(want, "continued")
+					if !reflect.DeepEqual(commands, want) {
+						t.Fatalf("rendered contract blocked handlers/continuation: got=%v want=%v", commands, want)
+					}
+				})
+			}
+		}
+		step := Step{Uses: "agent/run", With: map[string]any{"output": map[string]any{"schema": map[string]any{"type": "object", "properties": map[string]any{name: map[string]any{"type": "string", "pattern": "${{ inputs.pattern }}"}}}}}}
+		err := validateLifecycleReplacement(step, map[string]any{"structured": map[string]any{}}, expressionContext{Inputs: map[string]any{"pattern": "["}})
+		if err == nil || FailureClass(err) != "schema" || hardExecutionFailure(err) || unsafeWorkerFailureClass(err) != "" || !strings.Contains(err.Error(), name) {
+			t.Fatalf("rendered fallback contract changed identity: %v", err)
+		}
+	}
+}
+
+func TestRenderedContractKeepsProviderFailure(t *testing.T) {
+	source := `jobs:
+  task:
+    steps:
+      - id: task
+        uses: agent/run
+        with:
+          agent: primary.yaml
+          prompt: task
+          output:
+            schema: {type: object, properties: {disk: {type: string, pattern: '${{ inputs.pattern }}'}}}
+`
+	var calls atomic.Int32
+	e, _ := durableExecutor(t, source, agentFunc(func(context.Context, AgentRequest) (map[string]any, error) {
+		calls.Add(1)
+		return nil, fmt.Errorf("provider disk diagnostic: %w", ErrProviderFailure)
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"pattern": "a"}})
+	if err == nil || run == nil || !errors.Is(err, ErrProviderFailure) || FailureClass(err) != "provider_failure" || calls.Load() != 1 {
+		t.Fatalf("runtime contract consumed provider identity: run=%+v err=%v calls=%d", run, err, calls.Load())
+	}
+}
+
+func TestConversationCleanupIdentityRecovery(t *testing.T) {
+	storage := &runtimeexec.StorageError{Err: errors.New("write: no space left on device")}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		causes  []error
+		cleanup bool
+	}{
+		{"cleanup", process.ErrCleanup, []error{process.ErrCleanup}, true},
+		{"cleanup_canceled", errors.Join(process.ErrCleanup, context.Canceled), []error{process.ErrCleanup, context.Canceled}, true},
+		{"cleanup_integrity", errors.Join(process.ErrCleanup, ErrActionIntegrity), []error{process.ErrCleanup, ErrActionIntegrity}, true},
+		{"cleanup_prerequisite", errors.Join(process.ErrCleanup, operational.ErrUnavailable), []error{process.ErrCleanup, operational.ErrUnavailable}, true},
+		{"combined", errors.Join(process.ErrCleanup, ErrActionIntegrity, operational.ErrUnavailable, errStepPersistence, context.Canceled, ErrProviderFailure, ErrUsageExhausted, storage), []error{process.ErrCleanup, ErrActionIntegrity, operational.ErrUnavailable, errStepPersistence, context.Canceled, ErrProviderFailure, ErrUsageExhausted}, true},
+		{"uncertain_text", errors.New("participant uncertain"), nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newConversationSession(func(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
+				result := conversationEvent(req, emit)
+				if req.AgentID == "builder" {
+					return result, conversationCall(ctx, req, "next", "send", `{"to":"reviewer","message":"review"}`)
+				}
+				return result, rejectedConversationFinish(ctx, req, tc.err)
+			})
+			source := strings.Replace(conversationYAML, "  solve:\n", "  solve:\n    continue-on-error: true\n", 1)
+			source += "  dependent:\n    needs: solve\n    steps:\n      - id: after\n        argv: [dependent-effect]\n"
+			e, store := durableExecutor(t, source, runner)
+			var effects atomic.Int32
+			e.Boundary = &scriptedCommandBoundary{run: func(context.Context, CommandRequest) (map[string]any, error) {
+				effects.Add(1)
+				return map[string]any{"stdout": "done"}, nil
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			assertOutcome := func(run *Run, err error) {
+				t.Helper()
+				if run == nil || ctx.Err() != nil || errors.Is(err, process.ErrCleanup) != tc.cleanup {
+					t.Fatalf("conversation cleanup identity changed: run=%+v err=%v", run, err)
+				}
+				if tc.cleanup {
+					if run.Status != RunStatusNeedsAttention || run.Jobs["solve"].Status != RunStatusNeedsAttention || run.Jobs["dependent"].Status != RunStatusSkipped || effects.Load() != 0 {
+						t.Fatalf("cleanup admitted dependent job: run=%+v err=%v effects=%d", run, err, effects.Load())
+					}
+					for _, cause := range tc.causes {
+						if !errors.Is(err, cause) {
+							t.Fatalf("lost combined cause %v: %v", cause, err)
+						}
+					}
+					if tc.name == "combined" {
+						var restoredStorage *runtimeexec.StorageError
+						if !errors.As(err, &restoredStorage) {
+							t.Fatalf("lost combined runtime storage: %v", err)
+						}
+					}
+				} else if err != nil || run.Status != RunStatusSucceeded || run.Jobs["solve"].Status != RunStatusFailed || run.Jobs["dependent"].Status != RunStatusSucceeded || effects.Load() != 1 {
+					t.Fatalf("uncertainty text became cleanup: run=%+v err=%v effects=%d", run, err, effects.Load())
+				}
+			}
+			run, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml", Inputs: map[string]any{"task": "task"}})
+			assertOutcome(run, err)
+			attempts, err := store.Attempts(ctx, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, attempt := range attempts {
+				if attempt.Conversation == nil || attempt.Conversation.Failure == "" {
+					continue
+				}
+				found = true
+				restored := (&conversationExecution{state: attempt.Conversation}).failure()
+				if errors.Is(restored, process.ErrCleanup) != tc.cleanup {
+					t.Fatalf("checkpoint guessed/lost cleanup: %+v %v", attempt.Conversation, restored)
+				}
+				for _, cause := range tc.causes {
+					if !errors.Is(restored, cause) {
+						t.Fatalf("conversation checkpoint lost %v: %v", cause, restored)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("missing conversation checkpoint")
+			}
+			saved, _, loadErr := store.Load(ctx, run.ID)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			job := saved.Jobs["solve"]
+			job.FailureIdentities = nil
+			saved.Jobs["solve"] = job
+			if tc.cleanup {
+				outcome := jobRunOutcome(map[string]Job{"solve": {ContinueOnError: true}, "dependent": {}}, saved.Jobs, []string{"solve", "dependent"}, false, nil, nil)
+				for _, cause := range tc.causes {
+					if !errors.Is(outcome.err, cause) {
+						t.Fatalf("step evidence lost cause %v: %v", cause, outcome.err)
+					}
+				}
+			}
+			if err := store.Save(ctx, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := OpenSQLite(store.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reopened.Close() })
+			e.Store = reopened
+			if err := reopened.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			resumed, resumeErr := e.Resume(ctx, run.ID, nil, true)
+			assertOutcome(resumed, resumeErr)
+			if runner.calls.Load() != 2 {
+				t.Fatalf("replayed participant failure: %d", runner.calls.Load())
+			}
+		})
 	}
 }

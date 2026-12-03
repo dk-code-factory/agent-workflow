@@ -49,6 +49,7 @@ type ConversationState struct {
 	Failure                  string                         `json:"failure,omitempty"`
 	UnsafeFailureClass       string                         `json:"unsafeFailureClass,omitempty"`
 	WorkerUnsafeFailureClass string                         `json:"workerUnsafeFailureClass,omitempty"`
+	FailureIdentities        []string                       `json:"failureIdentities,omitempty"`
 	FailureClass             string                         `json:"failureClass,omitempty"`
 	IntegrityFailure         bool                           `json:"integrityFailure,omitempty"`
 	Deadline                 time.Time                      `json:"deadline"`
@@ -214,22 +215,32 @@ func (c *conversationExecution) failure() error {
 	if c.state.Failure == "" {
 		return nil
 	}
+	message, class := c.state.Failure, c.state.FailureClass
 	if c.state.IntegrityFailure {
-		return fmt.Errorf("%w: %s", ErrActionIntegrity, c.state.Failure)
+		message, class = fmt.Sprintf("%s: %s", ErrActionIntegrity, message), "action_integrity"
 	}
-	if c.state.FailureClass != "" {
-		return lifecycleError(StepExecution{Status: RunStatusFailed, Error: c.state.Failure, FailureClass: c.state.FailureClass, UnsafeFailureClass: c.state.UnsafeFailureClass, WorkerUnsafeFailureClass: c.state.WorkerUnsafeFailureClass})
+	if class != "" {
+		retained := lifecycleError(StepExecution{Status: RunStatusFailed, Error: message, FailureClass: class, UnsafeFailureClass: c.state.UnsafeFailureClass, WorkerUnsafeFailureClass: c.state.WorkerUnsafeFailureClass}).(*retainedLifecycleFailure)
+		retained.cause = errors.Join(retained.cause, restoreFailureIdentities(c.state.FailureIdentities))
+		return retained
 	}
-	return errors.New(c.state.Failure)
+	return errors.Join(errors.New(message), restoreFailureIdentities(c.state.FailureIdentities))
 }
 func (c *conversationExecution) fail(ctx context.Context, err error, integrity bool) error {
 	c.state.Failure = err.Error()
 	c.state.FailureClass = classifyFailure(err)
+	c.state.FailureIdentities = failureIdentities(err)
 	c.state.UnsafeFailureClass = unsafeFailureClass(err)
 	c.state.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
 	c.err = nil
 	c.state.IntegrityFailure = integrity
-	return errors.Join(c.failure(), c.save(context.WithoutCancel(ctx)))
+	failure := c.failure()
+	if retained, ok := failure.(*retainedLifecycleFailure); ok {
+		// Keep the original cause tree for this execution, including provider
+		// and storage errors whose concrete values cannot be serialized.
+		retained.cause = errors.Join(retained.cause, err)
+	}
+	return errors.Join(failure, c.save(context.WithoutCancel(ctx)))
 }
 
 func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec expressionContext, req RunRequest, slots chan struct{}) (result StepExecution, err error) {
@@ -251,7 +262,7 @@ func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec ex
 	defer func() {
 		result.FinishedAt = time.Now().UTC()
 		if err != nil {
-			result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
+			result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err), failureIdentities(err)
 		}
 		if saveErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); saveErr != nil {
 			err = errors.Join(err, errStepPersistence, saveErr)
@@ -261,7 +272,7 @@ func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec ex
 	if err != nil {
 		return result, err
 	}
-	contract, err := ParseAgentOutputContract(args["output"])
+	contract, err := parseRuntimeAgentOutputContract(args["output"])
 	if err != nil {
 		return result, err
 	}
@@ -272,7 +283,7 @@ func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec ex
 		contract.Schema = map[string]any{"type": "object"}
 	}
 	if err := contract.Validate(); err != nil {
-		return result, err
+		return result, structuredOutputFailure(err.Error())
 	}
 	if checker, ok := e.Agents.(interface {
 		ValidateConversationOutput(string, map[string]any) error
@@ -415,7 +426,7 @@ func (e *Executor) executeConversationStep(ctx context.Context, step Step, ec ex
 			observed.Outputs, err = execution.executeConversationTurn(turnCtx, active.To, prompt, args, turnEC, slots)
 			observed.FinishedAt = time.Now().UTC()
 			if err != nil {
-				observed.Status, observed.Error, observed.FailureClass, observed.UnsafeFailureClass, observed.WorkerUnsafeFailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err)
+				observed.Status, observed.Error, observed.FailureClass, observed.UnsafeFailureClass, observed.WorkerUnsafeFailureClass, observed.FailureIdentities = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err), failureIdentities(err)
 			}
 			if saveErr := journal.Complete(context.WithoutCancel(turnCtx), turn, observed); saveErr != nil {
 				err = errors.Join(err, errStepPersistence, saveErr)

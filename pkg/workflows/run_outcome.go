@@ -70,8 +70,9 @@ func jobRunOutcome(jobs map[string]Job, results map[string]JobExecution, order [
 			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
 			unsafeClass := retainedJobUnsafeClass(job)
 			workerUnsafeClass := retainedJobWorkerUnsafeClass(job)
-			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) || unsafeClass != "" || workerUnsafeClass != "" {
-				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass, UnsafeFailureClass: unsafeClass, WorkerUnsafeFailureClass: workerUnsafeClass})
+			identities := retainedJobFailureIdentities(job)
+			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) || unsafeClass != "" || workerUnsafeClass != "" || len(identities) != 0 {
+				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass, UnsafeFailureClass: unsafeClass, WorkerUnsafeFailureClass: workerUnsafeClass, FailureIdentities: identities})
 			}
 			if job.FailureClass == "provider_failure" {
 				jobErr = fmt.Errorf("%w: %w", ErrProviderFailure, jobErr)

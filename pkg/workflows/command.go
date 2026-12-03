@@ -222,7 +222,7 @@ func validateCommandOutput(out map[string]any, step Step, ec expressionContext) 
 	if err != nil {
 		return out, err
 	}
-	contract, err := ParseAgentOutputContract(output)
+	contract, err := parseRuntimeAgentOutputContract(output)
 	if err != nil {
 		return out, err
 	}
