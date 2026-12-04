@@ -194,6 +194,33 @@ class InstallerTests(unittest.TestCase):
                 self.candidate(archive)
         self.assertFalse((self.root / "escape").exists())
 
+    def test_archive_member_limit_stops_inventory_before_materializing_files(self):
+        output = self.root / 'extraction'
+        output.mkdir()
+        visited = []
+        def members():
+            for index in range(3):
+                visited.append(index)
+                yield tarfile.TarInfo(self.prefix + '/file-' + str(index))
+            raise AssertionError('archive inventory exceeded the rejection boundary')
+        with patch.object(launcher, 'MAX_ARCHIVE_MEMBERS', 2), patch.object(launcher.tarfile, 'open') as opened:
+            bundle = opened.return_value.__enter__.return_value
+            bundle.__iter__.side_effect = members
+            bundle.getmembers.side_effect = AssertionError('unbounded archive inventory')
+            with self.assertRaisesRegex(launcher.InstallError, 'extraction limits'):
+                launcher.extract(self.archive, output, self.prefix)
+            bundle.getmembers.assert_not_called()
+            bundle.extractfile.assert_not_called()
+        self.assertEqual(visited, [0, 1, 2])
+        self.assertEqual(list(output.iterdir()), [])
+
+    def test_real_archive_limits_reject_before_any_files_are_written(self):
+        output = self.root / 'extraction'
+        output.mkdir()
+        with patch.object(launcher, 'MAX_ARCHIVE_MEMBERS', 1), self.assertRaisesRegex(launcher.InstallError, 'extraction limits'):
+            launcher.extract(self.archive, output, self.prefix)
+        self.assertEqual(list(output.iterdir()), [])
+
     def test_wrong_candidate_digest_and_release_candidate_separation(self):
         with self.assertRaisesRegex(launcher.InstallError, "digest mismatch"):
             launcher.ensure(self.cache, VERSION, self.os, self.arch, self.archive, "0" * 64)
@@ -658,6 +685,22 @@ class ReportingTests(unittest.TestCase):
         del self.facts["expected"]
         with self.assertRaises(ValueError):
             reports.draft(self.facts)
+
+    def test_quoted_credential_keys_and_values_are_redacted_in_full(self):
+        for evidence, secrets in [
+                ('{"password":"opaque-credential", "public": "retain-me"}', ['opaque-credential']),
+                ("{'api_key': 'correct horse battery staple', 'public': 'retain-me'}", ['correct', 'horse', 'battery', 'staple']),
+                ('TOKEN="private words, with; separators" public=retain-me', ['private', 'words', 'separators']),
+                (r'''client-secret='escaped\' private value' public=retain-me''', ['escaped', 'private', 'value']),
+                ('"Authorization": "Bearer private-credential"', ['Bearer', 'private-credential'])]:
+            with self.subTest(evidence=evidence):
+                self.facts['evidence'] = evidence
+                result = reports.draft(self.facts)
+                self.assertIn('[REDACTED]', result)
+                for secret in secrets:
+                    self.assertNotIn(secret, result)
+                if 'retain-me' in evidence:
+                    self.assertIn('retain-me', result)
 
     def test_declined_or_changed_posting_never_creates_an_issue(self):
         with patch.object(reports.subprocess, "run", side_effect=AssertionError("no remote calls")):
