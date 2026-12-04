@@ -206,7 +206,7 @@ func Remove(ctx context.Context, owner Owner) error {
 	if !exists {
 		return nil
 	}
-	_, removeErr := outputAt(ctx, owner.Runtime, owner.Network, true, "rm", "--force", id)
+	_, removeErr := outputAt(ctx, owner.Runtime, owner.Network, true, "rm", "--force", "--volumes", id)
 	owner.ID = id
 	_, exists, err = Inspect(ctx, owner)
 	if err != nil {

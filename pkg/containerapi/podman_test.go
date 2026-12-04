@@ -53,6 +53,7 @@ elif args[0] == "ps":
     if record.exists():
         obj=json.loads(record.read_text());print(obj["Id"]+" "+obj["Name"])
 elif args[0] == "rm":
+    assert "--volumes" in args
     record.unlink()
 else:
     sys.exit(125)
@@ -134,6 +135,16 @@ else:
 	if err != nil || status.Running || status.ExitCode != 7 || status.ContainerID != id {
 		t.Fatal(status, err)
 	}
+	if attached.(*cliAttachment).command != nil {
+		t.Fatal("completed exec retained its command and caller stream buffers")
+	}
+	if again, err := runtime.ExecInspect(ctx, execID); err != nil || again != status {
+		t.Fatal("terminal status disappeared before ownership finalization", again, err)
+	}
+	ReleaseExec(runtime, execID)
+	if _, err := runtime.ExecInspect(ctx, execID); err == nil {
+		t.Fatal("released exec inspection state was retained")
+	}
 	for _, exitCode := range []int{124, 125, 126, 127, 128, 200, 255} {
 		t.Run(fmt.Sprintf("exit-%d", exitCode), func(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "exit-code"), []byte(fmt.Sprint(exitCode)), 0600); err != nil {
@@ -163,6 +174,7 @@ else:
 			if err != nil || status.Running || status.ExitCode != exitCode || status.ContainerID != id {
 				t.Fatal(status, err)
 			}
+			ReleaseExec(runtime, execID)
 		})
 	}
 	if err = Remove(ctx, owner); err != nil {
@@ -179,5 +191,12 @@ else:
 		if !bytes.Contains(calls, []byte(required)) {
 			t.Fatal("missing typed policy/argument", required, string(calls))
 		}
+	}
+	if err := runtime.Close(); err != nil {
+		t.Fatal(err)
+	}
+	retained := runtime.(*podmanRuntime)
+	if len(retained.attached) != 0 || len(retained.executions) != 0 {
+		t.Fatal("closed runtime retained attachment history")
 	}
 }

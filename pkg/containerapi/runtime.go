@@ -134,8 +134,17 @@ func removeSelected(ctx context.Context, owner Owner) error {
 	}
 	defer r.Close()
 	object, exists, err := VerifyOwned(ctx, r, owner)
-	if err != nil || !exists {
+	if err != nil {
 		return err
+	}
+	if !exists {
+		if owner.ID != "" {
+			_, retained, probeErr := r.Inspect(ctx, owner.ID)
+			if probeErr != nil || retained {
+				return fmt.Errorf("retained container absence is unconfirmed: exists=%v err=%v", retained, probeErr)
+			}
+		}
+		return nil
 	}
 	removeErr := r.Remove(ctx, object.ID)
 	owner.ID = object.ID
@@ -150,6 +159,14 @@ func removeSelected(ctx context.Context, owner Owner) error {
 		return fmt.Errorf("container removal did not establish absence")
 	}
 	return nil
+}
+
+// ReleaseExec releases client-owned inspection state after its caller has
+// persisted terminal ownership evidence. It does not stop a workload.
+func ReleaseExec(runtime Runtime, id string) {
+	if releaser, ok := runtime.(interface{ ReleaseExec(string) }); ok && id != "" {
+		releaser.ReleaseExec(id)
+	}
 }
 func validContentID(id string) bool {
 	return strings.HasPrefix(id, "sha256:") && len(id) == 71 && strings.Trim(id[7:], "0123456789abcdef") == ""

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
+	"syscall"
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -95,7 +97,12 @@ func (a *dockerAttachment) Copy(s Streams) error {
 	_, err := stdcopy.StdCopy(s.Stdout, s.Stderr, a.response.Reader)
 	// Output EOF closes the socket even if the workload did not consume stdin.
 	a.response.Close()
-	return errors.Join(err, <-input)
+	inputErr := <-input
+	if err == nil && (errors.Is(inputErr, net.ErrClosed) || errors.Is(inputErr, io.ErrClosedPipe) || errors.Is(inputErr, syscall.EPIPE) || errors.Is(inputErr, syscall.ECONNRESET)) {
+		// Completed output may race the write side when stdin was not consumed.
+		inputErr = nil
+	}
+	return errors.Join(err, inputErr)
 }
 func (r *dockerRuntime) Attach(ctx context.Context, id string) (Attachment, error) {
 	v, err := r.client.ContainerAttach(ctx, id, client.ContainerAttachOptions{Stream: true, Stdin: true, Stdout: true, Stderr: true})
@@ -160,6 +167,6 @@ func (r *dockerRuntime) Inspect(ctx context.Context, id string) (Object, bool, e
 	return Object{ID: o.ID, Name: o.Name, Labels: o.Config.Labels, Running: o.State.Running, RunningKnown: metadata.State != nil && metadata.State.Running != nil}, true, nil
 }
 func (r *dockerRuntime) Remove(ctx context.Context, id string) error {
-	_, err := r.client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true})
+	_, err := r.client.ContainerRemove(ctx, id, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 	return err
 }

@@ -23,7 +23,7 @@ case "$1 $2" in
  "system connection") printf '[]' ;;
  "container inspect") test ! -e fail-inspect; if test "$3" = --format; then test ! -e fail-state; cat running-state; else cat inspect.json; fi ;;
  "ps --all") test ! -e fail-list; cat listing ;;
- "rm --force") printf '%s\n' "$3" >> removed; test ! -e fail-remove; if test ! -e keep-after-remove; then rm -f inspect.json; : > listing; fi ;;
+ "rm --force") test "$3" = --volumes; printf '%s\n' "$4" >> removed; test ! -e fail-remove; if test ! -e keep-after-remove; then rm -f inspect.json; : > listing; fi ;;
  *) exit 99 ;;
 esac
 `

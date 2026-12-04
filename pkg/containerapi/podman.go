@@ -29,7 +29,13 @@ func openPodman(s Selection) (*podmanRuntime, error) {
 	}
 	return &podmanRuntime{selection: s, attached: map[string]*cliAttachment{}, executions: map[string]*cliAttachment{}}, nil
 }
-func (r *podmanRuntime) Close() error { return nil }
+func (r *podmanRuntime) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.attached)
+	clear(r.executions)
+	return nil
+}
 func (r *podmanRuntime) command(ctx context.Context, args ...string) *exec.Cmd {
 	if r.selection.Endpoint != "" {
 		args = append([]string{"--remote", "--url", r.selection.Endpoint}, args...)
@@ -152,23 +158,24 @@ type cliAttachment struct {
 func (a *cliAttachment) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.command.Process != nil {
+	if a.command != nil && a.command.Process != nil {
 		return a.command.Process.Kill()
 	}
 	return nil
 }
 func (a *cliAttachment) Copy(s Streams) error {
-	a.command.Stdin = s.Stdin
-	a.command.Stdout = s.Stdout
-	a.command.Stderr = s.Stderr
 	a.once.Do(func() {
 		a.mu.Lock()
-		a.err = a.command.Start()
+		command := a.command
+		command.Stdin = s.Stdin
+		command.Stdout = s.Stdout
+		command.Stderr = s.Stderr
+		a.err = command.Start()
 		close(a.started)
 		a.mu.Unlock()
 		if a.err == nil {
-			a.err = a.command.Wait()
-			a.code = a.command.ProcessState.ExitCode()
+			a.err = command.Wait()
+			a.code = command.ProcessState.ExitCode()
 			// Podman forwards workload exits through its process status. Reserved
 			// CLI/launch statuses (125-127) and signals remain errors.
 			var exit *exec.ExitError
@@ -176,6 +183,9 @@ func (a *cliAttachment) Copy(s Streams) error {
 				a.err = nil
 			}
 		}
+		a.mu.Lock()
+		a.command = nil
+		a.mu.Unlock()
 		close(a.done)
 	})
 	<-a.done
@@ -259,6 +269,13 @@ func (r *podmanRuntime) ExecInspect(ctx context.Context, id string) (ExecStatus,
 	}
 	return s, nil
 }
+
+func (r *podmanRuntime) ReleaseExec(id string) {
+	r.mu.Lock()
+	delete(r.executions, id)
+	r.mu.Unlock()
+}
+
 func (r *podmanRuntime) Inspect(ctx context.Context, id string) (Object, bool, error) {
 	b, err := r.output(ctx, "container", "inspect", id)
 	if err != nil {
@@ -294,7 +311,17 @@ func (r *podmanRuntime) Inspect(ctx context.Context, id string) (Object, bool, e
 	return o, true, nil
 }
 func (r *podmanRuntime) Remove(ctx context.Context, id string) error {
-	_, err := r.output(ctx, "rm", "--force", id)
+	_, err := r.output(ctx, "rm", "--force", "--volumes", id)
+	if err == nil {
+		r.mu.Lock()
+		delete(r.attached, id)
+		for key, execution := range r.executions {
+			if execution.container == id {
+				delete(r.executions, key)
+			}
+		}
+		r.mu.Unlock()
+	}
 	return err
 }
 
