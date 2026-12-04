@@ -283,31 +283,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			}
 			return encode(v)
 		case "logs":
-			for {
-				events, err := store.Events(ctx, id, *after)
-				if err != nil {
-					return err
-				}
-				for _, event := range events {
-					if err = json.NewEncoder(stdout).Encode(event); err != nil {
-						return err
-					}
-					*after = event.Sequence
-				}
-				if !*follow {
-					return nil
-				}
-				run, _, err := store.Load(ctx, id)
-				if err != nil {
-					return err
-				}
-				if run.Status != workflows.RunStatusRunning && run.Status != workflows.RunStatusQueued && run.Status != workflows.RunStatusWaiting && run.Status != workflows.RunStatusInterrupted && len(events) < 1000 {
-					return nil
-				}
-				if err = pause(ctx, 200*time.Millisecond); err != nil {
-					return err
-				}
-			}
+			return writeRunLogs(ctx, store, id, *after, *follow, stdout)
 		case "cleanup-status":
 			record, err := store.Retention(ctx, id)
 			if err != nil {
@@ -741,30 +717,48 @@ func retainedControllerConfig(ctx context.Context, dir, root, path, run string) 
 	return cfg, err
 }
 
-func ensureController(ctx context.Context, c *controller.Client, root, path string, parallel int, stderr io.Writer, retained ...string) error {
-	var health struct {
-		RolesHash string `json:"roles_hash"`
-		Parallel  int    `json:"parallel"`
-	}
-	if c.Call(ctx, "GET", "/health", nil, &health) == nil {
-		// A retained resume restores its own Roles; current workspace settings
-		// cannot reselect the runtime or block a healthy controller's recovery.
-		if len(retained) > 0 && retained[0] != "" {
-			return nil
-		}
-		cfg, err := clirunner.LoadConfig(path)
-		if err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		raw, err := json.Marshal(cfg)
-		if err != nil {
-			return err
-		}
-		h := sha256.Sum256(raw)
-		if health.RolesHash != hex.EncodeToString(h[:]) || health.Parallel != parallel {
-			return fmt.Errorf("running controller has different roles or parallel limit; stop it before changing controller configuration")
-		}
+type controllerHealth struct {
+	RolesHash string `json:"roles_hash"`
+	Parallel  int    `json:"parallel"`
+}
+
+func checkControllerConfiguration(health controllerHealth, path string, parallel int, retained ...string) error {
+	// Retained runs restore their own roles and may use a different current config.
+	if len(retained) > 0 && retained[0] != "" {
 		return nil
+	}
+	cfg, err := clirunner.LoadConfig(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	hash := sha256.Sum256(raw)
+	if health.RolesHash != hex.EncodeToString(hash[:]) || health.Parallel != parallel {
+		return fmt.Errorf("running controller has different roles or parallel limit; stop it before changing controller configuration")
+	}
+	return nil
+}
+
+func waitForController(ctx context.Context, c *controller.Client, path string, parallel int, retained ...string) error {
+	for i := 0; i < 50; i++ {
+		var health controllerHealth
+		if c.Call(ctx, "GET", "/health", nil, &health) == nil {
+			return checkControllerConfiguration(health, path, parallel, retained...)
+		}
+		if err := pause(ctx, 100*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("controller did not start; inspect %s", filepath.Join(c.Dir, "controller.log"))
+}
+
+func ensureController(ctx context.Context, c *controller.Client, root, path string, parallel int, stderr io.Writer, retained ...string) error {
+	var health controllerHealth
+	if c.Call(ctx, "GET", "/health", nil, &health) == nil {
+		return checkControllerConfiguration(health, path, parallel, retained...)
 	}
 	dir := filepath.Join(root, ".agent-workflow")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -793,15 +787,7 @@ func ensureController(ctx context.Context, c *controller.Client, root, path stri
 	}
 	_ = cmd.Process.Release()
 	fmt.Fprintln(stderr, "Starting workspace controller")
-	for i := 0; i < 50; i++ {
-		if c.Call(ctx, "GET", "/health", nil, nil) == nil {
-			return nil
-		}
-		if err = pause(ctx, 100*time.Millisecond); err != nil {
-			return err
-		}
-	}
-	return fmt.Errorf("controller did not start; inspect %s", filepath.Join(dir, "controller.log"))
+	return waitForController(ctx, c, path, parallel, retained...)
 }
 func initialize(root string, out io.Writer) error {
 	if err := os.MkdirAll(filepath.Join(root, "workflows"), 0755); err != nil {
