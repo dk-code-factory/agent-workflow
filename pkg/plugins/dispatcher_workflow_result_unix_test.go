@@ -65,7 +65,6 @@ def dispatch(context,engine):
 	// The method returned only after the supervisor joined cleanup: the actual
 	// stalled interpreter is gone, not merely abandoned behind a test timeout.
 	if aliveErr := syscall.Kill(pid, 0); aliveErr != syscall.ESRCH {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
 		t.Fatal("owned stalled interpreter survived joined cleanup", pid, aliveErr)
 	}
 }
