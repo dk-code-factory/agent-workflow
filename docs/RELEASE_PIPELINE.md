@@ -417,7 +417,12 @@ coverage. A changed candidate needs a new signed version candidate and evidence.
 Publication is serialized by version. Existing draft assets can only be reused
 with identical expected bytes/identities. No `--clobber` is used.
 A published release stops retries; failed public verification is an incident,
-never permission to replace bytes. Retain original build/provenance artifacts
+never permission to replace bytes. Immediately after publication, the publisher
+allows up to two minutes for GitHub's release attestation to appear, using only
+read-only verification. Invalid signatures, duplicate attestations and other
+verification failures stop immediately. If that wait expires, investigate and
+retry verification alone; never rerun publication for a published release.
+Retain original build/provenance artifacts
 when repairing a matching draft, since regenerated attestations may conflict.
 Never move a signed version tag or delete remote fixtures automatically.
 

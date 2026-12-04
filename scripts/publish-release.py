@@ -7,8 +7,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import sys
 import tempfile
+import time
 
 from release_lib import ROOT, git, sha256, source_fingerprint
 from release_assets import release_asset_names, FINALIZATION_ASSETS
@@ -73,6 +76,29 @@ def compatible_draft(release, tag, commit, expected):
     names = [a['name'] for a in release['assets']]
     require(len(names) == len(set(names)) and set(names) <= set(expected), 'unexpected or duplicate draft assets')
 
+def verify_published_release(tag, timeout=120):
+    """Wait only for GitHub's asynchronous release attestation; never republish."""
+    command = ['gh', 'release', 'verify', tag, '--repo', REPO]
+    absent = re.compile(r'no attestations for tag ' + re.escape(tag) + r' \(sha(?:1|256):[0-9a-f]+\)')
+    deadline = time.monotonic() + timeout
+    while True:
+        result = subprocess.run(command, text=True, capture_output=True,
+                                timeout=max(0.001, deadline - time.monotonic()))
+        if result.stdout:
+            print(result.stdout, end='')
+        if result.stderr:
+            print(result.stderr, end='', file=sys.stderr)
+        if result.returncode == 0:
+            return
+        # Parsing, duplicate attestations, signatures and digest failures stop
+        # immediately. Only the observed not-yet-available response can wait.
+        missing = absent.fullmatch(result.stderr.strip()) or result.stderr.strip() == (
+            'no attestations found for release ' + tag + ' in ' + REPO.split('/')[1])
+        remaining = deadline - time.monotonic()
+        if not missing or remaining <= 0:
+            result.check_returncode()
+        time.sleep(min(5, remaining))
+
 def publish(out, tag, source_root=ROOT, recovery_run=None):
     local = json.loads((out / 'release-manifest.json').read_text())
     commit = local['commit']
@@ -122,7 +148,7 @@ def publish(out, tag, source_root=ROOT, recovery_run=None):
             verify_attestation(path, commit, tag)
         verify_attestation(downloaded / 'release-manifest.json', commit, tag)
     run('gh', 'release', 'edit', tag, '--repo', REPO, '--draft=false')
-    run('gh', 'release', 'verify', tag, '--repo', REPO)
+    verify_published_release(tag)
     for name in sorted(expected):
         run('gh', 'release', 'verify-asset', tag, str(out / name), '--repo', REPO)
 
