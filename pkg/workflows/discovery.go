@@ -31,7 +31,7 @@ func (e *Executor) Discover() ([]Definition, error) {
 		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		if d.IsDir() {
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
