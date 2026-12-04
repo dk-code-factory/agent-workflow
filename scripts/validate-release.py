@@ -91,11 +91,11 @@ def api(path):
     return json.loads(subprocess.check_output(['gh', 'api', path], text=True))
 
 def existing_release(repo, tag):
-    result = subprocess.run(['gh', 'api', 'repos/' + repo + '/releases/tags/' + tag], capture_output=True, text=True)
-    if result.returncode:
-        require('HTTP 404' in result.stderr, 'cannot inspect existing release')
-        return None
-    return json.loads(result.stdout)
+    from release_drafts import find_release
+    try:
+        return find_release(repo, tag)
+    except ValueError as error:
+        raise GateError(str(error)) from error
 
 def validate_remote(policy, commit):
     repo = policy['repository']

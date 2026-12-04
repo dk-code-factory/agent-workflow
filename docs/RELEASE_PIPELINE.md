@@ -366,6 +366,39 @@ included in every archive, including macOS archives.
 
 ## Retry and recovery
 
+Draft releases are discovered through the paginated release inventory and read by
+release ID. GitHub's tag endpoint returns published releases and cannot establish
+that a draft is absent. An unreadable inventory, duplicate tag or changed release
+identity blocks publication; the publisher never creates a replacement on those
+errors.
+
+If a frozen signed candidate has a publisher defect, a repaired main revision can
+recover it through **the same `release.yml`**, without changing the tag or building
+new artifacts. Dispatch only after exact-commit main CI for the repair succeeds:
+
+```sh
+gh workflow run release.yml --repo dk-code-factory/agent-workflow --ref main \
+  -f recovery_tag=v0.2.14 -f source_run_id=46939466385
+```
+
+Recovery requires a completed original signed-tag run with every prerequisite,
+both E2E phases and certification successful, and only publication failed. It
+downloads digest-verified original archive, automated-evidence and certification
+artifacts. It restores the original same-run provenance bundles and reproduces
+the original manifest, whose original attestation must verify before the gate
+opens. It creates no attestations and invokes no providers. Missing/expired or
+ambiguous artifacts or provenance fail closed. Existing draft asset bytes must
+match; published releases cannot be repaired.
+
+The protected `release-certification` environment must allow the exact `main`
+branch in addition to its existing `v*` tag policy for this recovery mode. Keep
+its required reviewers and other protections intact. Recovery preparation checks
+the repair revision's exact main CI; only its successful immutable recovered
+artifact can reach the approval job. Publication revalidates the original signed
+candidate, certification, source, main CI and provenance immediately before
+effects. It then uses the ordinary download, checksum and immutable-release
+verification path.
+
 For a failed certification job, preserve the successful same-run E2E artifact.
 Repair/review/sign the report and push `release-evidence`, then **rerun failed jobs**
 in that release run. The gate requires approval again. It accepts the original

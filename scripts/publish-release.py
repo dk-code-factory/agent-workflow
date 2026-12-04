@@ -12,6 +12,7 @@ import tempfile
 
 from release_lib import ROOT, git, sha256, source_fingerprint
 from release_assets import release_asset_names, FINALIZATION_ASSETS
+from release_drafts import find_release
 
 REPO = 'dk-code-factory/agent-workflow'
 WORKFLOW = REPO + '/.github/workflows/release.yml'
@@ -33,19 +34,25 @@ def release_files(out, tag, extra=()):
             'unexpected release output; CI fixture images are not release assets')
     return files
 
-def validate_certified(out, tag):
-    require(os.environ.get('GITHUB_WORKFLOW_REF') == WORKFLOW + '@refs/tags/' + tag,
-            'publication only accepts release.yml')
-    run('python3', str(ROOT / 'scripts/validate-release.py'), tag,
+def validate_certified(out, tag, source_root=ROOT, recovery_run=None):
+    environment = dict(os.environ)
+    if recovery_run is None:
+        require(os.environ.get('GITHUB_WORKFLOW_REF') == WORKFLOW + '@refs/tags/' + tag,
+                'publication only accepts release.yml')
+    else:
+        from recover_release import validate_origin
+        original = validate_origin(tag, recovery_run, source_root)
+        environment.update(GITHUB_RUN_ID=str(original['id']), GITHUB_RUN_ATTEMPT=str(original['run_attempt']))
+    run('python3', str(source_root / 'scripts/validate-release.py'), tag,
         '--report-file', str(out / 'conformance-evidence.json'),
-        '--automated-evidence', str(out / 'automated-evidence.json'))
+        '--automated-evidence', str(out / 'automated-evidence.json'), cwd=source_root, env=environment)
 
-def inventory(out, tag):
-    commit = git('rev-parse', 'HEAD')
-    require(commit == git('rev-parse', 'refs/tags/' + tag + '^{commit}'), 'checkout does not match release tag')
+def inventory(out, tag, source_root=ROOT):
+    commit = git('rev-parse', 'HEAD', root=source_root)
+    require(commit == git('rev-parse', 'refs/tags/' + tag + '^{commit}', root=source_root), 'checkout does not match release tag')
     paths = release_files(out, tag, ['release-manifest.json', 'SHA256SUMS'])
     files = {p.name: sha256(p) for p in paths if p.name not in ['release-manifest.json', 'SHA256SUMS']}
-    report = {'repository': REPO, 'tag': tag, 'commit': commit, 'source_fingerprint': source_fingerprint(), 'assets': files}
+    report = {'repository': REPO, 'tag': tag, 'commit': commit, 'source_fingerprint': source_fingerprint(source_root), 'assets': files}
     (out / 'release-manifest.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     files['release-manifest.json'] = sha256(out / 'release-manifest.json')
     (out / 'SHA256SUMS').write_text(''.join(d + '  ' + n + '\n' for n, d in sorted(files.items())))
@@ -66,30 +73,31 @@ def compatible_draft(release, tag, commit, expected):
     names = [a['name'] for a in release['assets']]
     require(len(names) == len(set(names)) and set(names) <= set(expected), 'unexpected or duplicate draft assets')
 
-def publish(out, tag):
+def publish(out, tag, source_root=ROOT, recovery_run=None):
     local = json.loads((out / 'release-manifest.json').read_text())
     commit = local['commit']
     require('registry' not in local and set(local['assets']) <= release_asset_names(tag),
             'manifest contains unsupported image or registry assets')
     release_files(out, tag, FINALIZATION_ASSETS)
     require(local['tag'] == tag and local['repository'] == REPO, 'manifest identity mismatch')
-    require(commit == git('rev-parse', 'HEAD') and local['source_fingerprint'] == source_fingerprint(), 'source changed')
+    require(commit == git('rev-parse', 'HEAD', root=source_root) and local['source_fingerprint'] == source_fingerprint(source_root), 'source changed')
     expected = dict(local['assets'], **{'release-manifest.json': sha256(out / 'release-manifest.json'), 'SHA256SUMS': sha256(out / 'SHA256SUMS'), 'manifest-provenance.jsonl': sha256(out / 'manifest-provenance.jsonl')})
     require({p.name for p in out.iterdir()} == set(expected), 'unmanifested output files')
     for name, digest in expected.items():
         require(Path(name).name == name and sha256(out / name) == digest, 'local asset mismatch: ' + name)
     # Recheck all gates immediately before external effects. No offline override.
-    validate_certified(out, tag)
+    validate_certified(out, tag, source_root, recovery_run)
     for path in sorted([*out.glob('*.tar.gz'), *out.glob('*.zip')]):
         verify_attestation(path, commit, tag)
     verify_attestation(out / 'release-manifest.json', commit, tag)
-    # A 404 is the only condition that permits creating a draft.
-    result = subprocess.run(['gh', 'api', 'repos/' + REPO + '/releases/tags/' + tag], capture_output=True, text=True)
-    if result.returncode:
-        require('HTTP 404' in result.stderr, 'cannot inspect existing release: ' + result.stderr)
+    # The tag endpoint only returns published releases. Inventory drafts first;
+    # an unreadable or ambiguous inventory never permits another creation.
+    release = find_release(REPO, tag)
+    if release is None:
         run('gh', 'release', 'create', tag, '--repo', REPO, '--draft', '--verify-tag', '--target', commit,
             '--title', tag, '--notes', 'Verified immutable release for commit ' + commit + '. See release-manifest.json for digests and support evidence.')
-    release = gh_json('api', 'repos/' + REPO + '/releases/tags/' + tag)
+        release = find_release(REPO, tag)
+        require(release is not None, 'created draft is not visible; reconcile before retrying')
     compatible_draft(release, tag, commit, expected)
     with tempfile.TemporaryDirectory(prefix='release-download-') as directory:
         downloaded = Path(directory)
@@ -102,7 +110,7 @@ def publish(out, tag):
         for name in sorted(set(expected) - present):
             run('gh', 'release', 'upload', tag, str(out / name), '--repo', REPO)
         # Fetch every uploaded byte again before closing the draft.
-        release = gh_json('api', 'repos/' + REPO + '/releases/tags/' + tag)
+        release = gh_json('api', 'repos/' + REPO + '/releases/' + str(release['id']))
         compatible_draft(release, tag, commit, expected)
         require({a['name'] for a in release['assets']} == set(expected), 'incomplete draft')
         for asset in release['assets']:
