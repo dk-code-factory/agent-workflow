@@ -388,7 +388,8 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 		id     string
 		result JobExecution
 	}
-	done := make(chan completion, len(w.Jobs))
+	window, jobCtx := orchestrationChildren(ctx, len(w.Jobs))
+	done := make(chan completion, window)
 	started := map[string]bool{}
 	for id := range run.Jobs {
 		started[id] = true
@@ -398,6 +399,9 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 	var storeErr error
 	for len(run.Jobs) < len(w.Jobs) {
 		for _, id := range order {
+			if active >= window || ctx.Err() != nil {
+				break
+			}
 			if started[id] {
 				continue
 			}
@@ -417,14 +421,20 @@ func (e *Executor) execute(ctx context.Context, ref string, req RunRequest, all 
 			}
 			started[id] = true
 			active++
-			go func(id string, job Job, needs map[string]JobExecution) {
-				result := e.executeJob(ctx, id, job, inputs, req, needs, all, slots, depth)
+			execute := func() {
+				result := e.executeJob(jobCtx, id, job, inputs, req, needs, all, slots, depth)
 				done <- completion{id, result}
-			}(id, job, needs)
+			}
+			if window == 1 {
+				execute()
+			} else {
+				go execute()
+			}
 		}
 		if active == 0 {
 			break
 		}
+		observeOrchestration(ctx, orchestrationObservation{phase: "wait", kind: "jobs", width: len(w.Jobs), active: active})
 		finished := <-done
 		active--
 		run.Jobs[finished.id] = finished.result

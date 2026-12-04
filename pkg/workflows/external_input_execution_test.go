@@ -588,17 +588,67 @@ jobs:
 	}
 }
 
-func TestExternalInputDeadlineOutcomeCompatibility(t *testing.T) {
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	e := nativeTestExecutor(t, &Executor{})
-	definitions := map[string]*Workflow{"main": {Jobs: map[string]Job{"x": {Steps: []Step{{Uses: "agent/run", With: map[string]any{"agent": "a.yaml"}}}}}}}
-	run, err := e.execute(ctx, "main", RunRequest{Ref: "main"}, definitions, make(chan struct{}, 1), 0, nil)
-	if !errors.Is(err, context.DeadlineExceeded) || run == nil || run.Status != RunStatusCanceled || run.FailureClass != "timeout" {
-		t.Fatalf("deadline run outcome changed: %+v %v", run, err)
+// signaledDeadlineContext expires only when the test reaches its execution
+// boundary. It supplies the standard deadline signal without a race between a
+// wall-clock timeout and job admission on an instrumented runner.
+type signaledDeadlineContext struct {
+	context.Context
+	expired chan struct{}
+}
+
+func (ctx signaledDeadlineContext) Done() <-chan struct{} { return ctx.expired }
+func (ctx signaledDeadlineContext) Err() error {
+	select {
+	case <-ctx.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
-	if job := run.Jobs["x"]; job.Status != RunStatusCanceled || job.FailureClass != "timeout" {
-		t.Fatalf("deadline job outcome changed: %+v", job)
+}
+
+func TestExternalInputDeadlineOutcomeCompatibility(t *testing.T) {
+	for _, admitted := range []bool{false, true} {
+		t.Run(fmt.Sprint("admitted=", admitted), func(t *testing.T) {
+			ctx := signaledDeadlineContext{Context: context.Background(), expired: make(chan struct{})}
+			var runCtx context.Context = ctx
+			if !admitted {
+				expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				defer cancel()
+				runCtx = expired
+			}
+			calls := 0
+			observedDeadline := false
+			e := &Executor{Boundary: &scriptedCommandBoundary{run: func(callCtx context.Context, _ CommandRequest) (map[string]any, error) {
+				calls++
+				// Reaching the boundary proves admission. Expire the parent here
+				// and wait for its deadline to reach the admitted job's context.
+				if admitted {
+					close(ctx.expired)
+				}
+				select {
+				case <-callCtx.Done():
+					observedDeadline = errors.Is(callCtx.Err(), context.DeadlineExceeded)
+					return nil, callCtx.Err()
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("admitted deadline did not propagate to command")
+				}
+			}}}
+			definitions := map[string]*Workflow{"main": {Jobs: map[string]Job{"x": {Steps: []Step{{ID: "command", Argv: []string{"fake"}}}}}}}
+			run, err := e.execute(runCtx, "main", RunRequest{Ref: "main"}, definitions, make(chan struct{}, 1), 0, nil)
+			if !errors.Is(err, context.DeadlineExceeded) || run == nil || run.Status != RunStatusCanceled || run.FailureClass != "timeout" {
+				t.Fatalf("deadline run outcome changed: %+v %v", run, err)
+			}
+			if !admitted {
+				if len(run.Jobs) != 0 || calls != 0 {
+					t.Fatalf("expired parent admitted work: jobs=%v calls=%d", run.Jobs, calls)
+				}
+				return
+			}
+			job := run.Jobs["x"]
+			if calls != 1 || !observedDeadline || job.Status != RunStatusCanceled || job.FailureClass != "timeout" || job.Steps["command"].FailureClass != "timeout" {
+				t.Fatalf("admitted deadline outcome changed: %+v calls=%d observedDeadline=%v", job, calls, observedDeadline)
+			}
+		})
 	}
 }
 
