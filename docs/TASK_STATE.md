@@ -22,7 +22,7 @@ mounted at `/engine-task-state/rpc.sock` through a read-only directory bind. The
 container runtime must support binding the controller host's Unix socket into
 the container. The socket exposes only `POST /v1` task-state RPCs; neither the
 database nor a general management API is mounted. Verified native dispatcher-bound
-helpers also receive an identity-only descriptor when ungrouped; its `group` is
+helpers also receive a read-only inspection descriptor when ungrouped; its `group` is
 omitted. Other ungrouped runs receive no descriptor or endpoint.
 
 The bearer token is unique to the current hook and carries its captured execution
@@ -39,7 +39,8 @@ action identities, checkpoints or recovery bundles. Helpers must not echo or
 log the received token or include it in their business output/evidence.
 
 `bindings`, `validate_checkpoint` and `reconcile` hooks may call only `get_claim`,
-`get_budget` and `get_deadline`, plus `get_current_run` for verified native
+`get_budget` and `get_deadline`, plus `get_current_run` and
+`inspect_component_controls_v1` for verified native
 dispatcher helpers. Creation, completion, reservations, continuation,
 task reconciliation and group closure require the `execute` hook. Inspection
 does not initialize missing records. Ordinary container commands receive no
@@ -61,7 +62,7 @@ the same socket. The request accepts only `operation`; it cannot select a run,
 root, context, owner or group. This read-only operation works in `bindings`,
 `execute`, `validate_checkpoint` and `reconcile`, including before the original
 start acknowledgement. It creates no task group, claim, event or reservation.
-Ungrouped identity-only capabilities grant no task-state reads or writes.
+Ungrouped inspection capabilities grant no task-group reads or writes.
 
 The response has `version: 1` and these fields:
 
@@ -104,6 +105,61 @@ binding holds reuse. Revoked capabilities fail authentication; stale ownership,
 missing provenance or changed retained content fail the read. This read boundary
 is no future effect lease: consumer freshness, task-to-definition/assignment
 mapping, prior receipts and ordinary engine effect/recovery guards still apply.
+
+## Authenticated retained component controls
+
+A verified native dispatcher helper may inspect one baseline native component
+through the same current hook socket:
+
+```python
+evidence = state.call("inspect_component_controls_v1", component={
+    "workflow": "workflows/native.yml", "job": "initial", "step": 1,
+    "inputs_classification": "nonsecret",
+    "inputs": concrete_native_workflow_inputs,
+})
+```
+
+The request accepts exactly `operation` and `component`, with exactly the five
+component fields above. The one-based coordinate must select a direct native
+step reachable from the original captured entry. The engine preserves the
+original workflow and its input-resolved guards. Inputs are bounded plain
+nonsecret JSON; unknown fields, duplicate keys, credential-shaped values and
+unclassified inputs are rejected. The server request/response bound is 1 MiB;
+the example Python client's smaller application limit remains unchanged.
+
+The hook cannot supply a root, scope, role, package path, source, configuration,
+skill source, controls receipt or identity. The engine independently restores
+the current helper's exact retained admission, verifies its complete native
+family against the actual configured engine, and inspects the owned captured
+sources. It repeats admission and active ownership checks after inspection.
+No source path is reopened from the helper or workspace. This operation works
+without a task group and is read-only in all four helper phases.
+
+The response is `version: 1`, `kind: helper-component-controls-v1`, with
+`execution_authority: none` and `task_payload: not_validated`. `current_run`
+contains the same authenticated identity as `get_current_run`. `coordinate`,
+`component_file_sha256` and `inputs_digest` bind the exact selected retained file
+and supplied query inputs. The input digest is SHA-256 over
+`helper-component-controls-v1`, a NUL byte and Go's `encoding/json` encoding of
+the owned input map. Input values, source bytes and bearer tokens are absent.
+
+`controls` contains `status`, optional `reason`, selected definition SHA-256 and
+definition/output digests, selected role/runtime, `effective_controls`, and
+`scoped` relevance. Status is `controls_admitted`, `pending`, `inactive` or
+`unsupported`; only admitted controls have an admitted scoped identity. This
+runtime response has its own provenance domain and supplies no cold
+original/derived-package assertions. V1 rejects authored skill selectors;
+selected-skill inspection remains outside this baseline channel.
+
+Compare `current_run` with the independently retained original reservation and
+compare file, definition and input expectations before using the scoped controls.
+Only a fresh authenticated socket response establishes their engine origin;
+an ordinary action input or copied JSON receipt does not. Missing inspection
+support, changed retained content, inactive guards or expired/stale ownership
+cannot grant scoped reuse. Complete assignment/settings/custom instructions,
+stable application task identity, prior successful result and freshness remain
+application duties. No helper/native dispatch, provider lookup, task completion,
+publication or new execution authority results from this read.
 
 ## Operations
 
