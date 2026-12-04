@@ -127,20 +127,27 @@ func fixtureSkillEventNodes(node *yaml.Node) error {
 }
 
 func fixtureSkillRawNode(node *yaml.Node) error {
+	if err := fixtureJSONNode(node); err != nil {
+		return fmt.Errorf("skill-events raw: %w", err)
+	}
+	return nil
+}
+
+func fixtureJSONNode(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			key := node.Content[i]
 			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
-				return fmt.Errorf("skill-events raw requires YAML string object keys")
+				return fmt.Errorf("fixture JSON requires YAML string object keys")
 			}
-			if err := fixtureSkillRawNode(node.Content[i+1]); err != nil {
+			if err := fixtureJSONNode(node.Content[i+1]); err != nil {
 				return err
 			}
 		}
 	case yaml.SequenceNode:
 		for _, value := range node.Content {
-			if err := fixtureSkillRawNode(value); err != nil {
+			if err := fixtureJSONNode(value); err != nil {
 				return err
 			}
 		}
@@ -148,12 +155,12 @@ func fixtureSkillRawNode(node *yaml.Node) error {
 		switch node.Tag {
 		case "!!str", "!!bool", "!!null", "!!int", "!!float":
 		default:
-			return fmt.Errorf("skill-events raw requires JSON scalar types")
+			return fmt.Errorf("fixture JSON requires JSON scalar types")
 		}
 		if node.Tag == "!!int" || node.Tag == "!!float" {
 			var value any
 			if err := node.Decode(&value); err != nil {
-				return fmt.Errorf("skill-events raw requires JSON numbers")
+				return fmt.Errorf("fixture JSON requires JSON numbers")
 			}
 			encoded, err := json.Marshal(value)
 			// Compare exact values, not float64 conversions: the YAML resolver
@@ -169,11 +176,11 @@ func fixtureSkillRawNode(node *yaml.Node) error {
 			}
 			transported, valid := new(big.Rat).SetString(string(encoded))
 			if err != nil || !ok || !valid || authored.Cmp(transported) != 0 {
-				return fmt.Errorf("skill-events raw number changes value in JSON transport")
+				return fmt.Errorf("fixture JSON number changes value in JSON transport")
 			}
 		}
 	default:
-		return fmt.Errorf("skill-events raw requires JSON values")
+		return fmt.Errorf("fixture JSON requires JSON values")
 	}
 	return nil
 }

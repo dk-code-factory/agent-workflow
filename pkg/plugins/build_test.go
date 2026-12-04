@@ -665,14 +665,20 @@ func TestBuildRelocatedReadonlyLauncherUsesPackageBootstrap(t *testing.T) {
 	before, _ := Capture(root)
 	hostile := t.TempDir()
 	put(t, hostile, "engine_bootstrap.py", "raise RuntimeError('imported target workspace')")
+	for _, name := range []string{"sitecustomize.py", "usercustomize.py", "pathlib.py"} {
+		put(t, hostile, name, "raise RuntimeError('imported hostile startup module')")
+	}
 	put(t, hostile, "compatibility.json", "{}")
 	tools := t.TempDir()
 	put(t, tools, "gh", "#!"+python+"\nimport sys\nif sys.argv[1:] == ['attestation', 'verify', '--help']: print('--source-ref --source-digest --signer-digest --signer-workflow --bundle')\nelse: sys.exit('unexpected network operation')\n")
 	if err := os.Chmod(filepath.Join(tools, "gh"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(python, filepath.Join(tools, "python3")); err != nil {
+		t.Fatal(err)
+	}
 	cache := filepath.Join(canonicalPluginTempDir(t), "cache")
-	cmd := exec.Command(python, filepath.Join(root, "scripts/agent-workflow"), "check")
+	cmd := exec.Command(filepath.Join(root, "scripts/agent-workflow"), "check")
 	cmd.Dir = hostile
 	cmd.Env = append(os.Environ(), "PATH="+tools, "PYTHONPATH="+hostile, "XDG_CACHE_HOME="+cache)
 	data, err := cmd.CombinedOutput()
@@ -687,7 +693,7 @@ func TestBuildRelocatedReadonlyLauncherUsesPackageBootstrap(t *testing.T) {
 	archive, digest := fakeBuildEngine(t, python, "0.2.2")
 	args := []string{filepath.Join(root, "scripts/agent-workflow"), "exec", "--candidate-archive", archive, "--sha256", digest, "--", "plugin", "run", "--plugin-root", root, "--workspace", hostile, "--request-id", "stable-request", "--input", `label="001"`, "demo"}
 	for i := 0; i < 2; i++ {
-		candidate := exec.Command(python, args...)
+		candidate := exec.Command(python, append([]string{"-I", "-S", "-B"}, args...)...)
 		candidate.Dir, candidate.Env = hostile, cmd.Env
 		var out, errout bytes.Buffer
 		candidate.Stdout, candidate.Stderr = &out, &errout
@@ -705,7 +711,7 @@ func TestBuildRelocatedReadonlyLauncherUsesPackageBootstrap(t *testing.T) {
 	if err := os.WriteFile(cachedEngine, []byte("corrupt cached engine"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	poisoned := exec.Command(python, args...)
+	poisoned := exec.Command(python, append([]string{"-I", "-S", "-B"}, args...)...)
 	poisoned.Dir, poisoned.Env = hostile, cmd.Env
 	if data, err := poisoned.CombinedOutput(); err == nil || !bytes.Contains(data, []byte("Cached distribution is corrupt")) {
 		t.Fatalf("launcher did not verify retained cache: %s %v", data, err)

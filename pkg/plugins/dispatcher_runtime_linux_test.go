@@ -46,7 +46,8 @@ time.sleep(60)
     engine.lookup_request(request_id='child-ready')
     action = context["request"]["action"]
     if action == 'invalid frame':
-        os.write(1, b'{"kind":"invalid"}\n')
+        # Fault injection deliberately targets the loader's private protocol.
+        os.write(engine._call.__func__.__globals__['wire_out'].fileno(), b'{"kind":"invalid"}\n')
         time.sleep(60)
     if action == 'leader exit':
         os._exit(0)

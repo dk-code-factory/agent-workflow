@@ -285,11 +285,20 @@ func (f *fixtureNative) RunAgent(context.Context, workflows.AgentRequest) (map[s
 
 // Preserve the port's history across SQLite reopening and runner restoration so
 // a new session request cannot impersonate a resumed session for the same worker.
-func (p *fixturePorts) session(worker, requested string) (string, error) {
+func (p *fixturePorts) session(worker, requested string, repair bool) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.sessions == nil {
 		p.sessions = map[string]string{}
+	}
+	if repair {
+		if worker == "" || requested != "" {
+			err := fmt.Errorf("fixture output repair requires a fresh session")
+			p.failure = errors.Join(p.failure, err)
+			return "", err
+		}
+		p.nextSession++
+		return fmt.Sprintf("fixture-repair-session-%d", p.nextSession), nil
 	}
 	retained := p.sessions[worker]
 	if worker == "" || (retained != "" && requested != retained) || (retained == "" && requested != "") {
@@ -309,7 +318,7 @@ func (f *fixtureNative) RunTurn(ctx context.Context, q workflows.SessionRequest,
 	if err := ctx.Err(); err != nil {
 		return workflows.SessionResult{}, err
 	}
-	session, sessionErr := f.ports.session(q.ParentWorkerID, q.SessionID)
+	session, sessionErr := f.ports.session(q.ParentWorkerID, q.SessionID, q.RepairOnly)
 	if sessionErr != nil {
 		return workflows.SessionResult{}, sessionErr
 	}
