@@ -75,11 +75,14 @@ if (existsSync('/state/fixture-terminal-wait')) {
 }
 await import('./production-bridge.mjs');
 ''')
+    (context / 'bridge/bridge.mjs').chmod(0o644)
     environment = dict(os.environ, CGO_ENABLED='0', GOOS='linux', GOARCH='amd64', GOMAXPROCS='2', GOFLAGS='-p=1 -mod=readonly')
     subprocess.run(['go','build','-trimpath','-o',str(context / 'production-guardian'),'./cmd/agent-workflow-guardian'],cwd=REPO,env=environment,check=True,timeout=120)
+    (context / 'production-guardian').chmod(0o755)
     for name in ('relay.mjs','guardian-fixture.sh'):
         shutil.copyfile(REPO / 'scripts/testdata/managed-container' / name, context / name)
     (context / 'guardian-fixture.sh').chmod(0o755)
+    (context / 'relay.mjs').chmod(0o644)
     dockerfile = 'FROM ' + args.base_image + '\n'
     dockerfile += '\n'.join('LABEL ' + name + '=' + json.dumps(value) for name,value in labels.items()) + '\n'
     if manifest is not None:

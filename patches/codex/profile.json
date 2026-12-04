@@ -8,7 +8,7 @@
   "rust_toolchain": "1.95.0",
   "patch": "patches/codex/0.167.1-managed-v1.patch",
   "patch_sha256": "2adf97f32677f5aaea53a508fdc5d769911948a76435449243bb648e8650da5a",
-  "recipe_sha256": "10c432dc2c3187fc5ec89742394cbe4d6b1b849be2cd69d53746e2c9748eccea",
+  "recipe_sha256": "4e152fcb6f20839ed128d66ce2705977affee79aed1cbcabac69733be42b5a6d",
   "offline_wrapper": "scripts/codex_offline_exec.py",
   "offline_wrapper_sha256": "ce76f43b55ee7814043901ddeea7528e80f50eee9340b1c33ec8148e762c3c47",
   "upstream_lock_sha256": "9e71c74824a7ea114d0a3a4c94e93d81a1ddd13ca8fa6f698cbd1284c2e9ff2f",

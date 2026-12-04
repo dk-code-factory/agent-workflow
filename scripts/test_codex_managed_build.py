@@ -20,6 +20,39 @@ SPEC.loader.exec_module(BUILD)
 
 
 class ManagedSourceBuildTests(unittest.TestCase):
+    def test_patch_applies_inside_an_enclosing_repository_without_touching_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (root / 'unrelated').write_text('preserve')
+            source = root / 'prepared/source'
+            (source / 'codex-rs').mkdir(parents=True)
+            target = source / 'codex-rs/input'
+            target.write_text('before\n')
+            source_patch = root / 'source.patch'
+            source_patch.write_text('diff --git a/codex-rs/input b/codex-rs/input\n'
+                                    '--- a/codex-rs/input\n+++ b/codex-rs/input\n'
+                                    '@@ -1 +1 @@\n-before\n+after\n')
+            with patch.dict(os.environ, {'GIT_DIR': str(root / '.git'), 'GIT_WORK_TREE': str(root)}):
+                BUILD.apply_source_patch(source, source_patch)
+            self.assertEqual(target.read_text(), 'after\n')
+            self.assertEqual((root / 'unrelated').read_text(), 'preserve')
+            self.assertFalse((root / 'codex-rs').exists())
+
+    def test_foreign_process_permission_errors_do_not_block_group_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            own, foreign = root / '101', root / '102'
+            own.mkdir(); foreign.mkdir()
+            (own / 'stat').write_bytes(b'101 (owned) S 1 7 0\n')
+            original = Path.read_bytes
+            def read(path):
+                if path == foreign / 'stat':
+                    raise PermissionError('foreign process is hidden')
+                return original(path)
+            with patch.object(Path, 'iterdir', return_value=iter([foreign, own])), patch.object(Path, 'read_bytes', read):
+                self.assertEqual(BUILD.group_members(7), [{'pid': 101, 'state': 'S'}])
+
     def test_cache_preparation_copies_one_index_for_multiple_locked_versions(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(BUILD, "MIN_FREE", 0):
             root = Path(directory)

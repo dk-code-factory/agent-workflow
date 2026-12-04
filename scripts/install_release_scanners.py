@@ -21,7 +21,7 @@ def sha256(path):
 
 def install(arch, cache, destination, pins=None):
     pins = json.loads(PINS.read_text()) if pins is None else pins
-    cache, destination = Path(cache), Path(destination)
+    cache, destination = Path(cache), Path(destination).absolute()
     cache.mkdir(parents=True, exist_ok=True)
     destination.mkdir(parents=True, exist_ok=True)
     for tool, pin in pins.items():
