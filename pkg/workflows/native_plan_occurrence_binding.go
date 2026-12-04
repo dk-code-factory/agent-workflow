@@ -21,6 +21,14 @@ func nativePlanOccurrenceBytes(run Run, snap Snapshot) ([]byte, error) {
 }
 
 func nativePlanOccurrenceBytesCanonical(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions) ([]byte, error) {
+	return nativePlanOccurrenceBytesWeighted(run, snap, canonical, nil)
+}
+
+func nativePlanOccurrenceBytesWeighted(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit) ([]byte, error) {
+	return nativePlanOccurrenceBytesRetained(run, snap, canonical, weight, nil)
+}
+
+func nativePlanOccurrenceBytesRetained(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit, encoded *nativeSnapshotEncoding) ([]byte, error) {
 	snap.NativePlan = nil
 	snap.RequiredSecrets = append([]string(nil), snap.RequiredSecrets...)
 	sort.Strings(snap.RequiredSecrets)
@@ -29,7 +37,7 @@ func nativePlanOccurrenceBytesCanonical(run Run, snap Snapshot, canonical *nativ
 	if canonical == nil {
 		raw, err = json.Marshal(snap)
 	} else {
-		raw, err = snap.marshalNativeJSON(canonical)
+		raw, err = snap.marshalNativeJSONRetained(canonical, weight, encoded)
 	}
 	if err != nil {
 		return nil, err
@@ -47,6 +55,14 @@ func verifyNativePlanOccurrenceWitness(run Run, snap Snapshot) error {
 }
 
 func verifyNativePlanOccurrenceWitnessCanonical(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions) error {
+	return verifyNativePlanOccurrenceWitnessWeighted(run, snap, canonical, nil)
+}
+
+func verifyNativePlanOccurrenceWitnessWeighted(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit) error {
+	return verifyNativePlanOccurrenceWitnessRetained(run, snap, canonical, weight, nil)
+}
+
+func verifyNativePlanOccurrenceWitnessRetained(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit, encoded *nativeSnapshotEncoding) error {
 	if snap.NativePlan == nil || snap.NativePlan.Occurrence == nil {
 		return nativePlanInvalid()
 	}
@@ -54,7 +70,7 @@ func verifyNativePlanOccurrenceWitnessCanonical(run Run, snap Snapshot, canonica
 	if b.OriginID != run.OriginID || len(b.Entries) != 1 || b.Entries[0].Path != "native-occurrence.json" || b.Entries[0].Kind != "file" {
 		return nativePlanInvalid()
 	}
-	raw, err := nativePlanOccurrenceBytesCanonical(run, snap, canonical)
+	raw, err := nativePlanOccurrenceBytesRetained(run, snap, canonical, weight, encoded)
 	if err != nil || b.Entries[0].SHA256 != digestBytes(raw) || b.Entries[0].Size != int64(len(raw)) {
 		return nativePlanInvalid()
 	}
@@ -242,6 +258,10 @@ func (v *NativePlanEnvelopeSnapshotVerifier) verifySources(ctx context.Context, 
 }
 
 func (v *NativePlanEnvelopeSnapshotVerifier) verifySourcesCanonical(ctx context.Context, run Run, snap Snapshot, canonical *nativeSnapshotDefinitions) error {
+	return v.verifySourcesRetained(ctx, run, snap, canonical, nil)
+}
+
+func (v *NativePlanEnvelopeSnapshotVerifier) verifySourcesRetained(ctx context.Context, run Run, snap Snapshot, canonical *nativeSnapshotDefinitions, family *nativePlanFamilyComparison) error {
 	if v == nil || run.OriginID != v.origin || nativeString(snap.Metadata, "origin_run_id") != v.origin || v.expected[run.WorkflowRef] == nil {
 		return nativePlanInvalid()
 	}
@@ -259,7 +279,7 @@ func (v *NativePlanEnvelopeSnapshotVerifier) verifySourcesCanonical(ctx context.
 	if err != nil {
 		return nativePlanVerificationError(err)
 	}
-	if !JSONValuesEqual(v.definitions, b) {
+	if !family.equal(v.definitions, b) {
 		return nativePlanInvalid()
 	}
 	hashes, err := nativeSnapshotHashes(snap.Definitions)
@@ -486,6 +506,9 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 		inputs     map[string]any
 	}
 	members := map[string]header{}
+	// Even a custom factory may return a shared prepared verifier. Comparison
+	// state belongs to this family call, never that verifier or a later Load.
+	family := nativePlanFamilyComparison{}
 	for _, member := range ids {
 		var retained *nativePlanRetainedCheckpoint
 		r, snap, actualOrigin, err := s.loadNativePlanCheckpointRetained(ctx, member, &retained)
@@ -515,6 +538,9 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 			if bundle == snap.NativePlan.Occurrence && s.VerifyAssetBundle(bundle) != nil {
 				return nativePlanInvalid()
 			}
+		}
+		if retained != nil {
+			retained.family = &family
 		}
 		if err := verifyNativePlanRetained(ctx, verifier, c, record.Engine, *r, snap, retained); err != nil {
 			return nativePlanVerificationError(err)

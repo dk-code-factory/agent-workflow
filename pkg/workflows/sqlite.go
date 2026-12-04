@@ -368,6 +368,7 @@ func decodeNativePlanCheckpointRetained(b, p []byte, generation int64, owner str
 		return nil, snap, err
 	}
 	decoded := nativeCheckpointSnapshotDecoder{snapshot: &snap, raw: p}
+	var weight nativeSnapshotWeightDebit
 	if err := decoded.decode(p); err != nil {
 		return nil, snap, err
 	}
@@ -388,7 +389,7 @@ func decodeNativePlanCheckpointRetained(b, p []byte, generation int64, owner str
 			// this read's graph. No caller can mutate it before this check. Keep
 			// the complete envelope/definition allowance and JSON byte comparison;
 			// only avoid constructing the same canonical definitions twice.
-			canonicalSnapshot, snapErr = snap.marshalNativeJSON(decoded.strict.canonical)
+			canonicalSnapshot, snapErr = snap.marshalNativeJSONRetained(decoded.strict.canonical, &weight, &decoded.strict.encoding)
 		} else {
 			canonicalSnapshot, snapErr = json.Marshal(snap)
 		}
@@ -413,7 +414,7 @@ func decodeNativePlanCheckpointRetained(b, p []byte, generation int64, owner str
 		return nil, snap, fmt.Errorf("unsupported snapshot version %d", snap.Version)
 	}
 	if retained != nil && snap.NativePlan != nil && decoded.strict.matches(p) {
-		*retained = &nativePlanRetainedCheckpoint{run: r, snapshot: snap, canonical: decoded.strict.canonical}
+		*retained = &nativePlanRetainedCheckpoint{run: r, snapshot: snap, canonical: decoded.strict.canonical, weight: weight, encoding: decoded.strict.encoding}
 	}
 	return &r, snap, nil
 }

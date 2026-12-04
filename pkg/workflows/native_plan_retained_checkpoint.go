@@ -17,6 +17,9 @@ type nativePlanRetainedCheckpoint struct {
 	run       Run
 	snapshot  Snapshot
 	canonical *nativeSnapshotDefinitions
+	weight    nativeSnapshotWeightDebit
+	encoding  nativeSnapshotEncoding
+	family    *nativePlanFamilyComparison
 }
 
 // nativePlanRetainedVerifier optionally keeps an already configured verifier's
@@ -42,10 +45,10 @@ func (m *nativePlanRetainedCheckpoint) verifyEnvelopeSnapshot(ctx context.Contex
 	if m.canonical == nil {
 		return verifier.Verify(ctx, m.run, m.snapshot)
 	}
-	if err := verifyNativePlanOccurrenceWitnessCanonical(m.run, m.snapshot, m.canonical); err != nil {
+	if err := verifyNativePlanOccurrenceWitnessRetained(m.run, m.snapshot, m.canonical, &m.weight, &m.encoding); err != nil {
 		return err
 	}
-	return verifier.verifySourcesCanonical(ctx, m.run, m.snapshot, m.canonical)
+	return verifier.verifySourcesRetained(ctx, m.run, m.snapshot, m.canonical, m.family)
 }
 
 func verifyNativePlanRetained(ctx context.Context, verifier NativePlanVerifier, capture *NativePlanCapture, engine json.RawMessage, run Run, snap Snapshot, member *nativePlanRetainedCheckpoint) error {
@@ -56,6 +59,12 @@ func verifyNativePlanRetained(ctx context.Context, verifier NativePlanVerifier, 
 		// The callback can mutate or retain any of the graph's references. Its
 		// later comparisons must never use a table from before that exposure.
 		member.canonical = nil
+		member.weight = nativeSnapshotWeightDebit{}
+		member.encoding = nativeSnapshotEncoding{}
+		if member.family != nil {
+			member.family.clear()
+		}
+		member.family = nil
 	}
 	return verifier.VerifyNativePlan(ctx, capture, engine, run, snap)
 }

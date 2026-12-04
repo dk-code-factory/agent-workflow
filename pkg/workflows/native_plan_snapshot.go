@@ -422,6 +422,7 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 type nativeSnapshotHydration struct {
 	workflows map[string]*Workflow
 	canonical *nativeSnapshotDefinitions
+	encoding  nativeSnapshotEncoding
 }
 
 func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow, error) {
@@ -605,7 +606,13 @@ func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration
 	if err != nil || !bytes.Equal(a, b) {
 		return nil, nativePlanInvalid()
 	}
-	return &nativeSnapshotHydration{workflows: out, canonical: canonical}, nil
+	var encoded nativeSnapshotEncoding
+	if len(b) <= maxNativeSnapshotEncodingBytes {
+		// b is the original successful standard encoding, not borrowed input
+		// or a second encoding to populate retained state.
+		encoded = nativeSnapshotEncoding{definitions: canonical, raw: b}
+	}
+	return &nativeSnapshotHydration{workflows: out, canonical: canonical, encoding: encoded}, nil
 }
 
 type snapshotJSON Snapshot
@@ -624,13 +631,28 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 // defs must come from this call's compaction, or from the same checkpoint's
 // completed hydration before its graph has been exposed to a caller.
 func (s Snapshot) marshalNativeJSON(defs *nativeSnapshotDefinitions) ([]byte, error) {
+	return s.marshalNativeJSONWeighted(defs, nil)
+}
+
+func (s Snapshot) marshalNativeJSONWeighted(defs *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit) ([]byte, error) {
+	return s.marshalNativeJSONRetained(defs, weight, nil)
+}
+
+func (s Snapshot) marshalNativeJSONRetained(defs *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit, encoded *nativeSnapshotEncoding) ([]byte, error) {
 	alias := snapshotJSON(s)
 	alias.Definitions = nil
 	remaining := int64(maxNativeSnapshotBytes)
 	// Inspect the promoted envelope directly: reflection skips the private
 	// embedded alias, while encoding/json includes its exported fields.
-	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !nativeSnapshotWeight(reflect.ValueOf(defs), &remaining, 0) {
+	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !weight.consume(defs, &remaining) {
 		return nil, nativeSnapshotLimit()
+	}
+	if encoded.matches(defs) {
+		wire := struct {
+			snapshotJSON
+			Definitions json.RawMessage `json:"definitions"`
+		}{alias, encoded.raw}
+		return json.Marshal(wire)
 	}
 	wire := struct {
 		snapshotJSON
@@ -651,6 +673,7 @@ func (s *Snapshot) UnmarshalJSON(raw []byte) error {
 type nativeSnapshotStrictWire struct {
 	raw       []byte
 	canonical *nativeSnapshotDefinitions
+	encoding  nativeSnapshotEncoding
 }
 
 func (w *nativeSnapshotStrictWire) matches(raw []byte) bool {
@@ -718,7 +741,7 @@ func (s *Snapshot) unmarshalJSON(raw []byte) (*nativeSnapshotStrictWire, error) 
 	}
 	*s = Snapshot(wire.snapshotJSON)
 	s.Definitions = hydrated.workflows
-	return &nativeSnapshotStrictWire{raw: raw, canonical: hydrated.canonical}, nil
+	return &nativeSnapshotStrictWire{raw: raw, canonical: hydrated.canonical, encoding: hydrated.encoding}, nil
 }
 
 func nativeSnapshotHashes(all map[string]*Workflow) (map[string]string, error) {
