@@ -12,8 +12,8 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 )
 
 // These are independent codec inputs, not captured admission or execution proof.
@@ -177,7 +177,7 @@ func TestSnapshotDispatchFrozenFramingContract(t *testing.T) {
 
 func TestSnapshotDispatchSmallByteCorpus(t *testing.T) {
 	// Fixed 32-byte object: all 256 substitutions at each position and every
-	// truncation. This bounded small corpus never scans the 171 KiB data per byte.
+	// truncation. This bounded small corpus never scans the large inputs per byte.
 	base := []byte(`{"version":1,"metadata":{"n":1}}`)
 	if len(base) > 64 {
 		t.Fatal("small corpus bound changed")
@@ -358,25 +358,39 @@ func TestSnapshotDispatchOwnershipAndConcurrent(t *testing.T) {
 		originalRaw, candidateRaw       []byte
 	}
 	observations := make(chan observation, 12*4)
-	var workers sync.WaitGroup
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	// Cancel queued work and publication if an assertion or the local wait fails.
+	// The buffer can hold every result, and is never closed while workers may send.
 	for range 12 {
-		workers.Add(1)
 		go func() {
-			defer workers.Done()
 			for range 4 {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+				}
 				originalRaw, candidateRaw := bytes.Clone(c.snapshot), bytes.Clone(c.snapshot)
 				original, candidate := snapshotDispatchSeed(true), snapshotDispatchSeed(true)
 				old := originalSnapshotDispatchDecoder8eca{snapshot: &original, raw: originalRaw}
 				current := nativeCheckpointSnapshotDecoder{snapshot: &candidate, raw: candidateRaw}
 				originalErr := originalSnapshotDispatchNumbers8eca(originalRaw, &old)
 				candidateErr := current.decode(candidateRaw)
-				observations <- observation{original, candidate, old.strict, current.strict, originalErr, candidateErr, originalRaw, candidateRaw}
+				select {
+				case observations <- observation{original, candidate, old.strict, current.strict, originalErr, candidateErr, originalRaw, candidateRaw}:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}()
 	}
-	workers.Wait()
-	close(observations)
-	for result := range observations {
+	for received := 0; received < 12*4; received++ {
+		var result observation
+		select {
+		case result = <-observations:
+		case <-ctx.Done():
+			t.Fatalf("concurrent decode received %d of 48 observations within 30s: %v", received, ctx.Err())
+		}
 		snapshotDispatchErrors(t, result.originalErr, result.candidateErr)
 		if !reflect.DeepEqual(result.original, result.candidate) || !reflect.DeepEqual(result.originalStrict, result.candidateStrict) || !bytes.Equal(result.originalRaw, c.snapshot) || !bytes.Equal(result.candidateRaw, c.snapshot) {
 			t.Fatal("concurrent decode changed results, provenance or input")
