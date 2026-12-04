@@ -372,7 +372,7 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 			}
 		case reflect.TypeFor[json.RawMessage]():
 		default:
-			if nativeSnapshotTypes.metadata(t).encoder {
+			if t.NumMethod() != 0 && nativeSnapshotTypes.metadata(t).encoder {
 				return false
 			}
 		}
