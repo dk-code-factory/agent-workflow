@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -181,6 +182,54 @@ func TestOrchestrationWideQueuesCancelAndJoin(t *testing.T) {
 				t.Fatalf("calls=%d peak=%d active=%d effects=%d", b.calls.Load(), b.peak.Load(), b.active.Load(), b.effects.Load())
 			}
 		})
+	}
+}
+
+func TestOrchestrationWideFailureAggregateDepth(t *testing.T) {
+	const width = 1000
+	marker := errors.New("first branch failed")
+	storage := &runtimeexec.StorageError{Err: errors.New("write failed")}
+	first := errors.Join(marker, storage)
+	calls := 0
+	e := &Executor{Boundary: &scriptedCommandBoundary{run: func(context.Context, CommandRequest) (map[string]any, error) {
+		calls++
+		return nil, first
+	}}}
+	step := Step{ID: "fork", Parallel: make([]Step, width)}
+	for i := range step.Parallel {
+		step.Parallel[i] = Step{ID: fmt.Sprint("child_", i), Argv: []string{"fake"}}
+	}
+	// A single admitted branch fails independently; all later declarations
+	// retain their cancellation placeholders without dispatching effects.
+	ctx := context.WithValue(t.Context(), orchestrationAllowanceKey{}, 1)
+	result, err := e.executeStepBlock(ctx, step, "fork", expressionContext{Steps: map[string]StepExecution{}}, RunRequest{}, nil)
+	var gotStorage *runtimeexec.StorageError
+	if calls != 1 || !errors.Is(err, marker) || !errors.Is(err, context.Canceled) || !errors.As(err, &gotStorage) || gotStorage != storage {
+		t.Fatalf("aggregate lost independent causes: calls=%d error=%v", calls, err)
+	}
+	want := first.Error() + strings.Repeat("\n"+context.Canceled.Error(), width-1)
+	if err.Error() != want || result.Error != want || result.FailureClass != "storage" {
+		t.Fatal("aggregate diagnostics or declaration order changed")
+	}
+	if got := strings.Join(result.FailureIdentities, ","); got != "canceled,runtime_storage" {
+		t.Fatalf("aggregate identities=%s", got)
+	}
+	var depth func(error) int
+	depth = func(cause error) int {
+		maxChild := 0
+		if joined, ok := cause.(interface{ Unwrap() []error }); ok {
+			for _, child := range joined.Unwrap() {
+				maxChild = max(maxChild, depth(child))
+			}
+		} else if wrapped, ok := cause.(interface{ Unwrap() error }); ok && wrapped.Unwrap() != nil {
+			maxChild = depth(wrapped.Unwrap())
+		}
+		return 1 + maxChild
+	}
+	// Permit wrapper changes, but reject a chain whose depth grows with width:
+	// classification and identity scans would repeatedly traverse its prefixes.
+	if got := depth(err); got > 8 {
+		t.Fatalf("aggregate depth=%d for %d branches", got, width)
 	}
 }
 
