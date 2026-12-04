@@ -1,0 +1,678 @@
+{
+  "candidate": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+  "images": {
+    "amd64": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+    "arm64": "sha256:d743d4eb1692a4c79257a75f7139f8541f6aee7ca3b39b84a037feb6a8878369"
+  },
+  "origin": {
+    "ref": "refs/tags/v0.2.15",
+    "repository": "dk-code-factory/agent-workflow",
+    "run_attempt": "3",
+    "run_id": "47369671350",
+    "workflow": ".github/workflows/release.yml"
+  },
+  "records": [
+    {
+      "arch": "amd64",
+      "assertions": {
+        "response_marker": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "361c33c4ba17e18e40563a53221b65416fa6751a4f13e93a6922e480ed38220a",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:50:41.126301809Z",
+      "invocations": [
+        {
+          "id": "7c452db73e748c52147d35c801ab1a3c",
+          "provider": "codex-cli",
+          "version": "codex-cli 0.172.0"
+        }
+      ],
+      "os": "linux",
+      "provider": "codex-cli",
+      "provider_versions": {
+        "codex-cli": "codex-cli 0.172.0"
+      },
+      "scenario": "native-codex-smoke",
+      "started": "2026-12-04T16:50:37.196242084Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "session_context_retained": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "e36c94ce8e6010de4fccb75b3f105e535d96b0d4741c960745318fde28c81702",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:50:46.162873837Z",
+      "invocations": [
+        {
+          "id": "first",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        },
+        {
+          "id": "second",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        }
+      ],
+      "os": "linux",
+      "provider": "codex-app-server",
+      "provider_versions": {
+        "codex-app-server": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+      },
+      "scenario": "session-resume",
+      "started": "2026-12-04T16:50:41.134571287Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "interruption_retains_session": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "f2b4516bbe844182dccde7ae5c750f5a9ca67d61601f557697b71f6d8a686e35",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:50:51.723534652Z",
+      "invocations": [
+        {
+          "id": "interrupt",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        }
+      ],
+      "os": "linux",
+      "provider": "codex-app-server",
+      "provider_versions": {
+        "codex-app-server": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+      },
+      "scenario": "session-interruption",
+      "started": "2026-12-04T16:50:46.171428901Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "response_marker": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "44e17f6c3535d00256f9c5711bbce6caf4a663a24839e5c854ab5d16db6d829a",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:50:54.302072937Z",
+      "invocations": [
+        {
+          "id": "6ddabf0a35a763ac7297a63753d3060a",
+          "provider": "claude-cli",
+          "version": "2.1.323 (Claude Code)"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-cli",
+      "provider_versions": {
+        "claude-cli": "2.1.323 (Claude Code)"
+      },
+      "scenario": "native-claude-smoke",
+      "started": "2026-12-04T16:50:51.732182626Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "session_context_retained": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "61c72a12f7bc8e0741987ecd50d5d61af9b04d7546628983f7e61b74be33955a",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:50:57.38207865Z",
+      "invocations": [
+        {
+          "id": "first",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "second",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "scenario": "session-resume",
+      "started": "2026-12-04T16:50:54.310890062Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "interruption_retains_session": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "aa71c8d7c1ee49c4cac382504ccc3b070787b62170a0b6a81e245ed1f16b1775",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:51:05.072326865Z",
+      "invocations": [
+        {
+          "id": "interrupt",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "scenario": "session-interruption",
+      "started": "2026-12-04T16:50:57.390458119Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "structured_schema_valid": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "486edd1a5948d6cb63c65757e36f7d150fc1b26226f721a1df289165e17c21ef",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:51:06.791957458Z",
+      "invocations": [
+        {
+          "id": "e6f535beda683a7cf796710fc03b5aef",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "scenario": "claude-gateway-structured",
+      "started": "2026-12-04T16:51:05.080743927Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "native_canaries_suppressed": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "c08fa657cdc57159d3a928ccb54c2d0fd1a50f74dd9b55b74330b42f29d8c575",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:51:09.769401358Z",
+      "invocations": [
+        {
+          "id": "79c786ca9a7928465ce9c45e3d0f1b24",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "scenario": "managed-discovery-canaries",
+      "started": "2026-12-04T16:51:07.214696115Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "nested_workers_at_capacity_one": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "fc73d3e6b4599345d2f9c7292da7f72ebd701347c602a90fc90f23add8c65262",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:51:21.250771872Z",
+      "invocations": [
+        {
+          "id": "3d8b8b017e47f04b943469e3f2f3f943",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "9c9d4b5d78ecd309ecab75e444c71ba6",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "d8f47a8b5f2a19c1f98a35de69bf4d69",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "scenario": "nested-workers-capacity-one",
+      "started": "2026-12-04T16:51:09.777806452Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "uncertain_effect_not_replayed": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "e88fbf33bdad2db7f75a3ea2dd928be2cdf96c3ca5d4092770e12628e31b2223",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:51:23.008516032Z",
+      "invocations": [
+        {
+          "id": "2a1bccf787cd63fe105ae94e1f0529e5",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "scenario": "external-mcp-uncertain-response",
+      "started": "2026-12-04T16:51:21.259359737Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "both_providers_executed": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "7b4e3abba3193614188e0ae5f1c1f3eb1eaff79dc9c72541a30b950f18049891",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:51:45.602190564Z",
+      "invocations": [
+        {
+          "id": "0c60b6fc072ab7a47dad8af09f0154a3",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "dec9c63869db74c6f7691e0d9ec91f5e",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "69e893dcbbbb90fb75537b839fb47f50",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        },
+        {
+          "id": "00e861dedf13de744d05d9e735fc5470",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332",
+        "codex-app-server": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+      },
+      "scenario": "mixed-development-cli",
+      "started": "2026-12-04T16:51:23.026685464Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "both_providers_executed": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "0da84aa25eb7a7625a7d8e5034ed89de905d38f9bed6179cfa6a009c9b0062b6",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:52:04.846484059Z",
+      "invocations": [
+        {
+          "id": "3fe150769ee2e1bcedcfad03d03f230a",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "ccb4d4ee7a95f73c365111f2b8081adf",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "65e9778db0a3b2d051756a2f91c9d7df",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        },
+        {
+          "id": "29caf5943a90d7aef7d42a5d2a628097",
+          "provider": "codex-app-server",
+          "version": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332",
+        "codex-app-server": "agent-workflow/0.172.0 (Ubuntu 24.4.0; x86_64) unknown (agent-workflow; 0.2.15)"
+      },
+      "scenario": "mixed-development-mcp",
+      "started": "2026-12-04T16:51:45.61751838Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "container_cleanup_confirmed": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "092fd0b560ba2f286f2bd5c193b77849c09ad5666936b77ee3bb7e45e0be8558",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:52:22.763079633Z",
+      "image_digest": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+      "invocations": [
+        {
+          "id": "3c5ae2e05bc7c81e2240fbab0f873ae6",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "runtime": "docker",
+      "runtime_version": "28.0.4",
+      "scenario": "container-execution",
+      "started": "2026-12-04T16:52:16.718321026Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "owner_loss_cleanup_confirmed": true,
+        "owner_loss_quarantined": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "13c720a0874c0bcab42b6cb4c5d6e229878577b9722f6a4a459421ada79e38bd",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:52:42.023541255Z",
+      "image_digest": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+      "invocations": [
+        {
+          "id": "ff8f05c30b58f89201a1b51e9babf1bf",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "runtime": "docker",
+      "runtime_version": "28.0.4",
+      "scenario": "container-owner-loss",
+      "started": "2026-12-04T16:52:35.428461989Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "container_cleanup_confirmed": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "1fbedfe2f3b8027337e7edf24ec8ea7f7e4ddb7971237900689531985729d0e6",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:54:09.131460576Z",
+      "image_digest": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+      "invocations": [
+        {
+          "id": "0e193007192df14f8f4a8a67ec8f2f5c",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "runtime": "podman",
+      "runtime_version": "4.9.3",
+      "scenario": "container-execution",
+      "started": "2026-12-04T16:53:48.690708788Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "owner_loss_cleanup_confirmed": true,
+        "owner_loss_quarantined": true,
+        "usage_observed": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "89f865d82311c99f2f97b4ec2a0852a4521230b3670b4d9d54bf7c2fffc38cf3",
+      "engine": {
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:55:38.262192116Z",
+      "image_digest": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+      "invocations": [
+        {
+          "id": "6089a99508e8a1dd9d74a2df942d579c",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "runtime": "podman",
+      "runtime_version": "4.9.3",
+      "scenario": "container-owner-loss",
+      "started": "2026-12-04T16:55:17.253825894Z"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "one_durable_publication": true,
+        "usage_observed": true,
+        "workflow_succeeded": true
+      },
+      "authentication": "native",
+      "configuration_fingerprint": "7103b9b5f80336e1ee9c9392fe90f0d6b344e84894fd2d0acbedcbd089b31ebc",
+      "engine": {
+        "arch": "amd64",
+        "commit": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+        "dirty": "false",
+        "go": "go1.27.3",
+        "os": "linux",
+        "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f",
+        "version": "0.2.15"
+      },
+      "finished": "2026-12-04T16:50:09.246995357Z",
+      "invocations": [
+        {
+          "id": "c0af599f575ab56eda37e54e6d3ae759",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "b0333fe8e30e8edf15070882c4e102a5",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "7b76d4e32dc6863b3221e7051076ddf6",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "f3c849c56a60423f216b3fc58df53c02",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "327eb6f47fdee063c4d2d36071770e37",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        },
+        {
+          "id": "59d03a272d5fbb1bc6b50d1c0cb47aae",
+          "provider": "claude-sdk",
+          "version": "claude-agent-sdk@0.3.332"
+        }
+      ],
+      "os": "linux",
+      "provider": "claude-sdk",
+      "provider_versions": {
+        "claude-sdk": "claude-agent-sdk@0.3.332"
+      },
+      "publication_repository": "bluegrain-private/agent-workflow-conformance-20261108",
+      "scenario": "disposable-github-publication",
+      "started": "2026-12-04T16:48:41.084756251Z",
+      "usage": {
+        "cached_input_tokens": 58632,
+        "complete": true,
+        "cost_complete": true,
+        "cost_usd": 0.24024359999999997,
+        "incomplete_invocations": 0,
+        "input_tokens": 85495,
+        "invocations": 6,
+        "known_cost_usd": 0.24024359999999997,
+        "output_tokens": 4103
+      }
+    }
+  ],
+  "reviewed": true,
+  "runtime_recovery": [
+    {
+      "arch": "amd64",
+      "assertions": {
+        "cleanup_recovery": true,
+        "owner_loss": true,
+        "runtime_restart": true,
+        "runtime_unavailable": true,
+        "stale_execution_ownership": true
+      },
+      "candidate": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+      "image_digest": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+      "os": "linux",
+      "runtime": "docker",
+      "runtime_version": "28.0.4",
+      "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f"
+    },
+    {
+      "arch": "amd64",
+      "assertions": {
+        "cleanup_recovery": true,
+        "owner_loss": true,
+        "runtime_restart": true,
+        "runtime_unavailable": true,
+        "stale_execution_ownership": true
+      },
+      "candidate": "848dbf20c6c8e9894d4818da1b00131d8d7e1cf0",
+      "image_digest": "sha256:b93e46e949cff3e9f471ccc53c82533ee9abdf4171bd68acf7f5a70fff5cc148",
+      "os": "linux",
+      "runtime": "podman",
+      "runtime_version": "4.9.3",
+      "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f"
+    }
+  ],
+  "source_fingerprint": "0fcc271b3b505494977be49ab7488659e630c5186ab1ccbd0a6e69dfac2ac40f"
+}
