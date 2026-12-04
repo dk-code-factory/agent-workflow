@@ -199,6 +199,7 @@ found = engine.lookup_workflow(workflow=workflow)
 run = found["retained"] if found["found"] else engine.start_workflow(workflow=workflow)
 status = engine.workflow_status(workflow=workflow, run_id=run["run_id"])
 gates = engine.read_workflow_gates(workflow=workflow, run_id=run["run_id"])
+result = engine.read_workflow_result(workflow=workflow, run_id=run["run_id"])
 ```
 
 Both identities are mandatory for start and retained reads. Configured inspection
@@ -227,6 +228,29 @@ snapshot, credential or provider configuration is exposed. Status and original
 family gate reads work from owned captured bytes without current configuration
 or the old installation; unrelated roots and changed pure identities reject.
 The configured-boundary restriction for retained session reads also applies.
+
+`read_workflow_result` uses that same exact `workflow`/`run_id` binding. It adds
+`ready` and, only when ready, an `outputs` object to the lifecycle result.
+Readiness means that the successful root has finalized and its declared output
+values can be read. It never means application completion or grants execution,
+gate, reuse or publication authority. For example, persisted `complete: false`
+and `provisional: true` remain false and true even when `succeeded` is true.
+Running, failed, canceled or unfinished roots expose no outputs. A successful
+root without declared outputs has no ready result; missing declared values
+reject.
+
+The result contains only persisted values named by the original captured root's
+`workflow_call.outputs`. It retains JSON types and persistence redaction,
+including nested credential redaction. The engine never reevaluates expressions,
+resolves credentials, consults a replacement installation, or accepts caller
+selectors for workflows, jobs, steps, output keys or storage paths. The complete
+Go response frame, including the envelope and Unicode escaping allowance, must
+fit the existing 1 MiB bound at the storage and HTTP boundaries. The Python read
+method also checks its actual result frame after JSON decoding, since number
+formatting can enlarge it or overflow to a nonfinite value. That refusal raises
+`RuntimeError` before returning to developer code and can be caught around the
+read. Oversized or nonfinite results reject without truncating or changing
+returned values.
 
 ### Captured native sessions, results and questions
 

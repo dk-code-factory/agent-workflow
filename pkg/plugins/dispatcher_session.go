@@ -221,7 +221,7 @@ func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCal
 func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall, enclosing bool) (json.RawMessage, error) {
 	var i DispatchSessionIntent
 	var read DispatchSessionRead
-	if call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" {
+	if call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" || call.Operation == "read_workflow_result" {
 		if err := decodeDispatchPayload(call.Payload, &read); err != nil {
 			return nil, err
 		}
@@ -350,6 +350,24 @@ func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall,
 		}
 		if r == nil || r.Version != 1 || r.PlanIdentity != i.ExpectedIdentity || r.Workflow == nil || r.Workflow.RunID != read.RunID {
 			return nil, fmt.Errorf("dispatcher workflow status binding differs")
+		}
+		if err = b.retainedSession(r.Workflow, i); err != nil {
+			return nil, err
+		}
+		if err = r.Validate(); err != nil {
+			return nil, err
+		}
+		result = r
+	case "read_workflow_result":
+		if b.ops.WorkflowResult == nil {
+			return nil, fmt.Errorf("dispatcher workflow result unavailable")
+		}
+		r, err := b.ops.WorkflowResult(ctx, read)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil || r.Version != 1 || r.PlanIdentity != i.ExpectedIdentity || r.Workflow == nil || r.Workflow.RunID != read.RunID {
+			return nil, fmt.Errorf("dispatcher workflow result binding differs")
 		}
 		if err = b.retainedSession(r.Workflow, i); err != nil {
 			return nil, err

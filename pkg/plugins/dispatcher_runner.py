@@ -183,6 +183,20 @@ class Engine:
     def workflow_status(self, *, workflow, run_id):
         return self._call("workflow_status", {"workflow": workflow, "run_id": run_id})
 
+    def read_workflow_result(self, *, workflow, run_id):
+        result = self._call("read_workflow_result", {"workflow": workflow, "run_id": run_id})
+        # Go bounds the persisted response. Python can expand number spellings
+        # when the developer returns it, so check that exact result frame here,
+        # while a refusal is still catchable around this read operation.
+        try:
+            encoded = json.dumps({"kind": "result", "result": result},
+                                 separators=(",", ":"), allow_nan=False)
+            if len(encoded.encode()) > LIMIT:
+                raise ValueError("oversized result frame")
+        except (ValueError, OverflowError, TypeError):
+            raise RuntimeError("invalid or oversized enclosing workflow result") from None
+        return result
+
     def read_workflow_gates(self, *, workflow, run_id):
         return self._call("read_workflow_gates", {"workflow": workflow, "run_id": run_id})
 
