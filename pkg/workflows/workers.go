@@ -279,6 +279,12 @@ func subset(child, parent []string) bool {
 	return true
 }
 func (m *WorkerManager) Spawn(ctx context.Context, spec WorkerSpec) (Worker, error) {
+	if err := validateNativeTaskEffort(spec.Definition); err != nil {
+		return Worker{}, err
+	}
+	if spec.Definition != nil && spec.Definition.NativeEffortProfile != "" && spec.Skill != nil {
+		return Worker{}, fmt.Errorf("native high effort cannot invoke supplied skills")
+	}
 	if err := validateNativeTaskPolicy(spec.Definition); err != nil {
 		return Worker{}, err
 	}
@@ -609,6 +615,14 @@ func (m *WorkerManager) sendTask(ctx context.Context, run, id, requestID string,
 	w, err := m.Get(ctx, run, id)
 	if err != nil {
 		return WorkerMessage{}, err
+	}
+	if w.Definition != nil && w.Definition.NativeEffortProfile != "" {
+		if err := validateNativeTaskEffort(w.Definition); err != nil {
+			return WorkerMessage{}, err
+		}
+		if task.InvocationID == "" || task.RepairOnly || task.Skill != nil || task.Output != nil && task.Output.RepairAttempts > 0 || task.Model != "" && task.Model != w.Definition.Model || task.Definition != nil && actionHash(task.Definition) != actionHash(w.Definition) {
+			return WorkerMessage{}, fmt.Errorf("%w: original native high effort task binding changed", ErrActionIntegrity)
+		}
 	}
 	if w.Definition != nil && w.Definition.NativePolicy != nil {
 		if task.RepairOnly || task.Skill != nil || task.Output != nil && task.Output.RepairAttempts > 0 || task.Definition != nil && actionHash(task.Definition) != actionHash(w.Definition) {
@@ -1269,6 +1283,14 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 			providerResult.TaskPolicy = &policy
 		}
 	}
+	if result.TaskEffort != nil {
+		evidence := *result.TaskEffort
+		result.TaskEffort = &evidence
+	}
+	effortErr := retainNativeTaskEffort(w, msg, &result, turnErr == nil)
+	if effortErr != nil {
+		turnErr = errors.Join(turnErr, effortErr)
+	}
 	policyErr := retainNativeTaskPolicy(w, msg, &result, turnErr == nil)
 	if policyErr != nil {
 		turnErr = errors.Join(turnErr, policyErr)
@@ -1289,7 +1311,7 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 		}
 		// Grant validation runs after the original failure causes are captured.
 		// Its integrity error must survive replacement of the size diagnostic.
-		turnErr = errors.Join(policyErr, fmt.Errorf("worker output exceeds limit"))
+		turnErr = errors.Join(policyErr, effortErr, fmt.Errorf("worker output exceeds limit"))
 	}
 	msg.Result = result
 	msg.FailureClass = classifyFailure(turnErr)

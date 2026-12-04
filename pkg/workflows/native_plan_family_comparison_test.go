@@ -190,7 +190,7 @@ func TestNativeSnapshotWeightDebitOracle(t *testing.T) {
 	for _, n := range []int64{0, 31, 32, proof.debit - 1, proof.debit, proof.debit + 1, maxNativeSnapshotBytes} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			oldRemaining, remaining := n, n
-			want := originalSnapshotWeight553(reflect.ValueOf(defs), &oldRemaining, 0)
+			want := originalSnapshotWeight553(reflect.ValueOf(legacyEffortSnapshotGraph(defs)), &oldRemaining, 0)
 			got := proof.consume(defs, &remaining)
 			if want != got || (want && oldRemaining != remaining) {
 				t.Fatalf("(%v,%d) != (%v,%d)", want, oldRemaining, got, remaining)

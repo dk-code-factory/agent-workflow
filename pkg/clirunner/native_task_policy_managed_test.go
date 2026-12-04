@@ -30,7 +30,7 @@ func TestNativeTaskPolicyAndManagedAccountingBoundaries(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			for _, name := range []string{"bridge.mjs", "isolation.mjs", "broker-stream.mjs"} {
+			for _, name := range []string{"bridge.mjs", "isolation.mjs", "broker-stream.mjs", "native-effort.mjs"} {
 				contents, err := os.ReadFile(filepath.Join("../../bridge/claude", name))
 				if err != nil {
 					t.Fatal(err)
