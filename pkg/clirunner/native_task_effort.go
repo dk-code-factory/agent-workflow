@@ -21,7 +21,7 @@ func nativeEffortProfile(role Agent, d *workflows.AgentDefinition) (string, erro
 		model = role.Model
 	}
 	if d.ReasoningEffort != "high" || model != workflows.ClaudeNativeHighModel || role.Execution.Mode != "" && role.Execution.Mode != "local" || d.ToolPolicy != "" || d.NativePolicy != nil || ClaudeSDKVersion != "0.3.332" {
-		return "", fmt.Errorf("Claude native effort requires the pinned local Sonnet 4.6 high profile")
+		return "", fmt.Errorf("Claude reasoning-effort requires the pinned local Sonnet 4.6 high profile")
 	}
 	return workflows.ClaudeNativeHighProfile, nil
 }
