@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 	"github.com/dk-code-factory/agent-workflow/pkg/containerapi"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -566,6 +567,9 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 		step.ContainerImplementation = p
 	}
 	code, _, err := e.runContainerIO(ctx, step, argv, env, containerapi.Streams{Stdin: bytes.NewReader(raw), Stdout: &stdout, Stderr: &stderr}, e.Slots)
+	if contextfailure.InterruptionOnly(err) && !stdout.overflow && !stderr.overflow {
+		return containerResponse{}, fmt.Errorf("helper %s interrupted: %w", phase, err)
+	}
 	if err != nil || code != 0 || stdout.overflow || stderr.overflow {
 		return containerResponse{}, fmt.Errorf("helper %s failed (exit %d): %w; %s", phase, code, errors.Join(err, fmt.Errorf("invalid helper execution")), Redact(stderr.String(), e.redactionValues))
 	}
