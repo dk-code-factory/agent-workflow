@@ -211,7 +211,7 @@ func componentKnownValue(ctx context.Context, value any, inputs map[string]any) 
 
 // Validate the same operand grammar before evalIf, without evaluating unknown
 // contexts or changing production truth/comparison semantics. Bounds precede
-// recursive evaluation; quoted operands stay literals, including context names.
+// evaluation; quoted operands stay literals, including context names.
 func componentKnownExpression(ctx context.Context, expression string, inputs map[string]any) error {
 	expression = strings.TrimSpace(expression)
 	if strings.HasPrefix(expression, "${{") && strings.HasSuffix(expression, "}}") {
@@ -220,46 +220,29 @@ func componentKnownExpression(ctx context.Context, expression string, inputs map
 	if len(expression) > 32<<10 {
 		return fmt.Errorf("component_expression_limit")
 	}
-	budget := 512
-	var check func(string, int) error
-	check = func(expr string, depth int) error {
-		budget--
+	nodes, _ := parseExpression(expression)
+	if len(nodes) > 512 {
+		return fmt.Errorf("component_expression_limit")
+	}
+	for _, node := range nodes {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if depth > 64 || budget < 0 {
+		if node.operator != "" {
+			continue
+		}
+		expr, negations := expressionNegations(expression[node.start:node.end])
+		if negations > 64 {
 			return fmt.Errorf("component_expression_limit")
 		}
-		expr = strings.TrimSpace(expr)
-		for _, operator := range []string{" or ", " and "} {
-			if terms, ok := splitExpressionLogical(expr, operator); ok {
-				for _, term := range terms {
-					if err := check(term, depth+1); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-		}
-		for _, operator := range []string{" == ", " != ", " >= ", " <= ", " > ", " < "} {
-			if at := strings.Index(expr, operator); at >= 0 {
-				if err := check(expr[:at], depth+1); err != nil {
-					return err
-				}
-				return check(expr[at+len(operator):], depth+1)
-			}
-		}
-		if strings.HasPrefix(expr, "not ") {
-			return check(strings.TrimPrefix(expr, "not "), depth+1)
-		}
 		if len(expr) >= 2 && ((expr[0] == '\'' && expr[len(expr)-1] == '\'') || (expr[0] == '"' && expr[len(expr)-1] == '"')) {
-			return nil
+			continue
 		}
 		if expr == "true" || expr == "false" || expr == "null" {
-			return nil
+			continue
 		}
 		if _, err := strconv.ParseFloat(expr, 64); err == nil {
-			return nil
+			continue
 		}
 		parts := strings.Split(expr, ".")
 		if len(parts) < 2 || parts[0] != "inputs" {
@@ -276,7 +259,6 @@ func componentKnownExpression(ctx context.Context, expression string, inputs map
 				return fmt.Errorf("unavailable_component_input")
 			}
 		}
-		return nil
 	}
-	return check(expression, 0)
+	return nil
 }

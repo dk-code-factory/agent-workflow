@@ -563,7 +563,9 @@ can repeat. The engine retains all attempt history and fails on exhaustion.
 `max-attempts` accepts a literal integer or a whole expression resolving to an
 integer from 1–100, such as `${{ inputs.cycles }}`. The resolved limit is pinned
 before dispatch and reused during recovery. Conditions support short-circuit
-`or` and `and`, with `and` taking precedence. For example,
+`or` and `and`, with `and` taking precedence. Operators and closing braces inside
+single or double quoted operands remain literal text. Long operator and `not`
+chains use iterative parsing and evaluation. For example,
 `${{ iteration.outputs.settled or iteration.number == 100 }}` ends a polling chunk.
 Direct numeric atoms in integer controls use decimal notation, including signs
 and exponents. The development example uses three fix cycles.

@@ -134,7 +134,7 @@ jobs:
 		{"incomplete", "needs.producer.steps.review.approved", "needs.producer.steps.review", "step id and result field"},
 		{"quoted", "prompt: Review", "prompt: '${{ \"steps.missing.text\" }}'", ""},
 		{"quoted unicode", "prompt: Review", "prompt: '${{ \"steps.missing.é\" }}'", ""},
-		{"quoted comparison operands", "prompt: Review", "prompt: '${{ \"steps.missing.é == steps.use.$value\" }}'", "unavailable"},
+		{"quoted comparison operands", "prompt: Review", "prompt: '${{ \"steps.missing.é == steps.use.$value\" }}'", ""},
 		{"data path", "prompt: Review", "prompt: '${{ inputs.config.steps.missing.$value }}'", ""},
 		{"literal", "prompt: Review", "prompt: steps.missing.text", ""},
 	} {
@@ -304,9 +304,8 @@ jobs:
 
 func TestInvalidConciseReferenceHasNoProviderEffects(t *testing.T) {
 	for name, expression := range map[string]string{
-		"ordinary":        "${{ steps.later.text }}",
-		"quoted braces":   `${{ "}}" == "}}" and steps.later.text }}`,
-		"escaped operand": `'\' == steps.later.text'`,
+		"ordinary":      "${{ steps.later.text }}",
+		"quoted braces": `${{ "}}" == "}}" and steps.later.text }}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			definition := Workflow{Jobs: map[string]Job{"x": {Steps: []Step{
@@ -335,18 +334,22 @@ func TestConciseAdmissionMatchesConditionOperands(t *testing.T) {
 	}}}
 	for _, test := range []struct{ expression, path string }{
 		{`${{ "}}" == "}}" and steps.review.text }}`, "steps.review.text"},
-		{`'\' == steps.review.text'`, "steps.review.text'"},
+		{`'\' == steps.review.text'`, ""},
 	} {
 		if allowed, err := evalIf(test.expression, ctx); err != nil || !allowed {
 			t.Fatalf("runner does not evaluate %q: %v, %v", test.expression, allowed, err)
 		}
 		var paths []string
+		expected := []string(nil)
+		if test.path != "" {
+			expected = []string{test.path}
+		}
 		if err := walkResultReferences(test.expression, true, func(parts []string) error {
 			if newResultReference(parts) {
 				paths = append(paths, strings.Join(parts, "."))
 			}
 			return nil
-		}); err != nil || !reflect.DeepEqual(paths, []string{test.path}) {
+		}); err != nil || !reflect.DeepEqual(paths, expected) {
 			t.Fatalf("lost runner operand in %q: %v, %v", test.expression, paths, err)
 		}
 	}
