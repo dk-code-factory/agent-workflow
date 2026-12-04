@@ -254,6 +254,10 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 			children[i] = branchResult{index: i, result: StepExecution{ID: id, Status: executionFailureStatus(branchCtx, failure), Error: failure.Error(), FailureClass: classifyFailure(failure)}, err: failure}
 		}
 		ordered := make([]any, 0, len(children))
+		// Join all causes once. A left-deep join chain makes recursive failure
+		// classification repeatedly scan every preceding branch on wide blocks.
+		failures := make([]error, 0, len(children)+1)
+		failures = append(failures, err)
 		for _, child := range children {
 			for id, observed := range child.steps {
 				if _, incoming := ec.Steps[id]; !incoming {
@@ -264,8 +268,9 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 			if child.result.Status == RunStatusWaiting {
 				result.Status = RunStatusWaiting
 			}
-			err = errors.Join(err, child.err)
+			failures = append(failures, child.err)
 		}
+		err = errors.Join(failures...)
 		result.Outputs = map[string]any{"branches": ordered}
 	}
 	result.FinishedAt = time.Now().UTC()
