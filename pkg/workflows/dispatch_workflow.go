@@ -2,7 +2,9 @@ package workflows
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 )
 
 // DispatchWorkflowStatus reports only the original root's engine lifecycle.
@@ -46,4 +48,90 @@ func (s *SQLiteStore) DispatchWorkflowStatus(ctx context.Context, runID, expecte
 	}
 	result := &DispatchWorkflowStatus{Version: 1, Workflow: p, PlanIdentity: expected, Terminal: dispatchWorkflowTerminal(run.Status), Succeeded: run.Status == RunStatusSucceeded}
 	return result, result.Validate()
+}
+
+// DispatchWorkflowResult exposes only persisted declared outputs of the original
+// finalized root. Ready means readable output, never application completion or
+// execution, publication, gate or reuse authority.
+type DispatchWorkflowResult struct {
+	Version      int                 `json:"version"`
+	Workflow     *DispatchProjection `json:"workflow"`
+	PlanIdentity string              `json:"plan_identity"`
+	Terminal     bool                `json:"terminal"`
+	Succeeded    bool                `json:"succeeded"`
+	Ready        bool                `json:"ready"`
+	Outputs      map[string]any      `json:"outputs,omitempty"`
+}
+
+func (r *DispatchWorkflowResult) Validate() error {
+	if r == nil {
+		return fmt.Errorf("invalid enclosing workflow result")
+	}
+	status := DispatchWorkflowStatus{Version: r.Version, Workflow: r.Workflow, PlanIdentity: r.PlanIdentity, Terminal: r.Terminal, Succeeded: r.Succeeded}
+	if err := status.Validate(); err != nil {
+		return err
+	}
+	if r.Ready && (!r.Succeeded || len(r.Outputs) == 0) || !r.Ready && r.Outputs != nil {
+		return fmt.Errorf("enclosing workflow result readiness differs")
+	}
+	// Bound the complete largest dispatcher frame, including JSON escaping and
+	// its protocol envelope, at the same 1 MiB limit as the installed transport.
+	frame := struct {
+		Kind   string                  `json:"kind"`
+		Result *DispatchWorkflowResult `json:"result"`
+	}{"result", r}
+	raw, err := json.Marshal(frame)
+	wireSize := len(raw)
+	// The Python host emits ASCII JSON; account for its Unicode escapes too.
+	for _, runeValue := range string(raw) {
+		if runeValue >= 0x7f {
+			escaped := 6
+			if runeValue > 0xffff {
+				escaped = 12
+			}
+			wireSize += escaped - utf8.RuneLen(runeValue)
+		}
+	}
+	if err != nil || wireSize > 1<<20 {
+		return fmt.Errorf("invalid or oversized enclosing workflow result")
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DispatchWorkflowResult(ctx context.Context, runID, expected string, provenance DispatchProvenance) (*DispatchWorkflowResult, error) {
+	if provenance.Purpose != "workflow" || provenance.CorrelationKey != "" {
+		return nil, fmt.Errorf("enclosing workflow binding required")
+	}
+	run, p, err := s.checkedDispatchSession(ctx, runID, expected, provenance)
+	if err != nil {
+		return nil, err
+	}
+	result := &DispatchWorkflowResult{Version: 1, Workflow: p, PlanIdentity: expected, Terminal: dispatchWorkflowTerminal(run.Status), Succeeded: run.Status == RunStatusSucceeded}
+	if result.Succeeded && !run.FinishedAt.IsZero() {
+		// Load verifies the retained snapshot/capture; never recapture an installation
+		// or reevaluate output expressions (which may refer to credentials).
+		_, snap, err := s.Load(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		root := snap.Definitions[run.WorkflowRef]
+		if root == nil {
+			return nil, fmt.Errorf("captured root workflow missing")
+		}
+		if root.On.WorkflowCall != nil && len(root.On.WorkflowCall.Outputs) > 0 {
+			result.Outputs = make(map[string]any, len(root.On.WorkflowCall.Outputs))
+			for key := range root.On.WorkflowCall.Outputs {
+				value, present := run.Outputs[key]
+				if !present {
+					return nil, fmt.Errorf("declared enclosing workflow result missing")
+				}
+				result.Outputs[key] = value
+			}
+			result.Ready = true
+		}
+	}
+	if err := result.Validate(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

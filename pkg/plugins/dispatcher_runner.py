@@ -183,6 +183,9 @@ class Engine:
     def workflow_status(self, *, workflow, run_id):
         return self._call("workflow_status", {"workflow": workflow, "run_id": run_id})
 
+    def read_workflow_result(self, *, workflow, run_id):
+        return self._call("read_workflow_result", {"workflow": workflow, "run_id": run_id})
+
     def read_workflow_gates(self, *, workflow, run_id):
         return self._call("read_workflow_gates", {"workflow": workflow, "run_id": run_id})
 

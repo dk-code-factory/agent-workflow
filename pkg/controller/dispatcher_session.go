@@ -227,7 +227,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 	operation := r.URL.Path
 	enclosing := false
 	switch operation {
-	case "/dispatcher/inspect-workflow", "/dispatcher/start-workflow", "/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-gates":
+	case "/dispatcher/inspect-workflow", "/dispatcher/start-workflow", "/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-gates", "/dispatcher/read-workflow-result":
 		enclosing = true
 	}
 	var target any = &session
@@ -236,7 +236,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 	}
 	if enclosing {
 		target = &workflow
-		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/read-workflow-gates" {
+		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/read-workflow-gates" || operation == "/dispatcher/read-workflow-result" {
 			target = &workflowRead
 		}
 	}
@@ -255,7 +255,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 	var result any
 	var err error
 	if enclosing {
-		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/read-workflow-gates" {
+		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/read-workflow-gates" || operation == "/dispatcher/read-workflow-result" {
 			workflow = workflowRead.Workflow
 			read = plugins.DispatchSessionRead{Session: workflow.BoundIntent(), RunID: workflowRead.RunID}
 		}
@@ -283,7 +283,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			Retained *workflows.DispatchProjection `json:"retained,omitempty"`
 		}{p != nil, p}
 		err = e
-	case "/dispatcher/session-result", "/dispatcher/read-gates", "/dispatcher/workflow-status", "/dispatcher/read-workflow-gates":
+	case "/dispatcher/session-result", "/dispatcher/read-gates", "/dispatcher/workflow-status", "/dispatcher/read-workflow-gates", "/dispatcher/read-workflow-result":
 		session = read.Session
 		if err = s.dispatcherSessionWorkspace(session); err != nil {
 			break
@@ -303,6 +303,8 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 		}
 		if operation == "/dispatcher/workflow-status" {
 			result, err = s.Store.DispatchWorkflowStatus(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
+		} else if operation == "/dispatcher/read-workflow-result" {
+			result, err = s.Store.DispatchWorkflowResult(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
 		} else if operation == "/dispatcher/session-result" {
 			result, err = s.Store.DispatchSessionResult(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
 		} else {

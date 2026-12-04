@@ -212,6 +212,39 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			}
 			return s.Store.DispatchWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
 		},
+		WorkflowResult: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowResult, error) {
+			if _, err := read.Session.WorkflowIntent(); err != nil {
+				return nil, err
+			}
+			s, close, err := open(ctx, read.Session)
+			if errors.Is(err, errDispatcherBoundaryController) {
+				if ensure == nil {
+					return nil, err
+				}
+				if err = ensure(ctx); err != nil {
+					return nil, err
+				}
+				endpoint, payload, err := dispatcherBoundReadPayload("read-workflow-result", read)
+				if err != nil {
+					return nil, err
+				}
+				var result workflows.DispatchWorkflowResult
+				err = client.Call(ctx, "POST", endpoint, payload, &result)
+				return &result, err
+			}
+			if err != nil {
+				return nil, err
+			}
+			defer close()
+			p, err := s.lookupDispatcherBound(ctx, read.Session)
+			if err != nil {
+				return nil, err
+			}
+			if p.RunID != read.RunID {
+				return nil, fmt.Errorf("dispatcher workflow run differs")
+			}
+			return s.Store.DispatchWorkflowResult(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+		},
 		ReadGates: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchGateProjection, error) {
 			s, close, err := open(ctx, read.Session)
 			if errors.Is(err, errDispatcherBoundaryController) {
@@ -277,7 +310,7 @@ func dispatcherBoundReadPayload(operation string, read plugins.DispatchSessionRe
 	if operation == "read-gates" {
 		operation = "read-workflow-gates"
 	}
-	if operation != "read-workflow-gates" && operation != "workflow-status" {
+	if operation != "read-workflow-gates" && operation != "workflow-status" && operation != "read-workflow-result" {
 		return "", nil, fmt.Errorf("unsupported enclosing read")
 	}
 	return "/dispatcher/" + operation, plugins.DispatchWorkflowRead{Workflow: workflow, RunID: read.RunID}, nil
