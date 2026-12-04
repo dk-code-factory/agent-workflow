@@ -647,6 +647,21 @@ type nativeCheckpointSnapshotDecoder struct {
 	strict   *nativeSnapshotStrictWire
 }
 
+func (d *nativeCheckpointSnapshotDecoder) decode(raw []byte) error {
+	// Bound the extra scan for malformed objects that need the original path.
+	// This is only an optimization threshold; larger snapshots keep all their
+	// existing decoding and resource limits.
+	const maxDirectBytes = 1 << 20
+	// A complete object with no outer whitespace reaches this same callback
+	// with exactly these bytes. Validate before borrowing the owned input so
+	// malformed or trailing data retains the streaming decoder's callback,
+	// partial-receiver and error ordering. Nested decoding keeps its own options.
+	if len(raw) >= 2 && len(raw) <= maxDirectBytes && raw[0] == '{' && raw[len(raw)-1] == '}' && json.Valid(raw) {
+		return d.UnmarshalJSON(raw)
+	}
+	return decodeJSONWithNumbers(raw, d)
+}
+
 func (d *nativeCheckpointSnapshotDecoder) UnmarshalJSON(raw []byte) error {
 	d.strict = nil
 	strict, err := d.snapshot.unmarshalJSON(raw)

@@ -361,7 +361,7 @@ func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, ins
 		return nil, snap, err
 	}
 	decoded := nativeCheckpointSnapshotDecoder{snapshot: &snap, raw: p}
-	if err := decodeJSONWithNumbers(p, &decoded); err != nil {
+	if err := decoded.decode(p); err != nil {
 		return nil, snap, err
 	}
 	// The initial decoder inspected these same owned bytes. Reuse only its
