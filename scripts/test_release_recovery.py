@@ -67,6 +67,73 @@ class RecoveryGatesTests(unittest.TestCase):
                 with self.subTest(index=index, conclusion=conclusion), self.assertRaises(ValueError):
                     self.validate(jobs=jobs)
 
+    def test_tag_runs_accept_only_the_known_skipped_recovery_jobs(self):
+        skipped = [{'name': name, 'status': 'completed', 'conclusion': 'skipped'}
+                   for name in ['recovery-prepare', 'recovery-publish']]
+        self.validate(jobs=self.jobs + skipped)
+        for index in range(len(skipped)):
+            for change in [{'conclusion': 'success'}, {'conclusion': 'failure'}, {'status': 'in_progress'},
+                           {'name': 'unknown-skipped-job'}]:
+                jobs = copy.deepcopy(self.jobs + skipped)
+                jobs[len(self.jobs) + index].update(change)
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    self.validate(jobs=jobs)
+
+    def artifact(self, name, **changes):
+        return dict({'name': name, 'workflow_run': {'id': 12, 'head_sha': 'a' * 40}}, **changes)
+
+    def test_certification_selection_accepts_prior_attempts_and_rejects_ambiguity(self):
+        first = self.artifact('certified-evidence-12-1')
+        latest = self.artifact('certified-evidence-12-2')
+        future = self.artifact('certified-evidence-12-3')
+        self.assertEqual(recovery.certification_artifact([first, latest, future], self.run), latest)
+        self.assertEqual(recovery.certification_artifact([first], self.run), first)
+        for rows in [[], [future], [latest, latest],
+                     [self.artifact(latest['name'], workflow_run={'id': 13, 'head_sha': 'a' * 40})],
+                     [self.artifact(latest['name'], workflow_run={'id': 12, 'head_sha': 'b' * 40})]]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                recovery.certification_artifact(rows, self.run)
+
+    def test_recovery_downloads_the_certified_earlier_e2e_attempt(self):
+        artifacts = [self.artifact(name) for name in ['archives', 'certified-evidence-12-1',
+                     'certified-evidence-12-2', 'provider-e2e-12-1', 'provider-e2e-12-2']]
+        # A failed publisher can also be retried without rerunning certification.
+        for current_attempt in [2, 3]:
+            with self.subTest(current_attempt=current_attempt), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary) / 'output'
+                def download(artifact, output, allowed):
+                    if artifact['name'] == 'certified-evidence-12-2':
+                        (output / 'conformance-evidence.json').write_text(json.dumps({
+                            'origin': {'run_id': '12', 'run_attempt': '1'}}))
+                with patch.object(recovery, 'validate_origin', return_value=dict(self.run, run_attempt=current_attempt)), \
+                        patch.object(recovery, 'pages', return_value=artifacts), \
+                        patch.object(recovery, 'download_artifact', side_effect=download) as downloads, \
+                        patch.object(recovery, 'publisher') as publisher, \
+                        patch.object(recovery, 'original_bundle', return_value=b'original\n'), \
+                        patch.object(recovery, 'verify_files') as verify:
+                    recovery.prepare('v0.2.14', '12', Path('/candidate'), out)
+                self.assertEqual([call.args[0]['name'] for call in downloads.call_args_list],
+                                 ['archives', 'certified-evidence-12-2', 'provider-e2e-12-1'])
+                publisher.return_value.validate_certified.assert_called_once_with(out, 'v0.2.14', Path('/candidate'), '12')
+                verify.assert_called_once_with(out, 'v0.2.14', Path('/candidate'))
+
+    def test_recovery_rejects_foreign_or_future_certified_e2e_origins(self):
+        artifacts = [self.artifact(name) for name in ['archives', 'certified-evidence-12-2']]
+        for origin in [{}, {'run_id': '13', 'run_attempt': '1'}, {'run_id': '12', 'run_attempt': '3'},
+                       {'run_id': '12', 'run_attempt': '0'}, {'run_id': '12', 'run_attempt': 'bad'},
+                       {'run_id': '12', 'run_attempt': '1'}]:
+            with self.subTest(origin=origin), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary) / 'output'
+                def download(artifact, output, allowed):
+                    if artifact['name'] == 'certified-evidence-12-2':
+                        (output / 'conformance-evidence.json').write_text(json.dumps({'origin': origin}))
+                with patch.object(recovery, 'validate_origin', return_value=self.run), \
+                        patch.object(recovery, 'pages', return_value=artifacts), \
+                        patch.object(recovery, 'download_artifact', side_effect=download), \
+                        patch.object(recovery, 'publisher') as publisher, self.assertRaises(ValueError):
+                    recovery.prepare('v0.2.14', '12', Path('/candidate'), out)
+                publisher.assert_not_called()
+
     def test_local_or_tag_dispatch_cannot_publish_recovery(self):
         for context in [{}, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': recovery.REPO,
                              'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/tags/v0.2.14',
