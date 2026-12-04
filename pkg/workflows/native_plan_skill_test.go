@@ -160,3 +160,48 @@ func TestNativePlanSelectedSkillRetainsMaterializationGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestNativePlanDecodedSkillControlsExcludeCredentialLiterals(t *testing.T) {
+	for _, sink := range []string{"arguments", "child-prompt", "child-description"} {
+		for _, control := range []string{"escaped", "interpolated", "safe"} {
+			t.Run(sink+"/"+control, func(t *testing.T) {
+				text := `"\u0042earer abcdefghijklmnop"`
+				if control == "interpolated" {
+					text = `'${{ inputs.first }}${{ inputs.second }}'`
+				}
+				if control == "safe" {
+					text = `'Review proposal'`
+				}
+				arguments, prompt, description := "Review", "Read notes", "Review notes"
+				switch sink {
+				case "arguments":
+					arguments = text
+				case "child-prompt":
+					prompt = text
+				case "child-description":
+					description = text
+				}
+				step := "{uses: agent/run, with: {agent: reviewer, prompt: Review, skill: {input: selected, arguments: " + arguments + ", resources: [note.txt], children: [{name: reader, prompt: " + prompt + ", description: " + description + ", tools: [Read], resources: [note.txt], model: inherit, max-turns: 2, max-calls: 1, background: false}], evidence: {invocation: required, children: [reader]}}}}"
+				workflow := "on: {workflow_call: {inputs: {selected: {type: skill}, first: {type: string}, second: {type: string}}}}\njobs: {review: {steps: [" + step + "]}}"
+				sources := nativePlanCapturedSources(workflow, "name: reviewer\ndescription: Review\ninstructions: Review\n")
+				sources = append(sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "capture/SKILL.md", Mode: 0644, Data: []byte("---\nname: review\ndescription: Review\n---\nReview\n")}}, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "capture/note.txt", Mode: 0644, Data: []byte("note")}})
+				selection := NativePlanSelection{Classification: "nonsecret", Workspace: "/workspace", Inputs: map[string]any{"selected": map[string]any{"directory": "/declared/review"}, "first": "Bea", "second": "rer abcdefghijklmnop"}, Skills: []NativePlanSkill{{Input: "selected", Prefix: "capture"}}}
+				plan, err := InspectNativePlan(t.Context(), sources, "workflows/main.yml", selection)
+				if err != nil || plan == nil || len(plan.Tasks) != 1 {
+					t.Fatal(plan, err)
+				}
+				task := plan.Tasks[0]
+				if control == "safe" {
+					if task.Reason != "" || task.Skill == nil {
+						t.Fatal("safe skill rejected", task)
+					}
+					return
+				}
+				raw, err := json.Marshal(plan)
+				if err != nil || strings.Contains(string(raw), "Bearer abcdefghijklmnop") || task.Reason != "invalid_skill_controls" || task.Skill != nil {
+					t.Fatal("decoded credential entered public plan", string(raw), err)
+				}
+			})
+		}
+	}
+}

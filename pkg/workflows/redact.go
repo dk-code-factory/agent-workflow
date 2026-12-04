@@ -4,9 +4,42 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+// MergeRedactionValues unions values without giving source labels precedence.
+// Its result is for credential screening/redaction, never secret resolution.
+func MergeRedactionValues(sets ...map[string]string) map[string]string {
+	out := map[string]string{}
+	next := 0
+	for _, set := range sets {
+		names := make([]string, 0, len(set))
+		for name := range set {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			value := set[name]
+			if value == "" || out[name] == value {
+				continue
+			}
+			if _, exists := out[name]; exists {
+				for {
+					name = "redaction:" + strconv.Itoa(next)
+					next++
+					if _, exists := out[name]; !exists {
+						break
+					}
+				}
+			}
+			out[name] = value
+		}
+	}
+	return out
+}
 
 func Redact(text string, secrets map[string]string) string {
 	values := make([]string, 0, len(secrets))
@@ -108,6 +141,26 @@ func redactValue(value any, secrets map[string]string) any {
 			out[i] = redactValue(x, secrets)
 		}
 		return out
+	}
+	if value != nil {
+		if _, number := value.(json.Number); number {
+			return value
+		}
+		_, normalize := value.(json.Marshaler)
+		switch reflect.TypeOf(value).Kind() {
+		case reflect.Map, reflect.Slice, reflect.Array, reflect.Struct, reflect.Pointer, reflect.String:
+			normalize = true
+		}
+		if normalize {
+			// Apply the same JSON representation the journal and API will emit,
+			// including typed containers, struct tags and custom marshalers.
+			encoded, err := json.Marshal(value)
+			var decoded any
+			if err != nil || decodeJSONWithNumbers(encoded, &decoded) != nil {
+				return "[REDACTED]"
+			}
+			return redactValue(decoded, secrets)
+		}
 	}
 	return value
 }

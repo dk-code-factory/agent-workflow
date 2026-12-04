@@ -345,6 +345,16 @@ func nativePlanSkill(ctx context.Context, w *Workflow, step Step, task NativePla
 		}
 		return nil, fmt.Errorf("invalid_skill_controls")
 	}
+	// YAML decoding and interpolation can expose credentials hidden in source
+	// escapes. Screen every materialized control before returning public plans.
+	if err := nativeSnapshotSkillStrings(plan, func(value string) (string, error) {
+		if nativePlanCredentialMaterial(value) {
+			return "", fmt.Errorf("invalid_skill_controls")
+		}
+		return value, nil
+	}); err != nil {
+		return nil, err
+	}
 	// Complete manifest identities live in the private projection table. Each occurrence
 	// owns its compact header and mutable invocation controls independently.
 	plan.Binding = compactNativePlanSkillBinding(plan.Binding)

@@ -1171,16 +1171,10 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 }
 
 func (e *Executor) redactions(secrets map[string]string) map[string]string {
-	out := map[string]string{}
-	for k, v := range secrets {
-		out[k] = v
-	}
 	if source, ok := e.Agents.(interface{ SecretValues() map[string]string }); ok {
-		for k, v := range source.SecretValues() {
-			out[k] = v
-		}
+		return MergeRedactionValues(secrets, source.SecretValues())
 	}
-	return out
+	return MergeRedactionValues(secrets)
 }
 
 func failedSchemaOutputs(outputs map[string]any) map[string]any {
