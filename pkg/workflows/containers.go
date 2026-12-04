@@ -555,6 +555,12 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 		}
 		defer func() { returned = errors.Join(returned, session.Close()) }()
 		code, err = session.Run(ctx, streams)
+		if credit != nil {
+			if err != nil || code == 125 {
+				credit.permit.cancel()
+			}
+			return code, queueTime, err
+		}
 	} else {
 		if scope == nil {
 			return -1, queueTime, fmt.Errorf("shared container scope unavailable")

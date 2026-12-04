@@ -91,6 +91,26 @@ func physicalRevalidation(t *testing.T) (*Executor, *SQLiteStore, *workflowDocke
 	return e, store, d, run, snap, ctx, records
 }
 
+// A separate finished latch makes failure-path joins independent of whether an
+// assertion already consumed done. This defer runs before fixture t.Cleanup.
+func startRevalidationCoordinator(t *testing.T, cancel context.CancelFunc, work func() error, releases ...func()) (<-chan error, <-chan struct{}, func()) {
+	t.Helper()
+	done, finished := make(chan error, 1), make(chan struct{})
+	go func() { defer close(finished); done <- work() }()
+	join := func() {
+		cancel()
+		for _, release := range releases {
+			release()
+		}
+		select {
+		case <-finished:
+		case <-time.After(25 * time.Second):
+			t.Error("revalidation coordinator did not join before fixture teardown")
+		}
+	}
+	return done, finished, join
+}
+
 type revalidationPhysicalCall struct{ key, phase, token, socket string }
 
 func revalidationPhysicalResponse(phase string) []byte {
@@ -108,6 +128,7 @@ func revalidationPhysicalResponse(phase string) []byte {
 
 func TestContainerRevalidationPhysicalFreshnessAndJoinedCleanup(t *testing.T) {
 	e, store, d, run, snap, ctx, _ := physicalRevalidation(t)
+	ctx, cancel := context.WithCancel(ctx)
 	service, err := e.newTaskStateService(ctx)
 	if err != nil || service == nil {
 		t.Fatal(err)
@@ -125,9 +146,10 @@ func TestContainerRevalidationPhysicalFreshnessAndJoinedCleanup(t *testing.T) {
 	d.removalGate = make(chan struct{})
 	var releaseCleanup sync.Once
 	unblockCleanup := func() { releaseCleanup.Do(func() { close(d.removalGate) }) }
-	defer unblockCleanup()
 	calls := make(chan revalidationPhysicalCall, 8)
 	release := make(chan struct{})
+	var releaseBindings sync.Once
+	unblockBindings := func() { releaseBindings.Do(func() { close(release) }) }
 	var mu sync.Mutex
 	var seen []revalidationPhysicalCall
 	d.hostCommand = func(ctx context.Context, argv []string, input []byte, _ string, _ []string) ([]byte, []byte, int, bool) {
@@ -160,7 +182,11 @@ func TestContainerRevalidationPhysicalFreshnessAndJoinedCleanup(t *testing.T) {
 		mu.Lock()
 		seen = append(seen, call)
 		mu.Unlock()
-		calls <- call
+		select {
+		case calls <- call:
+		case <-ctx.Done():
+			return nil, nil, 1, true
+		}
 		if request.Phase == "bindings" {
 			select {
 			case <-release:
@@ -170,8 +196,8 @@ func TestContainerRevalidationPhysicalFreshnessAndJoinedCleanup(t *testing.T) {
 		}
 		return revalidationPhysicalResponse(request.Phase), nil, 0, true
 	}
-	done := make(chan error, 1)
-	go func() { done <- e.validateActionRecovery(ctx, run.ID, snap) }()
+	done, _, join := startRevalidationCoordinator(t, cancel, func() error { return e.validateActionRecovery(ctx, run.ID, snap) }, unblockBindings, unblockCleanup)
+	defer join()
 	first := awaitRevalidation(t, ctx, calls)
 	second := awaitRevalidation(t, ctx, calls)
 	if first.phase != "bindings" || second.phase != "bindings" || first.key == second.key || first.token == second.token || first.socket == second.socket {
@@ -180,7 +206,7 @@ func TestContainerRevalidationPhysicalFreshnessAndJoinedCleanup(t *testing.T) {
 	if scope.taskState != service || !scope.held || len(e.Slots) != 2 {
 		t.Fatal("parent scope/capacity changed")
 	}
-	close(release)
+	unblockBindings()
 	awaitRevalidation(t, ctx, d.removalStarted)
 	awaitRevalidation(t, ctx, d.removalStarted)
 	select {
@@ -261,15 +287,22 @@ func TestContainerRevalidationLaunchFailureCleanupUnderSetupLock(t *testing.T) {
 		t.Run(fmt.Sprint(parentCancel), func(t *testing.T) {
 			e, store, d, run, snap, ctx, _ := physicalRevalidation(t)
 			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
 			d.createResponseError = true
 			d.removalStarted = make(chan struct{}, 1)
 			d.removalGate = make(chan struct{})
 			var release sync.Once
 			unblock := func() { release.Do(func() { close(d.removalGate) }) }
-			defer unblock()
-			done := make(chan error, 1)
-			go func() { done <- e.validateActionRecovery(ctx, run.ID, snap) }()
+			hookReturned := make(chan error, 2)
+			for _, a := range e.applicationActions {
+				original := a.bindings
+				a.bindings = func(ctx context.Context, ac ActionContext, input json.RawMessage) (json.RawMessage, error) {
+					value, err := original(ctx, ac, input)
+					hookReturned <- err
+					return value, err
+				}
+			}
+			done, finished, join := startRevalidationCoordinator(t, cancel, func() error { return e.validateActionRecovery(ctx, run.ID, snap) }, unblock)
+			defer join()
 			awaitRevalidation(t, ctx, d.removalStarted)
 			d.mu.Lock()
 			creates := d.creates
@@ -284,6 +317,16 @@ func TestContainerRevalidationLaunchFailureCleanupUnderSetupLock(t *testing.T) {
 			}
 			if parentCancel {
 				cancel()
+				// The peer must return from canceled setup while the failing
+				// launch still owns the lock inside its internal Close.
+				if err := awaitRevalidation(t, revalidationContext(t), hookReturned); !errors.Is(err, context.Canceled) {
+					t.Fatal("setup waiter did not exit under held cleanup lock", err)
+				}
+				select {
+				case <-finished:
+					t.Fatal("coordinator skipped failed launch cleanup")
+				default:
+				}
 			}
 			unblock()
 			err := awaitRevalidation(t, revalidationContext(t), done)
@@ -311,7 +354,6 @@ func TestContainerRevalidationLaunchFailureCleanupUnderSetupLock(t *testing.T) {
 func TestContainerRevalidationPhysicalCancellationJoins(t *testing.T) {
 	e, store, d, run, snap, ctx, _ := physicalRevalidation(t)
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	started := make(chan struct{}, 2)
 	d.hostCommand = func(ctx context.Context, argv []string, _ []byte, _ string, _ []string) ([]byte, []byte, int, bool) {
 		if len(argv) != 1 || argv[0] != "fixture-helper" {
@@ -321,8 +363,8 @@ func TestContainerRevalidationPhysicalCancellationJoins(t *testing.T) {
 		<-ctx.Done()
 		return nil, nil, 1, true
 	}
-	done := make(chan error, 1)
-	go func() { done <- e.validateActionRecovery(ctx, run.ID, snap) }()
+	done, _, join := startRevalidationCoordinator(t, cancel, func() error { return e.validateActionRecovery(ctx, run.ID, snap) })
+	defer join()
 	awaitRevalidation(t, ctx, started)
 	awaitRevalidation(t, ctx, started)
 	cancel()
@@ -339,6 +381,80 @@ func TestContainerRevalidationPhysicalCancellationJoins(t *testing.T) {
 	for _, record := range invocations {
 		if record.State != "cleaned" {
 			t.Fatal("cancellation cleanup unjoined", record.State)
+		}
+	}
+}
+
+func TestContainerRevalidationRunFailureCancelsBeforeCleanup(t *testing.T) {
+	e, store, d, run, snap, ctx, _ := physicalRevalidation(t)
+	ctx, cancel := context.WithCancel(ctx)
+	// This fails session.Run's running receipt after successful physical creation
+	// and Runtime.Start, without changing the launch or cleanup implementation.
+	if _, err := store.db.ExecContext(ctx, `CREATE TRIGGER fail_revalidation_running BEFORE UPDATE ON invocations WHEN NEW.state='running' BEGIN SELECT RAISE(FAIL,'injected-running-storage-failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	d.removalStarted = make(chan struct{}, 2)
+	d.removalGate = make(chan struct{})
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(d.removalGate) }) }
+	workerContexts := make(chan context.Context, 2)
+	for _, a := range e.applicationActions {
+		original := a.bindings
+		a.bindings = func(ctx context.Context, ac ActionContext, input json.RawMessage) (json.RawMessage, error) {
+			workerContexts <- ctx
+			return original(ctx, ac, input)
+		}
+	}
+	phases := make(chan string, 2)
+	d.hostCommand = func(ctx context.Context, argv []string, input []byte, _ string, _ []string) ([]byte, []byte, int, bool) {
+		if len(argv) != 1 || argv[0] != "fixture-helper" {
+			return nil, nil, 0, false
+		}
+		var request struct {
+			Phase string `json:"phase"`
+		}
+		if err := json.Unmarshal(input, &request); err != nil {
+			return nil, []byte(err.Error()), 1, true
+		}
+		select {
+		case phases <- request.Phase:
+		case <-ctx.Done():
+			return nil, nil, 1, true
+		}
+		return revalidationPhysicalResponse(request.Phase), nil, 0, true
+	}
+	done, finished, join := startRevalidationCoordinator(t, cancel, func() error { return e.validateActionRecovery(ctx, run.ID, snap) }, unblock)
+	defer join()
+	first, second := awaitRevalidation(t, ctx, workerContexts), awaitRevalidation(t, ctx, workerContexts)
+	awaitRevalidation(t, ctx, d.removalStarted)
+	// Both operation contexts must already be canceled while caller-owned Close
+	// is still blocked. The old defer order cannot satisfy these observations.
+	awaitRevalidation(t, ctx, first.Done())
+	awaitRevalidation(t, ctx, second.Done())
+	select {
+	case <-finished:
+		t.Fatal("coordinator returned before physical cleanup")
+	default:
+	}
+	for len(phases) > 0 {
+		if phase := <-phases; phase != "bindings" {
+			t.Fatal("checkpoint started before fatal cleanup", phase)
+		}
+	}
+	unblock()
+	if err := awaitRevalidation(t, ctx, done); !errors.Is(err, ErrActionIntegrity) || !strings.Contains(fmt.Sprint(err), "injected-running-storage-failure") {
+		t.Fatal("running receipt failure lost", err)
+	}
+	if len(e.Slots) != 0 {
+		t.Fatal("failed Run leaked validation credits")
+	}
+	invocations, err := store.Invocations(ctx, run.ID, false)
+	if err != nil || len(invocations) == 0 {
+		t.Fatal("missing failed Run receipts", err)
+	}
+	for _, record := range invocations {
+		if record.State != "cleaned" {
+			t.Fatal("failed Run cleanup unjoined", record.State)
 		}
 	}
 }

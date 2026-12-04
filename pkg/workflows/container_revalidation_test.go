@@ -147,13 +147,24 @@ func TestContainerRevalidationAbsentIdentityAndPersistence(t *testing.T) {
 	if !reflect.DeepEqual(loaded.ActionContracts, snap.ActionContracts) || !reflect.DeepEqual(loaded.Definitions, snap.Definitions) {
 		t.Fatal("SQLite declaration changed")
 	}
+	snap.Version = 2
 	snap.NativePlan = &NativePlanBinding{Version: 1, SHA256: strings.Repeat("a", 64)}
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var wire struct {
+		Definitions nativeSnapshotDefinitions `json:"definitions"`
+	}
+	if err = json.Unmarshal(raw, &wire); err != nil || len(wire.Definitions.Workflows) != 1 {
+		t.Fatal("native compact workflow table was not encoded", err)
+	}
+	hydrated, err := wire.Definitions.hydrate()
+	if err != nil || !reflect.DeepEqual(hydrated, snap.Definitions) {
+		t.Fatal("native compact declaration hydration changed", err)
+	}
 	var restored Snapshot
-	if err = json.Unmarshal(raw, &restored); err != nil || !reflect.DeepEqual(restored.Definitions, snap.Definitions) {
+	if err = json.Unmarshal(raw, &restored); err != nil || !reflect.DeepEqual(restored.Definitions, snap.Definitions) || !reflect.DeepEqual(restored.ActionContracts, snap.ActionContracts) {
 		t.Fatal("native declaration changed", err)
 	}
 	changed := records[0]
@@ -220,7 +231,8 @@ func TestContainerRevalidationPairOrderFreshnessAndJoinedErrors(t *testing.T) {
 			close(releaseCheck)
 			err := awaitRevalidation(t, ctx, done)
 			if mode == "dual-failure" {
-				if !errors.Is(err, ErrActionIntegrity) || strings.Index(err.Error(), "evidence-0") > strings.Index(err.Error(), "evidence-1") {
+				first, second := strings.Index(fmt.Sprint(err), "evidence-0"), strings.Index(fmt.Sprint(err), "evidence-1")
+				if !errors.Is(err, ErrActionIntegrity) || first < 0 || second < 0 || first >= second {
 					t.Fatal("unstable failures", err)
 				}
 			} else if err != nil {
@@ -371,24 +383,42 @@ func TestContainerRevalidationCanceledSetupWaiter(t *testing.T) {
 	ctx := revalidationContext(t)
 	_, a, records := revalidationUnit(t, 2)
 	for i := 0; i < 50; i++ {
-		worker, cancel := context.WithCancel(ctx)
-		setup := make(chan struct{}, 1)
-		setup <- struct{}{}
-		permit := &containerRevalidationPermit{descriptor: a.revalidation, action: records[0].Context, setup: setup, cancel: cancel}
-		worker = context.WithValue(worker, containerRevalidationKey{}, permit)
-		done := make(chan error, 1)
-		go func() {
-			credit, err := beginContainerRevalidation(worker, a.revalidation.implementation, records[0].Context, "bindings")
-			if credit != nil {
-				credit.unlock()
+		func() {
+			worker, cancel := context.WithCancel(ctx)
+			setup := make(chan struct{}, 1)
+			setup <- struct{}{}
+			var release sync.Once
+			unlock := func() { release.Do(func() { <-setup }) }
+			finished := make(chan struct{})
+			defer func() {
+				cancel()
+				unlock()
+				select {
+				case <-finished:
+				case <-time.After(5 * time.Second):
+					t.Error("setup waiter did not join")
+				}
+			}()
+			permit := &containerRevalidationPermit{descriptor: a.revalidation, action: records[0].Context, setup: setup, cancel: cancel}
+			worker = context.WithValue(worker, containerRevalidationKey{}, permit)
+			done := make(chan error, 1)
+			go func() {
+				defer close(finished)
+				credit, err := beginContainerRevalidation(worker, a.revalidation.implementation, records[0].Context, "bindings")
+				if credit != nil {
+					credit.unlock()
+				}
+				done <- err
+			}()
+			cancel()
+			if err := awaitRevalidation(t, ctx, done); !errors.Is(err, context.Canceled) {
+				t.Fatal("canceled waiter admitted", err)
 			}
-			done <- err
+			if len(setup) != 1 {
+				t.Fatal("waiter released coordinator-owned setup lock")
+			}
+			unlock()
 		}()
-		cancel()
-		<-setup
-		if err := awaitRevalidation(t, ctx, done); !errors.Is(err, context.Canceled) {
-			t.Fatal("canceled waiter admitted", err)
-		}
 	}
 }
 
