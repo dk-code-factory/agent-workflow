@@ -76,6 +76,7 @@ type nativeSnapshotBuilder struct {
 	agents     map[*AgentDefinition]string
 	remaining  int64
 	references int
+	normalize  bool
 }
 
 func nativeSnapshotKeys[V any](m map[string]V) []string {
@@ -158,6 +159,11 @@ func (b *nativeSnapshotBuilder) agent(d *AgentDefinition) (string, error) {
 }
 func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotStep, error) {
 	if src == nil {
+		// The ordinary normalization mapSteps pass turns only a nil job-level
+		// list into an empty list. Nested absent lifecycle lists remain nil.
+		if b.normalize && depth == 0 {
+			return []nativeSnapshotStep{}, nil
+		}
 		return nil, nil
 	}
 	if depth > 64 || len(src) > maxNativeSnapshotReferences || int64(len(src))*512 > b.remaining {
@@ -165,6 +171,9 @@ func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotSt
 	}
 	out := make([]nativeSnapshotStep, 0, len(src))
 	for _, s := range src {
+		if b.normalize {
+			s.ContainerImplementation = nil
+		}
 		if b.remaining < 512 {
 			return nil, nativeSnapshotLimit()
 		}
@@ -256,7 +265,11 @@ func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotSt
 	return out, nil
 }
 func compactNativeDefinitions(ctx context.Context, all map[string]*Workflow) (*nativeSnapshotDefinitions, error) {
-	b := nativeSnapshotBuilder{ctx: ctx, data: nativeSnapshotDefinitions{Workflows: map[string]*nativeSnapshotWorkflow{}, Agents: map[string]nativeSnapshotAgent{}, Text: map[string]string{}}, textIDs: map[string]string{}, agents: map[*AgentDefinition]string{}, remaining: maxNativeSnapshotBytes}
+	return compactNativeDefinitionsMode(ctx, all, false)
+}
+
+func compactNativeDefinitionsMode(ctx context.Context, all map[string]*Workflow, normalize bool) (*nativeSnapshotDefinitions, error) {
+	b := nativeSnapshotBuilder{ctx: ctx, data: nativeSnapshotDefinitions{Workflows: map[string]*nativeSnapshotWorkflow{}, Agents: map[string]nativeSnapshotAgent{}, Text: map[string]string{}}, textIDs: map[string]string{}, agents: map[*AgentDefinition]string{}, remaining: maxNativeSnapshotBytes, normalize: normalize}
 	for _, ref := range nativeSnapshotKeys(all) {
 		w := all[ref]
 		if w == nil {
@@ -267,6 +280,11 @@ func compactNativeDefinitions(ctx context.Context, all map[string]*Workflow) (*n
 		n := &nativeSnapshotWorkflow{Workflow: &copy, Jobs: map[string]nativeSnapshotJob{}}
 		for _, id := range nativeSnapshotKeys(w.Jobs) {
 			j := w.Jobs[id]
+			if normalize && j.Container != nil {
+				copy := *j.Container
+				copy.Implementation = nil
+				j.Container = &copy
+			}
 			steps, err := b.steps(j.Steps, 0)
 			if err != nil {
 				return nil, err
@@ -404,6 +422,7 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 type nativeSnapshotHydration struct {
 	workflows map[string]*Workflow
 	canonical *nativeSnapshotDefinitions
+	encoding  nativeSnapshotEncoding
 }
 
 func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow, error) {
@@ -587,7 +606,13 @@ func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration
 	if err != nil || !bytes.Equal(a, b) {
 		return nil, nativePlanInvalid()
 	}
-	return &nativeSnapshotHydration{workflows: out, canonical: canonical}, nil
+	var encoded nativeSnapshotEncoding
+	if len(b) <= maxNativeSnapshotEncodingBytes {
+		// b is the original successful standard encoding, not borrowed input
+		// or a second encoding to populate retained state.
+		encoded = nativeSnapshotEncoding{definitions: canonical, raw: b}
+	}
+	return &nativeSnapshotHydration{workflows: out, canonical: canonical, encoding: encoded}, nil
 }
 
 type snapshotJSON Snapshot
@@ -606,13 +631,28 @@ func (s Snapshot) MarshalJSON() ([]byte, error) {
 // defs must come from this call's compaction, or from the same checkpoint's
 // completed hydration before its graph has been exposed to a caller.
 func (s Snapshot) marshalNativeJSON(defs *nativeSnapshotDefinitions) ([]byte, error) {
+	return s.marshalNativeJSONWeighted(defs, nil)
+}
+
+func (s Snapshot) marshalNativeJSONWeighted(defs *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit) ([]byte, error) {
+	return s.marshalNativeJSONRetained(defs, weight, nil)
+}
+
+func (s Snapshot) marshalNativeJSONRetained(defs *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit, encoded *nativeSnapshotEncoding) ([]byte, error) {
 	alias := snapshotJSON(s)
 	alias.Definitions = nil
 	remaining := int64(maxNativeSnapshotBytes)
 	// Inspect the promoted envelope directly: reflection skips the private
 	// embedded alias, while encoding/json includes its exported fields.
-	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !nativeSnapshotWeight(reflect.ValueOf(defs), &remaining, 0) {
+	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !weight.consume(defs, &remaining) {
 		return nil, nativeSnapshotLimit()
+	}
+	if encoded.matches(defs) {
+		wire := struct {
+			snapshotJSON
+			Definitions json.RawMessage `json:"definitions"`
+		}{alias, encoded.raw}
+		return json.Marshal(wire)
 	}
 	wire := struct {
 		snapshotJSON
@@ -633,6 +673,7 @@ func (s *Snapshot) UnmarshalJSON(raw []byte) error {
 type nativeSnapshotStrictWire struct {
 	raw       []byte
 	canonical *nativeSnapshotDefinitions
+	encoding  nativeSnapshotEncoding
 }
 
 func (w *nativeSnapshotStrictWire) matches(raw []byte) bool {
@@ -700,7 +741,7 @@ func (s *Snapshot) unmarshalJSON(raw []byte) (*nativeSnapshotStrictWire, error) 
 	}
 	*s = Snapshot(wire.snapshotJSON)
 	s.Definitions = hydrated.workflows
-	return &nativeSnapshotStrictWire{raw: raw, canonical: hydrated.canonical}, nil
+	return &nativeSnapshotStrictWire{raw: raw, canonical: hydrated.canonical, encoding: hydrated.encoding}, nil
 }
 
 func nativeSnapshotHashes(all map[string]*Workflow) (map[string]string, error) {
