@@ -29,6 +29,39 @@ def module(name):
 gate = module('validate-release')
 publisher = module('publish-release')
 
+class ReleaseAttestationWaitTests(unittest.TestCase):
+    def response(self, error='', code=1):
+        return subprocess.CompletedProcess([], code, stdout='', stderr=error)
+
+    def test_missing_attestation_can_arrive_without_another_publication(self):
+        missing = self.response('no attestations for tag v0.2.15 (sha1:' + 'a' * 40 + ')\n')
+        empty = self.response('no attestations found for release v0.2.15 in agent-workflow\n')
+        with patch.object(publisher.subprocess, 'run', side_effect=[missing, empty, self.response(code=0)]) as call, \
+                patch.object(publisher.time, 'sleep') as sleep, patch.object(publisher.time, 'monotonic', return_value=1):
+            publisher.verify_published_release('v0.2.15')
+        self.assertEqual(sleep.call_count, 2)
+        self.assertTrue(all(c.args[0] == ['gh', 'release', 'verify', 'v0.2.15', '--repo', publisher.REPO]
+                            for c in call.call_args_list))
+
+    def test_invalid_attestation_and_unrelated_failures_stop_immediately(self):
+        for error in ['failed to verify attestations for tag v0.2.15: invalid signature',
+                      'duplicate attestations found for release v0.2.15 in agent-workflow',
+                      'HTTP 403', 'no attestations for tag v0.2.14 (sha1:' + 'a' * 40 + ')']:
+            with self.subTest(error=error), patch.object(publisher.subprocess, 'run', return_value=self.response(error)) as call, \
+                    patch.object(publisher.time, 'sleep') as sleep, self.assertRaises(subprocess.CalledProcessError):
+                publisher.verify_published_release('v0.2.15')
+            call.assert_called_once()
+            sleep.assert_not_called()
+
+    def test_missing_attestation_exhausts_deadline_and_command_is_bounded(self):
+        missing = self.response('no attestations for tag v0.2.15 (sha1:' + 'a' * 40 + ')')
+        with patch.object(publisher.subprocess, 'run', return_value=missing) as call, \
+                patch.object(publisher.time, 'monotonic', side_effect=[0, 0, 120]), \
+                patch.object(publisher.time, 'sleep') as sleep, self.assertRaises(subprocess.CalledProcessError):
+            publisher.verify_published_release('v0.2.15')
+        self.assertEqual(call.call_args.kwargs['timeout'], 120)
+        sleep.assert_not_called()
+
 class NetworkPluginTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
 
