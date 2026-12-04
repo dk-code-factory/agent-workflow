@@ -345,6 +345,14 @@ provenance. It downloads each draft asset, compares bytes and verifies provenanc
 constrained to repository, workflow, commit and tag. It publishes the completed
 draft immutably and runs public release/asset verification.
 
+Finalization retains the complete verified asset set as an immutable
+`publication-assets-RUN_ID-ATTEMPT` artifact before the publisher starts. A failed
+publisher retry downloads that successful job's original artifact, including
+both provenance bundles, manifest and checksums. It does not generate new
+attestations or finalization bytes. Recovery also prefers this complete artifact;
+older signed candidates retain the original reconstruction path. Missing,
+ambiguous, expired or mismatched retained bytes stop recovery.
+
 Consumers should verify the signed tag, SHA256SUMS, manifest/provenance and immutable
 release membership before extraction. For example:
 

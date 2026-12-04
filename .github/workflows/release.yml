@@ -289,13 +289,15 @@ jobs:
             dist/conformance-evidence.json.asc
           if-no-files-found: error
           retention-days: 30
-  publish:
+  finalize:
     if: ${{ github.event_name == 'push' }}
     needs: [archives, images, provider-e2e, certify]
+    outputs:
+      artifact: publication-assets-${{ github.run_id }}-${{ github.run_attempt }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      contents: write
+      contents: read
       id-token: write
       attestations: write
     env:
@@ -338,6 +340,36 @@ jobs:
         env:
           BUNDLE: ${{ steps.manifest.outputs.bundle-path }}
       - run: python3 scripts/publish-release.py checksums "$TAG"
+      - run: python3 scripts/verify-release.py dist
+      - name: Preserve finalized publication bytes before external publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    if: ${{ github.event_name == 'push' }}
+    needs: [finalize]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git fetch origin main:refs/remotes/origin/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.finalize.outputs.artifact }}
+          path: dist
+      - run: python3 scripts/validate-release.py "$TAG" --report-file dist/conformance-evidence.json --automated-evidence dist/automated-evidence.json
       - run: python3 scripts/verify-release.py dist
       - name: Verify draft downloads and provenance; publish immutably; verify public release
         run: python3 scripts/publish-release.py publish "$TAG"

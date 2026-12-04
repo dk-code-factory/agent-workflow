@@ -73,6 +73,8 @@ def validate_origin(tag, run_id, candidate):
     current = api('actions/workflows/test.yml/runs?event=push&head_sha=' + os.environ['GITHUB_SHA'] + '&per_page=100')['workflow_runs']
     require(current and current[0].get('head_branch') == 'main' and current[0].get('conclusion') == 'success'
             and current[0].get('status') == 'completed', 'recovery code requires successful exact-commit main CI')
+    if any(job['name'] == 'finalize' for job in jobs):
+        run = dict(run, publication_finalized=True)
     return run
 
 
@@ -146,10 +148,35 @@ def certification_artifact(artifacts, run):
     return select_artifact(artifacts, prefix + str(max(attempts)), run)
 
 
+def finalized_artifact(artifacts, run):
+    prefix = 'publication-assets-' + str(run['id']) + '-'
+    candidates = [row for row in artifacts if row['name'].startswith(prefix)]
+    if not candidates:
+        return None  # Older signed candidates predate finalized-byte retention.
+    require(all(re.fullmatch(r'[1-9]\d*', row['name'][len(prefix):])
+                and int(row['name'][len(prefix):]) <= int(run['run_attempt'])
+                for row in candidates), 'invalid publication artifact attempt')
+    attempt = max(int(row['name'][len(prefix):]) for row in candidates)
+    return select_artifact(artifacts, prefix + str(attempt), run)
+
+
 def prepare(tag, run_id, candidate, output):
     run = validate_origin(tag, run_id, candidate)
     output.mkdir(mode=0o700)
     artifacts = pages('actions/runs/' + str(run_id) + '/artifacts', 'artifacts')
+    finalized = finalized_artifact(artifacts, run)
+    require(finalized is not None or not run.get('publication_finalized'),
+            'missing original finalized publication artifact')
+    if finalized is not None:
+        # These bytes were verified and retained before the publisher started.
+        # Do not reconstruct fresh manifests or choose a newer attestation.
+        download_artifact(finalized, output, release_asset_names(tag) | FINALIZATION_ASSETS)
+        m = publisher()
+        m.validate_certified(output, tag, candidate, run_id)
+        verify_files(output, tag, candidate)
+        for path in [*output.glob('*.tar.gz'), *output.glob('*.zip'), output / 'release-manifest.json']:
+            m.verify_attestation(path, run['head_sha'], tag)
+        return
     allowed = release_asset_names(tag) - {'archive-provenance.jsonl'}
     for artifact in [select_artifact(artifacts, 'archives', run), certification_artifact(artifacts, run)]:
         download_artifact(artifact, output, allowed)

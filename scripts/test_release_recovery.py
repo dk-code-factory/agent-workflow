@@ -134,6 +134,70 @@ class RecoveryGatesTests(unittest.TestCase):
                     recovery.prepare('v0.2.14', '12', Path('/candidate'), out)
                 publisher.assert_not_called()
 
+    def test_finalized_selection_is_same_run_unambiguous_and_not_future(self):
+        first = self.artifact('publication-assets-12-1')
+        latest = self.artifact('publication-assets-12-2')
+        self.assertIsNone(recovery.finalized_artifact([], self.run))
+        self.assertEqual(recovery.finalized_artifact([first], self.run), first)
+        self.assertEqual(recovery.finalized_artifact([first, latest], self.run), latest)
+        for rows in [[latest, latest], [self.artifact('publication-assets-12-3')],
+                     [self.artifact('publication-assets-12-bad')],
+                     [self.artifact(first['name'], workflow_run={'id': 13, 'head_sha': 'a' * 40})],
+                     [self.artifact(first['name'], workflow_run={'id': 12, 'head_sha': 'b' * 40})]]:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                recovery.finalized_artifact(rows, self.run)
+
+    def test_finalized_recovery_preserves_original_bytes_across_publisher_attempts(self):
+        artifact = self.artifact('publication-assets-12-1')
+        for attempt in [2, 3]:
+            with self.subTest(attempt=attempt), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary) / 'output'
+                retained = {'release-manifest.json': b'original manifest\n', 'SHA256SUMS': b'original checksums\n',
+                            'archive-provenance.jsonl': b'original archive provenance\n',
+                            'manifest-provenance.jsonl': b'original manifest provenance\n',
+                            'agent-workflow-0.2.14-linux-amd64.tar.gz': b'original archive'}
+                def download(selected, output, allowed):
+                    self.assertEqual(selected, artifact)
+                    for name, data in retained.items():
+                        self.assertIn(name, allowed)
+                        (output / name).write_bytes(data)
+                with patch.object(recovery, 'validate_origin', return_value=dict(self.run, run_attempt=attempt, publication_finalized=True)), \
+                        patch.object(recovery, 'pages', return_value=[artifact]), \
+                        patch.object(recovery, 'download_artifact', side_effect=download) as downloads, \
+                        patch.object(recovery, 'publisher') as publisher, \
+                        patch.object(recovery, 'original_bundle', side_effect=AssertionError('fresh provenance')), \
+                        patch.object(recovery, 'verify_files') as verify:
+                    recovery.prepare('v0.2.14', '12', Path('/candidate'), out)
+                downloads.assert_called_once()
+                publisher.return_value.inventory.assert_not_called()
+                publisher.return_value.checksums.assert_not_called()
+                publisher.return_value.validate_certified.assert_called_once_with(out, 'v0.2.14', Path('/candidate'), '12')
+                self.assertEqual(publisher.return_value.verify_attestation.call_count, 2)
+                verify.assert_called_once_with(out, 'v0.2.14', Path('/candidate'))
+                self.assertEqual({name: (out / name).read_bytes() for name in retained}, retained)
+
+    def test_new_finalization_missing_artifact_cannot_use_legacy_reconstruction(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(recovery, 'validate_origin', return_value=dict(self.run, publication_finalized=True)), \
+                patch.object(recovery, 'pages', return_value=[]), \
+                patch.object(recovery, 'download_artifact') as download, \
+                patch.object(recovery, 'publisher') as publisher, self.assertRaisesRegex(ValueError, 'missing original finalized'):
+            recovery.prepare('v0.2.14', '12', Path('/candidate'), Path(temporary) / 'output')
+        download.assert_not_called()
+        publisher.assert_not_called()
+
+    def test_publisher_retry_consumes_finalized_job_artifact_without_regeneration(self):
+        workflow = (recovery.ROOT / '.github/workflows/release.yml').read_text()
+        finalize, publish = workflow.split('  finalize:\n', 1)[1].split('  publish:\n', 1)
+        self.assertIn('needs: [archives, images, provider-e2e, certify]', finalize)
+        self.assertLess(finalize.index('python3 scripts/verify-release.py dist'), finalize.index('uses: actions/upload-artifact@'))
+        self.assertIn('name: publication-assets-${{ github.run_id }}-${{ github.run_attempt }}', finalize)
+        self.assertIn('needs: [finalize]', publish)
+        self.assertIn('name: ${{ needs.finalize.outputs.artifact }}', publish)
+        self.assertIn('python3 scripts/publish-release.py publish', publish)
+        for regeneration in ['attest-build-provenance', 'publish-release.py inventory', 'publish-release.py checksums', 'id-token: write']:
+            self.assertNotIn(regeneration, publish)
+
     def test_local_or_tag_dispatch_cannot_publish_recovery(self):
         for context in [{}, {'GITHUB_ACTIONS': 'true', 'GITHUB_REPOSITORY': recovery.REPO,
                              'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REF': 'refs/tags/v0.2.14',
@@ -194,6 +258,9 @@ class RecoveryGatesTests(unittest.TestCase):
                         recovery.validate_origin('v0.2.14', '12', Path('/candidate'))
                 else:
                     self.assertEqual(recovery.validate_origin('v0.2.14', '12', Path('/candidate')), self.run)
+                    with patch.object(recovery, 'pages', return_value=self.jobs + [
+                            {'name': 'finalize', 'status': 'completed', 'conclusion': 'success'}]):
+                        self.assertTrue(recovery.validate_origin('v0.2.14', '12', Path('/candidate'))['publication_finalized'])
 
     def test_original_provenance_preserves_bytes_and_rejects_other_attempt(self):
         def bundle(invocation):
