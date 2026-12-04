@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
@@ -150,7 +151,9 @@ func TestDispatcherWorkflowResultPythonMethodAndControlledOversize(t *testing.T)
 	large := &workflows.DispatchWorkflowResult{Version: 1, Workflow: sessionFixtureProjection(workflow.BoundIntent()), PlanIdentity: workflow.ExpectedIdentity, Terminal: true, Succeeded: true, Ready: true, Outputs: map[string]any{"large": strings.Repeat("x", 1<<20)}}
 	calls := 0
 	for _, oversized := range []bool{false, true} {
-		raw, err := captured.runDispatcher(t.Context(), python, "demo", *manifest, json.RawMessage(`{}`), nil, func(_ context.Context, call dispatcherCall) (json.RawMessage, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		raw, err := captured.runDispatcher(ctx, python, "demo", *manifest, json.RawMessage(`{}`), nil, func(_ context.Context, call dispatcherCall) (json.RawMessage, error) {
 			calls++
 			if call.Operation != "read_workflow_result" || string(call.Payload) != `{"workflow":{"exact":"binding"},"run_id":"original"}` {
 				t.Fatal("Python read wire differs", call)
@@ -173,5 +176,101 @@ func TestDispatcherWorkflowResultPythonMethodAndControlledOversize(t *testing.T)
 	}
 	if calls != 2 {
 		t.Fatal(calls)
+	}
+}
+
+func TestDispatcherWorkflowResultPythonNumericFrameBoundAndFiniteness(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, descriptor := dispatcherFixture(t)
+	put(t, root, "host/main.py", `def dispatch(context,engine):
+    try:
+        return engine.read_workflow_result(workflow={"exact":"binding"},run_id="original")
+    except RuntimeError as error:
+        return {"controlled":True,"error":str(error)}
+`)
+	writeDispatcherDescriptor(t, root, descriptor)
+	captured, err := Capture(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := captured.DispatcherManifest("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, _ := dispatchProtocolFixture(t)
+	workflow := DispatchWorkflowIntent{Intent: intent, ExpectedIdentity: strings.Repeat("e", 64), ExpectedPureIdentity: strings.Repeat("f", 64)}
+	for _, control := range []string{"small-exponent", "exact-python-limit", "exponent-over-limit", "array-within-limit", "array-over-limit", "nonfinite"} {
+		t.Run(control, func(t *testing.T) {
+			result := &workflows.DispatchWorkflowResult{Version: 1, Workflow: sessionFixtureProjection(workflow.BoundIntent()), PlanIdentity: workflow.ExpectedIdentity, Terminal: true, Succeeded: true, Ready: true,
+				Outputs: map[string]any{"complete": false, "provisional": true, "exact": json.Number("9007199254740993"), "small": json.Number("1e-7"), "padding": ""}}
+			frame := func() []byte {
+				raw, err := json.Marshal(struct {
+					Kind   string                            `json:"kind"`
+					Result *workflows.DispatchWorkflowResult `json:"result"`
+				}{"result", result})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			switch control {
+			case "exact-python-limit", "exponent-over-limit":
+				// Python writes 1e-07 rather than 1e-7, adding one byte to
+				// this otherwise identical complete frame. Do not rewrite it.
+				padding := dispatcherFrameLimit - len(frame())
+				if control == "exact-python-limit" {
+					padding--
+				}
+				result.Outputs["padding"] = strings.Repeat("x", padding)
+			case "array-within-limit", "array-over-limit":
+				count := 50000
+				if control == "array-over-limit" {
+					count = 60000
+				}
+				numbers := make([]json.Number, count)
+				for i := range numbers {
+					numbers[i] = "1e15"
+				}
+				result.Outputs["numbers"] = numbers
+			case "nonfinite":
+				// Valid finite JSON spelling; Python's float conversion is inf.
+				result.Outputs["small"] = json.Number("1e1000")
+			}
+			if err := result.Validate(); err != nil {
+				t.Fatal("Go preflight did not reach the Python boundary", err)
+			}
+			calls := 0
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			raw, err := captured.runDispatcher(ctx, python, "demo", *manifest, json.RawMessage(`{}`), nil, func(_ context.Context, call dispatcherCall) (json.RawMessage, error) {
+				calls++
+				if call.Operation != "read_workflow_result" || string(call.Payload) != `{"workflow":{"exact":"binding"},"run_id":"original"}` {
+					t.Fatal("Python result read changed its wire binding", call)
+				}
+				return json.Marshal(result)
+			})
+			if err != nil || calls != 1 {
+				t.Fatal("read failed outside its catchable method boundary", calls, err)
+			}
+			refused := control == "exponent-over-limit" || control == "array-over-limit" || control == "nonfinite"
+			if refused {
+				if string(raw) != `{"controlled":true,"error":"invalid or oversized enclosing workflow result"}` {
+					t.Fatal("refusal was not caught around the read", string(raw))
+				}
+				return
+			}
+			if !bytes.Contains(raw, []byte(`"complete":false`)) || !bytes.Contains(raw, []byte(`"provisional":true`)) || !bytes.Contains(raw, []byte(`"exact":9007199254740993`)) || !bytes.Contains(raw, []byte(`"small":1e-07`)) {
+				t.Fatal("Python altered typed application truth", control)
+			}
+			if control == "exact-python-limit" && len(raw)+len(`{"kind":"result","result":}`) != dispatcherFrameLimit {
+				t.Fatal("positive Python boundary was not exact", len(raw))
+			}
+			if control == "array-within-limit" && bytes.Count(raw, []byte("1000000000000000.0")) != 50000 {
+				t.Fatal("numeric array was truncated or changed")
+			}
+		})
 	}
 }

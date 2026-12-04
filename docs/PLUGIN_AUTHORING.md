@@ -244,8 +244,13 @@ The result contains only persisted values named by the original captured root's
 including nested credential redaction. The engine never reevaluates expressions,
 resolves credentials, consults a replacement installation, or accepts caller
 selectors for workflows, jobs, steps, output keys or storage paths. The complete
-response, including the dispatcher frame envelope and host JSON escaping, must
-fit the existing 1 MiB frame bound; oversized results reject without truncation.
+Go response frame, including the envelope and Unicode escaping allowance, must
+fit the existing 1 MiB bound at the storage and HTTP boundaries. The Python read
+method also checks its actual result frame after JSON decoding, since number
+formatting can enlarge it or overflow to a nonfinite value. That refusal raises
+`RuntimeError` before returning to developer code and can be caught around the
+read. Oversized or nonfinite results reject without truncating or changing
+returned values.
 
 ### Captured native sessions, results and questions
 

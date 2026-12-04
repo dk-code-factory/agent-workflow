@@ -74,15 +74,16 @@ func (r *DispatchWorkflowResult) Validate() error {
 	if r.Ready && (!r.Succeeded || len(r.Outputs) == 0) || !r.Ready && r.Outputs != nil {
 		return fmt.Errorf("enclosing workflow result readiness differs")
 	}
-	// Bound the complete largest dispatcher frame, including JSON escaping and
-	// its protocol envelope, at the same 1 MiB limit as the installed transport.
+	// Bound the Go-encoded result frame at the storage and HTTP boundaries.
+	// Unicode escaping is accounted for here; the Python read method checks its
+	// actual reserialized frame too, since number spellings can expand there.
 	frame := struct {
 		Kind   string                  `json:"kind"`
 		Result *DispatchWorkflowResult `json:"result"`
 	}{"result", r}
 	raw, err := json.Marshal(frame)
 	wireSize := len(raw)
-	// The Python host emits ASCII JSON; account for its Unicode escapes too.
+	// Conservatively account for the Python host's ASCII Unicode escapes.
 	for _, runeValue := range string(raw) {
 		if runeValue >= 0x7f {
 			escaped := 6
