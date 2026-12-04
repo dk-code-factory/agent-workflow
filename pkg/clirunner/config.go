@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -91,7 +90,7 @@ type Config struct {
 }
 
 func LoadConfig(path string) (Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := readConfigInput(path, "config")
 	if err != nil {
 		return Config{}, err
 	}
@@ -113,7 +112,7 @@ func LoadConfig(path string) (Config, error) {
 			if !filepath.IsAbs(resource) {
 				resource = filepath.Join(filepath.Dir(path), resource)
 			}
-			b, err := os.ReadFile(resource)
+			b, err := readConfigInput(resource, "instruction resource")
 			if err != nil {
 				return nil, fmt.Errorf("agent %s instructions: %w", id, err)
 			}
@@ -139,6 +138,29 @@ func LoadConfig(path string) (Config, error) {
 		cfg.Agents[id] = resolveRoleConfigPaths(path, agent)
 	}
 	return cfg, cfg.Validate()
+}
+
+func readConfigInput(path, label string) ([]byte, error) {
+	f, err := openInputFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s must be a regular file", label)
+	}
+	if info.Size() > 1<<20 {
+		return nil, fmt.Errorf("%s exceeds 1 MiB", label)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("%s exceeds 1 MiB", label)
+	}
+	return data, err
 }
 
 func resolveRoleConfigPaths(configPath string, agent Agent) Agent {

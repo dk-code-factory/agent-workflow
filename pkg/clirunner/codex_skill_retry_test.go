@@ -105,7 +105,7 @@ func TestCodexSkillRetryNotificationCancelsBeforeLaterSuccess(t *testing.T) {
 }
 
 func TestCodexSkillEndpointRequiresWinningSessionFlagProvenance(t *testing.T) {
-	for _, variant := range []string{"stock", "explicit-cli", "implicit-cli", "project", "user", "missing-origin", "missing-layer", "changed-layer", "disabled-layer", "credential", "changed-name", "extra-header"} {
+	for _, variant := range []string{"stock", "explicit-cli", "implicit-cli", "project", "user", "missing-origin", "missing-layer", "changed-layer", "disabled-layer", "credential", "changed-name", "extra-header", "object-endpoint", "array-endpoint", "number-endpoint"} {
 		t.Run(variant, func(t *testing.T) {
 			p := map[string]any{"name": "OpenAI", "wire_api": "responses", "requires_openai_auth": true, "supports_standalone_web_search": true, "supports_websockets": false, "request_max_retries": 0, "stream_max_retries": 0, "http_headers": map[string]any{"version": "0.172.0"}, "env_http_headers": map[string]any{"OpenAI-Organization": "OPENAI_ORGANIZATION", "OpenAI-Project": "OPENAI_PROJECT"}, "auth": nil}
 			endpoint := "http://127.0.0.1:1"
@@ -117,6 +117,10 @@ func TestCodexSkillEndpointRequiresWinningSessionFlagProvenance(t *testing.T) {
 				p["base_url"] = endpoint
 			}
 			switch variant {
+			case "object-endpoint", "array-endpoint", "number-endpoint":
+				value := map[string]any{"object-endpoint": map[string]any{"url": endpoint}, "array-endpoint": []any{endpoint}, "number-endpoint": 1}[variant]
+				p["base_url"] = value
+				layer["config"] = map[string]any{"model_providers": map[string]any{codexSkillProvider: map[string]any{"base_url": value}}}
 			case "implicit-cli":
 				explicit = false
 			case "project", "user":

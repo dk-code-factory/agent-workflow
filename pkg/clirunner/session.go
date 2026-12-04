@@ -525,12 +525,12 @@ func (r *Runner) SecretValues() map[string]string {
 	for name, server := range r.Config.MCPServers {
 		for key, ref := range server.Environment {
 			if value, ok := os.LookupEnv(ref); ok {
-				out["mcp_"+name+"_"+key] = value
+				out[fmt.Sprintf("mcp:%q:environment:%q", name, key)] = value
 			}
 		}
 		for key, ref := range server.Headers {
 			if value, ok := os.LookupEnv(ref); ok {
-				out["mcp_"+name+"_"+key] = value
+				out[fmt.Sprintf("mcp:%q:header:%q", name, key)] = value
 			}
 		}
 	}

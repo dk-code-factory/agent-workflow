@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -102,6 +103,29 @@ type boundedHTTPBody struct {
 	io.Closer
 }
 
+type supervisedMCPTransport struct {
+	mcp.Transport
+	stop func() error
+}
+
+func (t supervisedMCPTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	connection, err := t.Transport.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return supervisedMCPConnection{Connection: connection, stop: t.stop}, nil
+}
+
+type supervisedMCPConnection struct {
+	mcp.Connection
+	stop func() error
+}
+
+func (c supervisedMCPConnection) Close() error {
+	// Stop through the guardian lifetime before the SDK can signal its process.
+	return errors.Join(c.stop(), c.Connection.Close())
+}
+
 func (t credentialTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	clone.Header = req.Header.Clone()
@@ -140,7 +164,7 @@ func (r *Runner) mcpSession(ctx context.Context, name string) (*mcp.ClientSessio
 		if err != nil {
 			return nil, nil, err
 		}
-		transport = &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}
+		transport = supervisedMCPTransport{Transport: &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}, stop: cmd.Cancel}
 	case "streamable-http":
 		headers := make(http.Header)
 		for key, ref := range s.Headers {
@@ -211,6 +235,7 @@ func (r *Runner) discoverMCP(ctx context.Context) ([]workflows.ToolDefinition, e
 		}
 	}
 	var definitions []workflows.ToolDefinition
+	discoveryBytes := 0
 	for name := range servers {
 		if name == "engine" {
 			definitions = append(definitions, workflows.EngineTools()...)
@@ -240,15 +265,21 @@ func (r *Runner) discoverMCP(ctx context.Context) ([]workflows.ToolDefinition, e
 				break
 			}
 			for _, tool := range result.Tools {
+				metadataBytes := len(name) + len(tool.Name) + len(tool.Description)
+				if metadataBytes > (4<<20)-discoveryBytes {
+					err = fmt.Errorf("MCP discovery catalog exceeds 4 MiB")
+					break
+				}
 				schema, marshalErr := json.Marshal(tool.InputSchema)
 				if marshalErr != nil {
 					err = marshalErr
 					break
 				}
-				if len(schema) > 1<<20 || len(catalog) >= 1024 {
+				if len(schema) > 1<<20 || len(catalog) >= 1024 || len(schema) > (4<<20)-discoveryBytes-metadataBytes {
 					err = fmt.Errorf("MCP catalog exceeds limit")
 					break
 				}
+				discoveryBytes += metadataBytes + len(schema)
 				catalog = append(catalog, workflows.ToolDefinition{Server: name, Name: tool.Name, Description: tool.Description, InputSchema: schema})
 			}
 			if err != nil || result.NextCursor == "" {

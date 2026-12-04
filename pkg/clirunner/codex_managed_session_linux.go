@@ -106,14 +106,11 @@ func (r *Runner) codexManagedTransport(parent context.Context, agent Agent, req 
 	default:
 		return result, fmt.Errorf("managed Codex requires explicit native or api-key authentication")
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdout, stdin, closePipes, err := codexSessionPipes(cmd)
 	if err != nil {
 		return result, err
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return result, err
-	}
+	defer closePipes()
 	var stderr boundedBuffer
 	cmd.Stderr = &stderr
 	var stop func()
