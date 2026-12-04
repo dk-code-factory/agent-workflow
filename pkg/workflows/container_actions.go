@@ -116,7 +116,7 @@ func validateContainerProtocolWith(w *Workflow, job string, s Step, schemaCheck 
 		return fmt.Errorf("env requires a command or Docker step")
 	}
 	if s.Protocol == "" {
-		if s.Effect != "" || s.InputSchema != nil || s.OutputSchema != nil || s.Input != nil {
+		if s.Effect != "" || s.InputSchema != nil || s.OutputSchema != nil || s.Input != nil || s.Revalidation != nil {
 			return fmt.Errorf("structured fields require protocol: action-v1")
 		}
 		return nil
@@ -135,6 +135,15 @@ func validateContainerProtocolWith(w *Workflow, job string, s Step, schemaCheck 
 	}
 	for _, raw := range []any{s.InputSchema, s.OutputSchema} {
 		if err := schemaCheck(w, raw); err != nil {
+			return err
+		}
+	}
+	if s.Revalidation != nil {
+		in, _, err := resolveContainerSchema(w, s.InputSchema)
+		if err != nil {
+			return err
+		}
+		if err = validateContainerRevalidation(s.Revalidation, in); err != nil {
 			return err
 		}
 	}
@@ -229,7 +238,25 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 				if p != nil && len(p.PersistentState) > 0 {
 					implementation = actionHash([]any{implementation, p.PersistentState})
 				}
+				var revalidation *ContainerRevalidation
+				if step.Revalidation != nil {
+					if err = validateContainerRevalidation(step.Revalidation, in); err != nil {
+						return err
+					}
+					copy := *step.Revalidation
+					copy.Values = append([]string(nil), copy.Values...)
+					revalidation = &copy
+					implementation = actionHash([]any{implementation, revalidation})
+				}
 				a := &registeredAction{contract: buildActionContract(name, implementation, step.Effect, in, out), input: ir, output: or}
+				if revalidation != nil {
+					a.contract.Revalidation = revalidation
+					a.contract.Fingerprint = ""
+					a.contract.Fingerprint = actionHash(a.contract)
+					if e.Boundary == nil && p != nil && p.Bundle != nil {
+						a.revalidation = &containerRevalidationDescriptor{implementation: p, declaration: revalidation}
+					}
+				}
 				a.recovery = e.validateContainerRecoveryRequest
 				helper := step
 				selected := p
@@ -385,12 +412,14 @@ func (e *Executor) validateContainerRecoveryRequest(ctx context.Context, ac Acti
 	if store := invocationStore(e.Store); store != nil {
 		group, err := store.checkpointTaskGroup(ctx, f.id)
 		if err != nil {
+			cancelContainerRevalidation(ctx)
 			return err
 		}
 		identityOnly := false
 		if group == "" {
 			_, snap, err := store.Load(ctx, f.id)
 			if err != nil {
+				cancelContainerRevalidation(ctx)
 				return err
 			}
 			identityOnly = snap.NativePlan != nil && snap.Package != nil && snap.Package.Dispatch != nil
@@ -412,15 +441,30 @@ func (e *Executor) validateContainerRecoveryRequest(ctx context.Context, ac Acti
 }
 
 func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImplementation, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue) (response containerResponse, returned error) {
+	credit, err := beginContainerRevalidation(ctx, p, ac, phase)
+	if err != nil {
+		return containerResponse{}, err
+	}
+	if credit != nil {
+		defer credit.unlock()
+		ctx = context.WithValue(ctx, containerRevalidationLaunchKey{}, credit)
+	}
 	f, owned := ctx.Value(fenceKey{}).(executionFence)
 	if !owned {
+		cancelContainerRevalidation(ctx)
 		return containerResponse{}, fmt.Errorf("structured helper hooks require current execution ownership")
 	}
 	if err := e.checkEffectAdmission(ctx, f.id); err != nil {
+		if credit != nil {
+			credit.permit.cancel()
+		}
 		return containerResponse{}, err
 	}
 	if e.Ready != nil {
 		if err := e.Ready(ctx); err != nil {
+			if credit != nil {
+				credit.permit.cancel()
+			}
 			return containerResponse{}, err
 		}
 	}
@@ -466,7 +510,7 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 	// in the request; current fencing and cleanup use the active runtime owner.
 	ctx = invocationContext(ctx, e.Store, &Attempt{ID: "helper-" + phase + "-" + runtimeexec.NewID()})
 	var service *taskStateService
-	if scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope); scope != nil {
+	if scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope); scope != nil && credit == nil {
 		if err = scope.ensureTaskState(ctx); err != nil {
 			return containerResponse{}, err
 		}
@@ -474,18 +518,39 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 	} else {
 		service, err = e.newTaskStateService(ctx)
 		if err != nil {
+			if credit != nil {
+				credit.permit.cancel()
+			}
 			return containerResponse{}, err
 		}
-		defer func() { returned = errors.Join(returned, service.close()) }()
+		defer func() {
+			if credit != nil {
+				credit.unlock()
+			}
+			closeErr := service.close()
+			returned = errors.Join(returned, closeErr)
+			if credit != nil && closeErr != nil {
+				credit.permit.cancel()
+			}
+		}()
+	}
+	if credit != nil {
+		ctx = context.WithValue(ctx, taskStateServiceKey{}, service)
 	}
 	var descriptor *taskStateDescriptor
 	if service != nil {
 		var revoke func()
 		descriptor, revoke, err = service.capability(ctx, phase, ac)
 		if err != nil {
+			cancelContainerRevalidation(ctx)
 			return containerResponse{}, err
 		}
-		defer revoke()
+		defer func() {
+			if credit != nil {
+				credit.unlock()
+			}
+			revoke()
+		}()
 		ctx = context.WithValue(ctx, taskStateServiceKey{}, service)
 	}
 	raw, err := encodeContainerRequest(f, ac, phase, input, bindings, result, descriptor)

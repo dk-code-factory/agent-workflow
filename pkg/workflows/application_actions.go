@@ -77,13 +77,22 @@ type ActionSpec[I, O any] struct {
 	Reconcile          func(context.Context, ActionContext, ActionCheckpoint[I, O]) (ActionReconciliation[O], error)
 }
 
+// ContainerRevalidation opts completed, independently observable container
+// validators into a two-operation cohort. It never permits parallel handlers.
+type ContainerRevalidation struct {
+	Version    int      `json:"version" yaml:"version"`
+	InputField string   `json:"input-field" yaml:"input-field"`
+	Values     []string `json:"values" yaml:"values"`
+}
+
 type ActionContract struct {
-	Name           string          `json:"name"`
-	Implementation string          `json:"implementation"`
-	Effect         ActionEffect    `json:"effect"`
-	InputSchema    json.RawMessage `json:"input_schema"`
-	OutputSchema   json.RawMessage `json:"output_schema"`
-	Fingerprint    string          `json:"fingerprint"`
+	Revalidation   *ContainerRevalidation `json:"revalidation,omitempty"`
+	Name           string                 `json:"name"`
+	Implementation string                 `json:"implementation"`
+	Effect         ActionEffect           `json:"effect"`
+	InputSchema    json.RawMessage        `json:"input_schema"`
+	OutputSchema   json.RawMessage        `json:"output_schema"`
+	Fingerprint    string                 `json:"fingerprint"`
 }
 
 // ActionValue is the serialized result retained by an ActionJournal.
@@ -99,6 +108,7 @@ type actionReconciliation struct {
 	Result  ActionValue
 }
 type registeredAction struct {
+	revalidation  *containerRevalidationDescriptor
 	contract      ActionContract
 	input, output *jsonschema.Resolved
 	bindings      func(context.Context, ActionContext, json.RawMessage) (json.RawMessage, error)

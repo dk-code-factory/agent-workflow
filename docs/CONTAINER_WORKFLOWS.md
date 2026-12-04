@@ -175,6 +175,37 @@ settings are static; structured commands cannot interpolate inputs or secrets.
 Structured helpers cannot own or appear inside ordinary command lifecycle
 handlers.
 
+Completed physical container helpers can explicitly opt independently safe
+validators into two-operation revalidation inside an existing recovery barrier:
+
+```yaml
+revalidation:
+  version: 1
+  input-field: operation
+  values: [snapshot_request, prepare]
+```
+
+The selected top-level input member must be a required, nonnullable string in the
+input schema. Declare exactly two distinct literal values. If the property has
+an enum, it must include both values. This is an admitted promise that validators
+for those values can independently observe retained evidence concurrently,
+including when another validator reports ordinary evidence drift. It does not
+permit concurrent handlers or reconciliation. A generic dispatcher must route
+those exact input values to audited independent implementations; its command name,
+`read_only` effect or reported capabilities do not establish that promise.
+
+The declaration, helper bundle and physical implementation are fingerprinted.
+Changing them requires a new run. Each selected completed operation still gets
+fresh bindings followed by its own checkpoint validation, with separate physical
+containers and authentication for both phases. The engine joins all cleanup and
+reports failures in retained selection order before advancing. Pairs are limited
+to adjacent eligible operations of the same admitted implementation. Missing
+opt-in, other input values, registered Go hooks and custom execution boundaries
+remain serial. A pair needs a spare slot from the existing global execution
+capacity; without one it stays serial. No barriers, current checks or physical
+observations are removed. Successful container lifetimes can overlap; launch
+setup is serialized, and failed-launch cleanup can delay its waiting peer.
+
 The engine sends exactly one JSON request on stdin. The helper writes exactly one
 JSON response on stdout and diagnostics on stderr. Requests and responses are
 limited to 1 MiB each; diagnostics are limited to 4 MiB. Extra documents, unknown
