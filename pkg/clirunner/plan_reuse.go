@@ -13,16 +13,7 @@ import (
 // execution authority. It excludes enclosing request/occurrence identities and
 // task prompt/input values: applications must bind their own task semantics.
 // It is deliberately absent from legacy report JSON and whole-plan identities.
-type PlanOccurrenceReuseEvidence struct {
-	Version           int    `json:"version"`
-	Status            string `json:"status"`
-	Reason            string `json:"reason,omitempty"`
-	Identity          string `json:"identity,omitempty"`
-	RuntimeIdentity   string `json:"runtime_identity,omitempty"`
-	WorkspaceIdentity string `json:"workspace_identity,omitempty"`
-	SkillStatus       string `json:"skill_status"`
-	SkillIdentity     string `json:"skill_identity,omitempty"`
-}
+type PlanOccurrenceReuseEvidence = workflows.NativeOccurrenceReuseEvidence
 
 const planReuseVersion = "native-occurrence-reuse-v1"
 

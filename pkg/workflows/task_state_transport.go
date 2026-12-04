@@ -43,6 +43,7 @@ type taskStateService struct {
 	dir       string
 	group     string
 	store     *SQLiteStore
+	executor  *Executor
 	server    *http.Server
 	done      chan struct{}
 	mu        sync.Mutex
@@ -67,7 +68,7 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 		return nil, err
 	}
 	if group == "" {
-		// Native installed dispatcher helpers need only identity, without
+		// Native installed dispatcher helpers can inspect identity/controls without
 		// creating a task group or obtaining task-state mutation authority.
 		_, snap, loadErr := store.Load(ctx, f.id)
 		if loadErr != nil {
@@ -83,7 +84,7 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 	if err != nil {
 		return nil, err
 	}
-	s := &taskStateService{dir: dir, group: group, store: store, done: make(chan struct{}), caps: map[string]*taskStateCapability{}}
+	s := &taskStateService{dir: dir, group: group, store: store, executor: e, done: make(chan struct{}), caps: map[string]*taskStateCapability{}}
 	defer func() {
 		if err != nil {
 			_ = os.Chmod(dir, 0700)
@@ -175,11 +176,29 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid task-state request", http.StatusBadRequest)
 		return
 	}
-	fields := json.NewDecoder(bytes.NewReader(document))
-	fields.DisallowUnknownFields()
-	if err := fields.Decode(&request); err != nil {
+	var operation struct {
+		Operation string `json:"operation"`
+	}
+	if json.Unmarshal(document, &operation) != nil {
 		http.Error(w, "invalid task-state request", http.StatusBadRequest)
 		return
+	}
+	var component HelperComponentSelection
+	if operation.Operation == "inspect_component_controls_v1" {
+		var err error
+		component, err = decodeHelperComponent(document)
+		if err != nil {
+			http.Error(w, "invalid helper component request", http.StatusBadRequest)
+			return
+		}
+		request.Operation = operation.Operation
+	} else {
+		fields := json.NewDecoder(bytes.NewReader(document))
+		fields.DisallowUnknownFields()
+		if err := fields.Decode(&request); err != nil {
+			http.Error(w, "invalid task-state request", http.StatusBadRequest)
+			return
+		}
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
@@ -192,7 +211,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "inactive task-state capability", http.StatusUnauthorized)
 		return
 	}
-	if c.readOnly && request.Operation != "get_current_run" && !TaskStateReadOnly(request.Operation) {
+	if c.readOnly && request.Operation != "get_current_run" && request.Operation != "inspect_component_controls_v1" && !TaskStateReadOnly(request.Operation) {
 		http.Error(w, "task-state writes require the execute phase", http.StatusForbidden)
 		return
 	}
@@ -202,7 +221,9 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var result any
 	var err error
-	if request.Operation == "get_current_run" {
+	if request.Operation == "inspect_component_controls_v1" {
+		result, err = s.inspectHelperComponent(ctx, c.invocation, component)
+	} else if request.Operation == "get_current_run" {
 		// No selectors or application claims participate in this operation.
 		var keys map[string]json.RawMessage
 		if json.Unmarshal(document, &keys) != nil || len(keys) != 1 {
