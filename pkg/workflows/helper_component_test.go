@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const helperComponentQuery = `{"operation":"inspect_component_controls_v1","component":{"workflow":"workflows/main.yml","job":"work","step":1,"inputs_classification":"nonsecret","inputs":{"count":9007199254740993}}}`
@@ -245,22 +247,7 @@ func TestHelperComponentActionProcessUsesAuthenticatedSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(t.Context(), python, "-c", `
-import http.client, json, socket, sys
-request = json.load(sys.stdin)
-assert request["protocol"] == "action-v1" and request["phase"] == "execute"
-endpoint = request["task_state"]
-connection = http.client.HTTPConnection("localhost", timeout=5)
-connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-connection.sock.connect(endpoint["socket"])
-connection.request("POST", "/v1", json.dumps(request["input"]), {"Authorization":"Bearer " + endpoint["token"]})
-response = connection.getresponse()
-assert response.status == 200, response.read()
-evidence = json.loads(response.read())
-print(json.dumps({"protocol":"action-v1","phase":"execute","result":{"output":{"evidence":evidence}}}))
-`)
-	command.Stdin = strings.NewReader(string(raw))
-	output, err := command.CombinedOutput()
+	output, err := runHelperComponentProcess(t.Context(), python, raw, 5*time.Second)
 	if err != nil {
 		t.Fatalf("real helper process: %s %v", output, err)
 	}
@@ -271,4 +258,73 @@ print(json.dumps({"protocol":"action-v1","phase":"execute","result":{"output":{"
 	if err != nil || json.Unmarshal(response.Result.Output, &value) != nil || value.Evidence.CurrentRun.RootRunID != run.ID || engine.calls != 1 {
 		t.Fatalf("helper-process evidence: %s %v", output, err)
 	}
+}
+
+func runHelperComponentProcess(ctx context.Context, python string, raw []byte, socketTimeout time.Duration) ([]byte, error) {
+	// Bound both the process and inherited-pipe cleanup independently of the
+	// Python client's transport deadline. Neither inherits the suite timeout.
+	process, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(process, python, "-c", `
+import http.client, json, socket, sys
+request = json.load(sys.stdin)
+assert request["protocol"] == "action-v1" and request["phase"] == "execute"
+endpoint = request["task_state"]
+connection = http.client.HTTPConnection("localhost", timeout=float(sys.argv[1]))
+connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+# HTTPConnection's timeout does not configure a manually supplied socket.
+connection.sock.settimeout(float(sys.argv[1]))
+connection.sock.connect(endpoint["socket"])
+connection.request("POST", "/v1", json.dumps(request["input"]), {"Authorization":"Bearer " + endpoint["token"]})
+response = connection.getresponse()
+assert response.status == 200, response.read()
+evidence = json.loads(response.read())
+print(json.dumps({"protocol":"action-v1","phase":"execute","result":{"output":{"evidence":evidence}}}))
+`, strconv.FormatFloat(socketTimeout.Seconds(), 'f', -1, 64))
+	command.WaitDelay = time.Second
+	command.Stdin = strings.NewReader(string(raw))
+	return command.CombinedOutput()
+}
+
+func TestHelperComponentActionProcessBoundsStalledResponse(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	s, _, _, ctx, ac, engine := helperComponentEndpoint(t)
+	hook, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d, revoke, err := s.capability(hook, "execute", ac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoke()
+	finished := make(chan struct{})
+	engine.read = func(ctx context.Context, _ *NativePlanCapture, _ json.RawMessage, _ HelperComponentSelection) error {
+		defer close(finished)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	d.Socket = filepath.Join(s.dir, "rpc.sock")
+	f := ctx.Value(fenceKey{}).(executionFence)
+	raw, err := encodeContainerRequest(f, ac, "execute", json.RawMessage(helperComponentQuery), nil, ActionValue{}, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	output, err := runHelperComponentProcess(t.Context(), python, raw, 200*time.Millisecond)
+	elapsed := time.Since(started)
+	// Join the endpoint even if the HTTP server has not noticed the closed
+	// client yet. Capability cleanup must never await this deliberately stalled
+	// inspector without canceling its hook first.
+	cancel()
+	if err == nil || !strings.Contains(string(output), "TimeoutError") || elapsed >= 5*time.Second {
+		t.Fatalf("stalled response did not hit the socket deadline: elapsed=%s error=%v output=%s", elapsed, err, output)
+	}
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled inspector did not finish after hook cancellation")
+	}
+	t.Logf("stalled socket timed out and inspector joined in %s", time.Since(started))
 }
