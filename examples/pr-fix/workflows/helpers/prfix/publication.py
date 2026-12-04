@@ -821,9 +821,10 @@ class Publication:
             result = thread
         elif kind == "request_review":
             result = self._request("GET", self.pr_path + "/requested_reviewers")
-            actual = {"reviewers": {v.get("login") for v in result.get("users", [])},
+            actual = {"reviewers": {v["login"].lower() for v in result.get("users", []) if isinstance(v.get("login"), str)},
                       "team_reviewers": {v.get("slug") for v in result.get("teams", [])}}
-            found = all(set(values) <= actual[key] for key, values in payload.items())
+            found = all(({value.lower() for value in values} if key == "reviewers" else set(values)) <= actual[key]
+                        for key, values in payload.items())
             # Missing requests may have been satisfied, withdrawn or dismissed.
         elif kind == "ci_rerun":
             result = self._request("GET", f"{self.repo}/actions/runs/{payload['run_id']}")

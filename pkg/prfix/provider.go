@@ -667,7 +667,7 @@ func (g *GitHub) reconcileObservation(ctx context.Context, i Intent, ev PREviden
 		for _, w := range wanted {
 			has := false
 			for _, u := range requested.Users {
-				has = has || u.Login == w
+				has = has || strings.EqualFold(u.Login, w)
 			}
 			found = found && has
 		}

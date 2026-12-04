@@ -313,3 +313,19 @@ func TestCIRerunReconciliationRequiresExactlyNextAttempt(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewRequestReconciliationUsesCaseInsensitiveLogins(t *testing.T) {
+	root := t.TempDir()
+	id, _ := ParseIdentity("https://github.com/owner/repo/pull/1")
+	fakeGH(t, root, map[string]any{"repos/owner/repo/pulls/1/requested_reviewers": map[string]any{"users": []any{map[string]any{"login": "Alice"}}, "teams": []any{}}})
+	for _, login := range []string{"alice", "ALICE", "other"} {
+		outcome, _, err := (&GitHub{Root: root}).reconcileObservation(t.Context(), Intent{Kind: "request_review", PR: id, ActorID: 7, Payload: map[string]any{"reviewers": []string{login}}}, PREvidence{ViewerID: 7})
+		want := "completed"
+		if login == "other" {
+			want = "unknown"
+		}
+		if err != nil || outcome != want {
+			t.Fatal("review request casing changed reconciliation", login, outcome, err)
+		}
+	}
+}
