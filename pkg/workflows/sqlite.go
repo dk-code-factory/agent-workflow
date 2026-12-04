@@ -354,6 +354,13 @@ func decodeCheckpoint(b, p []byte, generation int64, owner string) (*Run, Snapsh
 }
 
 func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, inspectBound bool) (*Run, Snapshot, error) {
+	return decodeNativePlanCheckpointRetained(b, p, generation, owner, inspectBound, nil)
+}
+
+func decodeNativePlanCheckpointRetained(b, p []byte, generation int64, owner string, inspectBound bool, retained **nativePlanRetainedCheckpoint) (*Run, Snapshot, error) {
+	if retained != nil {
+		*retained = nil
+	}
 	var snap Snapshot
 	r := Run{Generation: generation, Owner: owner}
 	hasOwner, err := decodeRunRecordWithOwnerMarker(b, &r)
@@ -404,6 +411,9 @@ func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, ins
 	}
 	if snap.Version != 1 && snap.Version != nativePlanSnapshotVersion {
 		return nil, snap, fmt.Errorf("unsupported snapshot version %d", snap.Version)
+	}
+	if retained != nil && snap.NativePlan != nil && decoded.strict.matches(p) {
+		*retained = &nativePlanRetainedCheckpoint{run: r, snapshot: snap, canonical: decoded.strict.canonical}
 	}
 	return &r, snap, nil
 }

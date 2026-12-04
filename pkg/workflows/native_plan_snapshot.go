@@ -76,6 +76,7 @@ type nativeSnapshotBuilder struct {
 	agents     map[*AgentDefinition]string
 	remaining  int64
 	references int
+	normalize  bool
 }
 
 func nativeSnapshotKeys[V any](m map[string]V) []string {
@@ -158,6 +159,11 @@ func (b *nativeSnapshotBuilder) agent(d *AgentDefinition) (string, error) {
 }
 func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotStep, error) {
 	if src == nil {
+		// The ordinary normalization mapSteps pass turns only a nil job-level
+		// list into an empty list. Nested absent lifecycle lists remain nil.
+		if b.normalize && depth == 0 {
+			return []nativeSnapshotStep{}, nil
+		}
 		return nil, nil
 	}
 	if depth > 64 || len(src) > maxNativeSnapshotReferences || int64(len(src))*512 > b.remaining {
@@ -165,6 +171,9 @@ func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotSt
 	}
 	out := make([]nativeSnapshotStep, 0, len(src))
 	for _, s := range src {
+		if b.normalize {
+			s.ContainerImplementation = nil
+		}
 		if b.remaining < 512 {
 			return nil, nativeSnapshotLimit()
 		}
@@ -256,7 +265,11 @@ func (b *nativeSnapshotBuilder) steps(src []Step, depth int) ([]nativeSnapshotSt
 	return out, nil
 }
 func compactNativeDefinitions(ctx context.Context, all map[string]*Workflow) (*nativeSnapshotDefinitions, error) {
-	b := nativeSnapshotBuilder{ctx: ctx, data: nativeSnapshotDefinitions{Workflows: map[string]*nativeSnapshotWorkflow{}, Agents: map[string]nativeSnapshotAgent{}, Text: map[string]string{}}, textIDs: map[string]string{}, agents: map[*AgentDefinition]string{}, remaining: maxNativeSnapshotBytes}
+	return compactNativeDefinitionsMode(ctx, all, false)
+}
+
+func compactNativeDefinitionsMode(ctx context.Context, all map[string]*Workflow, normalize bool) (*nativeSnapshotDefinitions, error) {
+	b := nativeSnapshotBuilder{ctx: ctx, data: nativeSnapshotDefinitions{Workflows: map[string]*nativeSnapshotWorkflow{}, Agents: map[string]nativeSnapshotAgent{}, Text: map[string]string{}}, textIDs: map[string]string{}, agents: map[*AgentDefinition]string{}, remaining: maxNativeSnapshotBytes, normalize: normalize}
 	for _, ref := range nativeSnapshotKeys(all) {
 		w := all[ref]
 		if w == nil {
@@ -267,6 +280,11 @@ func compactNativeDefinitions(ctx context.Context, all map[string]*Workflow) (*n
 		n := &nativeSnapshotWorkflow{Workflow: &copy, Jobs: map[string]nativeSnapshotJob{}}
 		for _, id := range nativeSnapshotKeys(w.Jobs) {
 			j := w.Jobs[id]
+			if normalize && j.Container != nil {
+				copy := *j.Container
+				copy.Implementation = nil
+				j.Container = &copy
+			}
 			steps, err := b.steps(j.Steps, 0)
 			if err != nil {
 				return nil, err

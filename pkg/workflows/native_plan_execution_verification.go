@@ -84,7 +84,7 @@ func (v *executionFamilyVerifier) PrepareNativePlanVerification(ctx context.Cont
 		}
 	}
 	execution := &NativePlanExecution{Capture: capture, Engine: bytes.Clone(raw)}
-	return NativePlanVerifierFunc(func(ctx context.Context, actual *NativePlanCapture, engine json.RawMessage, run Run, snap Snapshot) error {
+	legacy := NativePlanVerifierFunc(func(ctx context.Context, actual *NativePlanCapture, engine json.RawMessage, run Run, snap Snapshot) error {
 		if actual != capture || v.current.executor.checkCapturedNativePlanEnvelope(capture) != nil {
 			return nativePlanInvalid()
 		}
@@ -104,7 +104,28 @@ func (v *executionFamilyVerifier) PrepareNativePlanVerification(ctx context.Cont
 			v.execution = execution
 		}
 		return nil
-	}), nil
+	})
+	return &preparedRetainedNativePlanVerifier{NativePlanVerifier: legacy, verify: func(ctx context.Context, actual *NativePlanCapture, engine json.RawMessage, member *nativePlanRetainedCheckpoint) error {
+		if actual != capture || v.current.executor.checkCapturedNativePlanEnvelope(capture) != nil {
+			return nativePlanInvalid()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := verifyNativePlanRetained(ctx, installed, actual, bytes.Clone(engine), member.run, member.snapshot, member); err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if current != nil {
+			if err := verifyNativePlanRetained(ctx, current, actual, bytes.Clone(engine), member.run, member.snapshot, member); err != nil {
+				return nativePlanVerificationError(err)
+			}
+		}
+		if member.run.ID == origin {
+			execution.Entry, execution.ExpectedIdentity = member.run.WorkflowRef, member.run.NativePlanSHA
+			v.execution = execution
+		}
+		return nil
+	}}, nil
 }
 
 func sameNativePlanEngine(a, b NativePlanEngine) bool {

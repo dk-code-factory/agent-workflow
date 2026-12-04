@@ -68,12 +68,18 @@ func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	return NativePlanVerifierFunc(func(ctx context.Context, capture *NativePlanCapture, engine json.RawMessage, r Run, s Snapshot) error {
+	legacy := NativePlanVerifierFunc(func(ctx context.Context, capture *NativePlanCapture, engine json.RawMessage, r Run, s Snapshot) error {
 		if v.executor.checkCapturedNativePlanEnvelope(capture) != nil {
 			return nativePlanInvalid()
 		}
 		return prepared.VerifyNativePlan(ctx, capture, engine, r, s)
-	}), nil
+	})
+	return &preparedRetainedNativePlanVerifier{NativePlanVerifier: legacy, verify: func(ctx context.Context, capture *NativePlanCapture, engine json.RawMessage, member *nativePlanRetainedCheckpoint) error {
+		if v.executor.checkCapturedNativePlanEnvelope(capture) != nil {
+			return nativePlanInvalid()
+		}
+		return verifyNativePlanRetained(ctx, prepared, capture, engine, member.run, member.snapshot, member)
+	}}, nil
 }
 
 func (e *Executor) standardNativePlanEnvelope() error {

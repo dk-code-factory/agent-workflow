@@ -277,13 +277,17 @@ func (s *SQLiteStore) restoreNativePlan(ctx context.Context, binding *NativePlan
 // loadNativePlanCheckpoint is SELECT/decode only. Decoding cannot activate a
 // run: ordinary Load independently verifies the complete retained family.
 func (s *SQLiteStore) loadNativePlanCheckpoint(ctx context.Context, id string) (*Run, Snapshot, string, error) {
+	return s.loadNativePlanCheckpointRetained(ctx, id, nil)
+}
+
+func (s *SQLiteStore) loadNativePlanCheckpointRetained(ctx context.Context, id string, retained **nativePlanRetainedCheckpoint) (*Run, Snapshot, string, error) {
 	var b, p []byte
 	var generation int64
 	var owner, origin string
 	if err := s.db.QueryRowContext(ctx, "SELECT record,snapshot,generation,owner,origin_id FROM runs WHERE id=?", id).Scan(&b, &p, &generation, &owner, &origin); err != nil {
 		return nil, Snapshot{}, "", err
 	}
-	run, snap, err := decodeNativePlanCheckpoint(b, p, generation, owner, true)
+	run, snap, err := decodeNativePlanCheckpointRetained(b, p, generation, owner, true, retained)
 	if err != nil || run.ID != id {
 		return nil, snap, "", nativePlanInvalid()
 	}

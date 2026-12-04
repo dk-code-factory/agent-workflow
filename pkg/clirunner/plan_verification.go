@@ -328,17 +328,7 @@ func (r *Runner) PrepareNativePlanVerification(ctx context.Context, source *work
 		if err != nil {
 			return nil, err
 		}
-		identity := capture.identity
-		engine := bytes.Clone(raw)
-		return workflows.NativePlanVerifierFunc(func(ctx context.Context, actual *workflows.NativePlanCapture, record json.RawMessage, run workflows.Run, snap workflows.Snapshot) error {
-			if actual != source || !bytes.Equal(record, engine) || identity != run.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.SHA256 != identity || run.OriginID != origin || !bytes.Equal(roles, snap.Roles) || !reflect.DeepEqual(policy, snap.Execution) {
-				return invalidPlanVerification()
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			return projection.Verify(ctx, run, snap)
-		}), nil
+		return projection.BindEngineVerification(capture.identity, raw, roles, policy), nil
 	}
 	projection, err := source.PrepareSnapshotVerification(ctx, capture.request.Workflow, origin, true, controls)
 	if err != nil {

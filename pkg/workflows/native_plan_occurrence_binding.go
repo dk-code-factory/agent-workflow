@@ -17,10 +17,20 @@ import (
 // nonsecret snapshot, including runtime-derived identities and branch inputs.
 // It cannot be supplied through RunRequest or a public inspection report.
 func nativePlanOccurrenceBytes(run Run, snap Snapshot) ([]byte, error) {
+	return nativePlanOccurrenceBytesCanonical(run, snap, nil)
+}
+
+func nativePlanOccurrenceBytesCanonical(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions) ([]byte, error) {
 	snap.NativePlan = nil
 	snap.RequiredSecrets = append([]string(nil), snap.RequiredSecrets...)
 	sort.Strings(snap.RequiredSecrets)
-	raw, err := json.Marshal(snap)
+	var raw []byte
+	var err error
+	if canonical == nil {
+		raw, err = json.Marshal(snap)
+	} else {
+		raw, err = snap.marshalNativeJSON(canonical)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -33,6 +43,10 @@ func nativePlanOccurrenceBytes(run Run, snap Snapshot) ([]byte, error) {
 }
 
 func verifyNativePlanOccurrenceWitness(run Run, snap Snapshot) error {
+	return verifyNativePlanOccurrenceWitnessCanonical(run, snap, nil)
+}
+
+func verifyNativePlanOccurrenceWitnessCanonical(run Run, snap Snapshot, canonical *nativeSnapshotDefinitions) error {
 	if snap.NativePlan == nil || snap.NativePlan.Occurrence == nil {
 		return nativePlanInvalid()
 	}
@@ -40,7 +54,7 @@ func verifyNativePlanOccurrenceWitness(run Run, snap Snapshot) error {
 	if b.OriginID != run.OriginID || len(b.Entries) != 1 || b.Entries[0].Path != "native-occurrence.json" || b.Entries[0].Kind != "file" {
 		return nativePlanInvalid()
 	}
-	raw, err := nativePlanOccurrenceBytes(run, snap)
+	raw, err := nativePlanOccurrenceBytesCanonical(run, snap, canonical)
 	if err != nil || b.Entries[0].SHA256 != digestBytes(raw) || b.Entries[0].Size != int64(len(raw)) {
 		return nativePlanInvalid()
 	}
@@ -224,6 +238,10 @@ func (c *NativePlanCapture) verifyEnvelopeSources(ctx context.Context, entry str
 }
 
 func (v *NativePlanEnvelopeSnapshotVerifier) verifySources(ctx context.Context, run Run, snap Snapshot) error {
+	return v.verifySourcesCanonical(ctx, run, snap, nil)
+}
+
+func (v *NativePlanEnvelopeSnapshotVerifier) verifySourcesCanonical(ctx context.Context, run Run, snap Snapshot, canonical *nativeSnapshotDefinitions) error {
 	if v == nil || run.OriginID != v.origin || nativeString(snap.Metadata, "origin_run_id") != v.origin || v.expected[run.WorkflowRef] == nil {
 		return nativePlanInvalid()
 	}
@@ -231,7 +249,13 @@ func (v *NativePlanEnvelopeSnapshotVerifier) verifySources(ctx context.Context, 
 		return err
 	}
 	c, entry, expected := v.capture, v.entry, v.expected
-	b, err := normalizeEnvelopeDefinitions(ctx, snap.Definitions)
+	var b any
+	var err error
+	if canonical == nil {
+		b, err = normalizeEnvelopeDefinitions(ctx, snap.Definitions)
+	} else {
+		b, err = normalizeRetainedEnvelopeDefinitions(ctx, snap.Definitions)
+	}
 	if err != nil {
 		return nativePlanVerificationError(err)
 	}
@@ -463,7 +487,8 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 	}
 	members := map[string]header{}
 	for _, member := range ids {
-		r, snap, actualOrigin, err := s.loadNativePlanCheckpoint(ctx, member)
+		var retained *nativePlanRetainedCheckpoint
+		r, snap, actualOrigin, err := s.loadNativePlanCheckpointRetained(ctx, member, &retained)
 		if err != nil {
 			return nativePlanVerificationError(err)
 		}
@@ -491,7 +516,7 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 				return nativePlanInvalid()
 			}
 		}
-		if err := verifier.VerifyNativePlan(ctx, c, record.Engine, *r, snap); err != nil {
+		if err := verifyNativePlanRetained(ctx, verifier, c, record.Engine, *r, snap, retained); err != nil {
 			return nativePlanVerificationError(err)
 		}
 		members[member] = header{ref: r.WorkflowRef, edge: snap.ReusableInvocation, validation: nativeString(snap.Metadata, "native_plan_validation_of"), inputs: snap.Inputs}
