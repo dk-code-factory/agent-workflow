@@ -126,10 +126,13 @@ func (l *RotatingLog) Write(data []byte) (int, error) {
 		l.size = info.Size()
 	}
 	if l.size > 0 && l.size+int64(len(data)) > l.MaxBytes {
-		if err := l.file.Close(); err != nil {
+		file := l.file
+		// Close consumes the handle even when it reports a delayed I/O error.
+		// The next write must reopen rather than retain that closed handle.
+		l.file = nil
+		if err := file.Close(); err != nil {
 			return 0, err
 		}
-		l.file = nil
 		for i := l.Backups; i >= 1; i-- {
 			target := fmt.Sprintf("%s.%d", l.Path, i)
 			source := l.Path

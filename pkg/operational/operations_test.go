@@ -50,3 +50,34 @@ func TestControllerLogsRotateAndRetainThreeFiles(t *testing.T) {
 		t.Fatal("unbounded controller log history")
 	}
 }
+
+func TestRotationCloseFailureDoesNotPoisonLaterWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.log")
+	log := &RotatingLog{Path: path, MaxBytes: 8, Backups: 1}
+	defer log.Close()
+	if _, err := log.Write([]byte("retained")); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a close failure whose file handle is already unusable, as with
+	// a delayed filesystem close error, without failing a shared filesystem.
+	if err := log.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := log.Write([]byte("retry")); n != 0 || err == nil {
+		t.Fatal("rotation close failure disappeared", n, err)
+	}
+	if log.file != nil {
+		t.Fatal("failed rotation retained a closed descriptor")
+	}
+	if n, err := log.Write([]byte("retry")); n != 5 || err != nil {
+		t.Fatal("logging did not recover after close failure", n, err)
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || string(current) != "retry" {
+		t.Fatal(string(current), err)
+	}
+	previous, err := os.ReadFile(path + ".1")
+	if err != nil || string(previous) != "retained" {
+		t.Fatal("rotation lost retained records", string(previous), err)
+	}
+}
