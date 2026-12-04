@@ -222,14 +222,14 @@ func validateCommandOutput(out map[string]any, step Step, ec expressionContext) 
 	if err != nil {
 		return out, err
 	}
-	contract, err := ParseAgentOutputContract(output)
+	contract, err := parseRuntimeAgentOutputContract(output)
 	if err != nil {
 		return out, err
 	}
 	if contract != nil {
 		validated := ValidateAgentStructuredOutput(out["stdout"].(string), contract)
 		if !validated.Valid {
-			return out, fmt.Errorf("invalid command structured output: %s", validated.Error)
+			return out, structuredOutputFailure(fmt.Sprintf("invalid command structured output: %s", validated.Error))
 		}
 		out["structured"] = validated.Structured
 	}

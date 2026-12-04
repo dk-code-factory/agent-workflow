@@ -68,11 +68,17 @@ func jobRunOutcome(jobs map[string]Job, results map[string]JobExecution, order [
 		}
 		if (job.Status == RunStatusFailed && (!jobs[id].ContinueOnError || (ordered && jobs[id].ForEach == nil))) || job.Status == RunStatusNeedsAttention {
 			jobErr := fmt.Errorf("job %s: %s", id, job.Error)
+			unsafeClass := retainedJobUnsafeClass(job)
+			workerUnsafeClass := retainedJobWorkerUnsafeClass(job)
+			identities := retainedJobFailureIdentities(job)
+			if job.FailureClass == "schema" || hardFailureClass(job.FailureClass) || unsafeClass != "" || workerUnsafeClass != "" || len(identities) != 0 {
+				jobErr = lifecycleError(StepExecution{Status: job.Status, Error: jobErr.Error(), FailureClass: job.FailureClass, UnsafeFailureClass: unsafeClass, WorkerUnsafeFailureClass: workerUnsafeClass, FailureIdentities: identities})
+			}
 			if job.FailureClass == "provider_failure" {
-				jobErr = fmt.Errorf("%w: %v", ErrProviderFailure, jobErr)
+				jobErr = fmt.Errorf("%w: %w", ErrProviderFailure, jobErr)
 			}
 			if job.FailureClass == "usage_exhausted" {
-				jobErr = fmt.Errorf("%w: %v", ErrUsageExhausted, jobErr)
+				jobErr = fmt.Errorf("%w: %w", ErrUsageExhausted, jobErr)
 			}
 			// Structural iteration controllers retain cancellation as a hard
 			// checkpoint guard. Preserve its cause through enclosing reusable
@@ -85,7 +91,7 @@ func jobRunOutcome(jobs map[string]Job, results map[string]JobExecution, order [
 				jobErr = fmt.Errorf("%w: %w", errIterationBlocked, jobErr)
 			}
 			if job.FailureClass == "action_integrity" {
-				jobErr = fmt.Errorf("%w: %v", ErrActionIntegrity, jobErr)
+				jobErr = fmt.Errorf("%w: %w", ErrActionIntegrity, jobErr)
 			}
 			runErr = errors.Join(runErr, jobErr)
 		}

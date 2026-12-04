@@ -40,17 +40,19 @@ type StepLifecycle struct {
 }
 
 type StepExecution struct {
-	Reuse              *StepReuse     `json:"reuse,omitempty"`
-	Lifecycle          *StepLifecycle `json:"lifecycle,omitempty"`
-	FailureClass       string         `json:"failure_class,omitempty"`
-	UnsafeFailureClass string         `json:"unsafe_failure_class,omitempty"`
-	AttemptID          string         `json:"attempt_id,omitempty"`
-	StartedAt          time.Time      `json:"started_at,omitempty"`
-	FinishedAt         time.Time      `json:"finished_at,omitempty"`
-	ID                 string         `json:"id"`
-	Status             string         `json:"status"`
-	Outputs            map[string]any `json:"outputs,omitempty"`
-	Error              string         `json:"error,omitempty"`
+	Reuse                    *StepReuse     `json:"reuse,omitempty"`
+	Lifecycle                *StepLifecycle `json:"lifecycle,omitempty"`
+	FailureClass             string         `json:"failure_class,omitempty"`
+	FailureIdentities        []string       `json:"failure_identities,omitempty"`
+	WorkerUnsafeFailureClass string         `json:"worker_unsafe_failure_class,omitempty"`
+	UnsafeFailureClass       string         `json:"unsafe_failure_class,omitempty"`
+	AttemptID                string         `json:"attempt_id,omitempty"`
+	StartedAt                time.Time      `json:"started_at,omitempty"`
+	FinishedAt               time.Time      `json:"finished_at,omitempty"`
+	ID                       string         `json:"id"`
+	Status                   string         `json:"status"`
+	Outputs                  map[string]any `json:"outputs,omitempty"`
+	Error                    string         `json:"error,omitempty"`
 }
 
 type JobIteration struct {
@@ -62,17 +64,20 @@ type JobIteration struct {
 }
 
 type JobExecution struct {
-	ChildRunID   string                   `json:"child_run_id,omitempty"`
-	ChildJobs    map[string]JobExecution  `json:"child_jobs,omitempty"`
-	Items        []IterationItemResult    `json:"items,omitempty"`
-	Complete     bool                     `json:"complete,omitempty"`
-	FailureClass string                   `json:"failure_class,omitempty"`
-	Iterations   []JobIteration           `json:"iterations,omitempty"`
-	ID           string                   `json:"id"`
-	Status       string                   `json:"status"`
-	Outputs      map[string]any           `json:"outputs,omitempty"`
-	Steps        map[string]StepExecution `json:"steps,omitempty"`
-	Error        string                   `json:"error,omitempty"`
+	ChildRunID               string                   `json:"child_run_id,omitempty"`
+	ChildJobs                map[string]JobExecution  `json:"child_jobs,omitempty"`
+	Items                    []IterationItemResult    `json:"items,omitempty"`
+	Complete                 bool                     `json:"complete,omitempty"`
+	FailureClass             string                   `json:"failure_class,omitempty"`
+	FailureIdentities        []string                 `json:"failure_identities,omitempty"`
+	WorkerUnsafeFailureClass string                   `json:"worker_unsafe_failure_class,omitempty"`
+	UnsafeFailureClass       string                   `json:"unsafe_failure_class,omitempty"`
+	Iterations               []JobIteration           `json:"iterations,omitempty"`
+	ID                       string                   `json:"id"`
+	Status                   string                   `json:"status"`
+	Outputs                  map[string]any           `json:"outputs,omitempty"`
+	Steps                    map[string]StepExecution `json:"steps,omitempty"`
+	Error                    string                   `json:"error,omitempty"`
 }
 
 type AgentRequest struct {

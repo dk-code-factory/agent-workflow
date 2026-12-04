@@ -515,6 +515,9 @@ func (e *Executor) executeJob(ctx context.Context, id string, job Job, inputs ma
 		if err != nil {
 			result.Status = executionFailureStatus(ctx, err)
 			result.FailureClass = classifyFailure(err)
+			result.UnsafeFailureClass = unsafeFailureClass(err)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+			result.FailureIdentities = failureIdentities(err)
 			result.Error = err.Error()
 			return result
 		}
@@ -550,6 +553,9 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		out.Status = executionFailureStatus(ctx, err)
 		out.Error = err.Error()
 		out.FailureClass = classifyFailure(err)
+		out.UnsafeFailureClass = unsafeFailureClass(err)
+		out.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+		out.FailureIdentities = failureIdentities(err)
 		return out
 	}
 	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
@@ -603,6 +609,9 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			out.Status = RunStatusNeedsAttention
 			out.Error = err.Error()
 			out.FailureClass = classifyFailure(err)
+			out.UnsafeFailureClass = unsafeFailureClass(err)
+			out.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+			out.FailureIdentities = failureIdentities(err)
 			return out
 		}
 		*repeatLimit = limit
@@ -678,14 +687,14 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 			suspended, proofErr := e.inputSuspension(context.WithoutCancel(ctx), child, err, req)
 			if proofErr != nil {
 				combined := errors.Join(err, proofErr)
-				result.Error, result.FailureClass = combined.Error(), classifyFailure(combined)
+				result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities = combined.Error(), classifyFailure(combined), unsafeFailureClass(combined), unsafeWorkerFailureClass(combined), failureIdentities(combined)
 				if result.Status != RunStatusNeedsAttention {
 					result.Status = executionFailureStatus(ctx, combined)
 				}
 				return result
 			}
 			if suspended {
-				result.Status, result.Error, result.FailureClass = RunStatusInterrupted, "", ""
+				result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities = RunStatusInterrupted, "", "", "", "", nil
 			}
 			return result
 		}
@@ -715,7 +724,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		ctx = context.WithValue(ctx, jobContainerKey{}, scope)
 		defer func() {
 			if err := scope.close(ctx); err != nil {
-				out = fail(errors.Join(err, errors.New(out.Error)))
+				out = fail(errors.Join(err, lifecycleError(StepExecution{Status: out.Status, Error: out.Error, FailureClass: out.FailureClass, UnsafeFailureClass: retainedJobUnsafeClass(out), WorkerUnsafeFailureClass: retainedJobWorkerUnsafeClass(out), FailureIdentities: retainedJobFailureIdentities(out)})))
 			}
 		}()
 	}
@@ -800,13 +809,13 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 	if workspace != "" && !filepath.IsAbs(workspace) {
 		workspace = filepath.Join(e.WorkspaceDir, workspace)
 	}
-	contract, err := ParseAgentOutputContract(args["output"])
+	contract, err := parseRuntimeAgentOutputContract(args["output"])
 	if err != nil {
 		return nil, err
 	}
 	if contract != nil {
 		if err := contract.Validate(); err != nil {
-			return nil, err
+			return nil, structuredOutputFailure(err.Error())
 		}
 		originalSchema, _ := json.Marshal(contract.Schema)
 		safeSchema, _ := json.Marshal(redactValue(contract.Schema, e.redactions(ec.Secrets)))
@@ -907,7 +916,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return outputs, nil
 		}
 		if a.RepairCount >= repairLimit {
-			return failedSchemaOutputs(outputs), fmt.Errorf("invalid structured output: %s (schema repair exhausted)", validated.Error)
+			return failedSchemaOutputs(outputs), structuredOutputFailure(fmt.Sprintf("invalid structured output: %s (schema repair exhausted)", validated.Error))
 		}
 		req.RepairOnly = true
 		req.Prompt = "Previous response failed validation: " + validated.Error + "\nFormat the following data as a corrected complete JSON value. Do not execute tools or repeat the original task.\n" + responseText + "\n" + contract.Instruction()
@@ -924,7 +933,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return failedSchemaOutputs(outputs), fmt.Errorf("structured output repair failed: %w", err)
 		}
 		if repaired == nil {
-			return failedSchemaOutputs(outputs), fmt.Errorf("structured output repair returned no result")
+			return failedSchemaOutputs(outputs), structuredOutputFailure("structured output repair returned no result")
 		}
 		a.RepairOutputs = append(a.RepairOutputs, cloneJSONValue(repaired).(map[string]any))
 		a.Phase = "repair_completed"

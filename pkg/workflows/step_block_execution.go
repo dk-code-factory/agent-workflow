@@ -34,9 +34,9 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 	defer func() {
 		result.Reuse = step.Reuse
 		if onlyError(err, ErrExternalInputCanceled) {
-			result.Status, result.Error, result.FailureClass, err = RunStatusWaiting, "", "", nil
+			result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities, err = RunStatusWaiting, "", "", "", "", nil, nil
 		} else if err != nil {
-			result.Status, result.FailureClass, result.Error = executionFailureStatus(ctx, err), classifyFailure(err), err.Error()
+			result.Status, result.FailureClass, result.Error, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities = executionFailureStatus(ctx, err), classifyFailure(err), err.Error(), unsafeFailureClass(err), unsafeWorkerFailureClass(err), failureIdentities(err)
 		}
 	}()
 	if err = ctx.Err(); err != nil {
@@ -112,7 +112,7 @@ func (e *Executor) executeDeclaredStep(ctx context.Context, step Step, path stri
 		result.Status, err = RunStatusWaiting, nil
 	}
 	if err != nil {
-		result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+		result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err), failureIdentities(err)
 	}
 	if durable {
 		if persistErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); persistErr != nil {
@@ -226,7 +226,7 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 	}
 	result.FinishedAt = time.Now().UTC()
 	if err != nil {
-		result.Status, result.Error, result.FailureClass = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err)
+		result.Status, result.Error, result.FailureClass, result.UnsafeFailureClass, result.WorkerUnsafeFailureClass, result.FailureIdentities = executionFailureStatus(ctx, err), err.Error(), classifyFailure(err), unsafeFailureClass(err), unsafeWorkerFailureClass(err), failureIdentities(err)
 	}
 	if durable && !reused {
 		if persistErr := journal.Complete(context.WithoutCancel(ctx), attempt, result); persistErr != nil {

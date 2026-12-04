@@ -75,8 +75,8 @@ func validateLifecycleShape(steps []Step, depth int, count *int) error {
 }
 
 type retainedLifecycleFailure struct {
-	message, class, unsafeClass string
-	cause                       error
+	message, class, unsafeClass, workerUnsafeClass string
+	cause                                          error
 }
 
 func (err *retainedLifecycleFailure) Error() string { return err.message }
@@ -110,7 +110,8 @@ func lifecycleError(result StepExecution) error {
 	if result.UnsafeFailureClass == "canceled" && result.FailureClass != "canceled" {
 		cause = errors.Join(cause, errors.New(result.Error), context.Canceled)
 	}
-	return &retainedLifecycleFailure{message: result.Error, class: result.FailureClass, unsafeClass: result.UnsafeFailureClass, cause: cause}
+	cause = errors.Join(cause, restoreFailureIdentities(result.FailureIdentities))
+	return &retainedLifecycleFailure{message: result.Error, class: result.FailureClass, unsafeClass: result.UnsafeFailureClass, workerUnsafeClass: result.WorkerUnsafeFailureClass, cause: cause}
 }
 
 func lifecycleContextError(ctx context.Context, err error) error {
@@ -185,6 +186,8 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 			result.Error = returned.Error()
 			result.FailureClass = classifyFailure(returned)
 			result.UnsafeFailureClass = unsafeFailureClass(returned)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(returned)
+			result.FailureIdentities = failureIdentities(returned)
 		}
 	}()
 	if err := ctx.Err(); err != nil {
@@ -263,6 +266,8 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 			result.Error = err.Error()
 			result.FailureClass = classifyFailure(err)
 			result.UnsafeFailureClass = unsafeFailureClass(err)
+			result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+			result.FailureIdentities = failureIdentities(err)
 		}
 		if hasLifecycle(step) {
 			bound := 30 * time.Second
@@ -522,6 +527,7 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 						result.Status = RunStatusSucceeded
 						result.Error = ""
 						result.FailureClass = ""
+						result.FailureIdentities = nil
 					} else {
 						err = originalErr
 					}
@@ -549,6 +555,8 @@ func (e *Executor) executeLifecycleStep(ctx context.Context, step Step, ec expre
 		result.Error = err.Error()
 		result.FailureClass = classifyFailure(err)
 		result.UnsafeFailureClass = unsafeFailureClass(err)
+		result.WorkerUnsafeFailureClass = unsafeWorkerFailureClass(err)
+		result.FailureIdentities = failureIdentities(err)
 	}
 	if durable {
 		if hasLifecycle(step) || child || hasChecklist(step) && (err == nil || errors.Is(err, errChecklistExhausted)) || ctx.Value(checklistCommandKey{}) != nil && checklistCommandFailed(result) {
@@ -569,16 +577,16 @@ func validateLifecycleReplacement(step Step, outputs map[string]any, ec expressi
 	if err != nil {
 		return err
 	}
-	contract, err := ParseAgentOutputContract(output)
+	contract, err := parseRuntimeAgentOutputContract(output)
 	if err != nil || contract == nil {
 		return err
 	}
 	value, ok := outputs["structured"]
 	if !ok {
-		return fmt.Errorf("structured output fallback is missing structured result")
+		return structuredOutputFailure("structured output fallback is missing structured result")
 	}
 	if err := validateJSONSchemaValue(value, contract.Schema, "$"); err != nil {
-		return fmt.Errorf("structured output fallback: %w", err)
+		return structuredOutputFailure(fmt.Sprintf("structured output fallback: %s", err))
 	}
 	return nil
 }
