@@ -434,9 +434,28 @@ func (d *nativeSnapshotDefinitions) hydrate() (map[string]*Workflow, error) {
 }
 
 func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration, error) {
-	remaining := int64(maxNativeSnapshotBytes)
+	return d.hydrateCanonicalWithin(maxNativeSnapshotBytes)
+}
+
+func (d *nativeSnapshotDefinitions) hydrateCanonicalWithin(limit int64) (*nativeSnapshotHydration, error) {
+	remaining := limit
 	if d == nil || !nativeSnapshotWeight(reflect.ValueOf(d), &remaining, 0) {
 		return nil, nativeSnapshotLimit()
+	}
+	// Immutable strings remain shared, but every occurrence owns its definition,
+	// policy and tool slice. Charge those allocations before cloning them.
+	cloneAgent := func(v *AgentDefinition) (*AgentDefinition, error) {
+		cost := int64(reflect.TypeFor[AgentDefinition]().Size())
+		if v.NativePolicy != nil {
+			cost += int64(reflect.TypeFor[NativeTaskPolicy]().Size()) + int64(len(v.NativePolicy.NativeTools))*int64(reflect.TypeFor[string]().Size())
+		}
+		if cost > remaining {
+			return nil, nativeSnapshotLimit()
+		}
+		remaining -= cost
+		copy := *v
+		copy.NativePolicy = cloneNativeSnapshotPolicy(v.NativePolicy)
+		return &copy, nil
 	}
 	for id, text := range d.Text {
 		if nativeSnapshotID([]byte(text)) != id {
@@ -449,7 +468,10 @@ func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration
 		if err != nil || nativeSnapshotID(raw) != id {
 			return nil, nativePlanInvalid()
 		}
-		v := &AgentDefinition{NativePolicy: cloneNativeSnapshotPolicy(a.NativePolicy)}
+		v, err := cloneAgent(&AgentDefinition{NativePolicy: a.NativePolicy})
+		if err != nil {
+			return nil, err
+		}
 		for _, pair := range []struct {
 			id     string
 			target *string
@@ -472,9 +494,7 @@ func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration
 		if !ok || references > maxNativeSnapshotReferences {
 			return nil, nativePlanInvalid()
 		}
-		copy := *v
-		copy.NativePolicy = cloneNativeSnapshotPolicy(v.NativePolicy)
-		return &copy, nil
+		return cloneAgent(v)
 	}
 	var steps func([]nativeSnapshotStep) ([]Step, error)
 	steps = func(src []nativeSnapshotStep) ([]Step, error) {
