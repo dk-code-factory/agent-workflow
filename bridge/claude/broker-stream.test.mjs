@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BrokerStream } from './broker-stream.mjs';
+import { BrokerStream, brokerResultText } from './broker-stream.mjs';
 const name = 'mcp__broker__broker_123456789012345678901234';
 const start = (s, id = 'response') => s.event({ type: 'message_start', message: { id, model: 'model', usage: { input_tokens: 11, output_tokens: 0 } } });
 function planned(s, id = 'call', index = 0, tool = name) {
@@ -49,4 +49,33 @@ test('prototype-looking original keys stay data and cannot mutate authority', ()
   assert.equal(Object.getPrototypeOf(proof.calls[0].arguments), Object.prototype);
   assert.equal({}.authority, undefined);
   assert.equal(s.names.has('Bash'), false);
+});
+
+test('original argument proof retains numeric source tokens before callback comparison', () => {
+  for (const number of ['9007199254740993', '18446744073709551617', '0.10000000000000001', '1e400', '-0']) {
+    const s = new BrokerStream(new Set([name])); start(s);
+    s.event({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call', name, input: {} } });
+    s.event({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"id":[' + number + ']}' } });
+    s.event({ type: 'content_block_stop', index: 0 }); final(s);
+    const proof = s.event({ type: 'message_stop' });
+    assert.equal(JSON.stringify(proof.calls[0].arguments), '{"id":[' + number + ']}');
+  }
+});
+
+test('preparsed initial arguments and scalar numeric roots cannot seal an object proof', () => {
+  const s = new BrokerStream(new Set([name])); start(s);
+  assert.throws(() => s.event({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call', name, input: { id: 9007199254740992 } } }), /raw JSON deltas/);
+  const t = new BrokerStream(new Set([name])); start(t);
+  t.event({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'call', name, input: {} } });
+  t.event({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '9007199254740993' } });
+  t.event({ type: 'content_block_stop', index: 0 }); final(t);
+  assert.throws(() => t.event({ type: 'message_stop' }), /must be an object/);
+  assert.equal(t.blocked(['call']), undefined);
+});
+
+test('broker result text preserves nested exact numbers and ordinary JSON values', () => {
+  const result = '{"id":9007199254740993,"nested":[18446744073709551617,0.10000000000000001,1e400,-0],"text":"9007199254740993","__proto__":true,"ok":null}';
+  assert.equal(brokerResultText('{"version":2,"type":"tool_result","result":' + result + '}'), result);
+  assert.equal(brokerResultText('{"result":null}'), 'null');
+  assert.equal(brokerResultText('{"result":"done"}'), '"done"');
 });
