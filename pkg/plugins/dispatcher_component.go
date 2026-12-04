@@ -249,7 +249,7 @@ func InspectDispatchComponentControls(ctx context.Context, i DispatchComponentIn
 		}
 		if o.Status == "admitted" {
 			p.DefinitionSHA256, p.DefinitionDigest, p.OutputDigest = o.DefinitionSHA256, o.DefinitionDigest, o.OutputDigest
-			p.EffectiveControls = &DispatchOccurrenceControls{Model: o.Model, Effort: o.Effort, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
+			p.EffectiveControls = &DispatchOccurrenceControls{Model: o.Model, Effort: o.Effort, EffortProfile: o.EffortProfile, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
 			if o.ReuseEvidence != nil && o.ReuseEvidence.Status == "admitted" {
 				p.Status = "controls_admitted"
 				p.Scoped = o.ReuseEvidence

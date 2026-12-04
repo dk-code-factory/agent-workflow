@@ -130,12 +130,18 @@ func isolateRepairTurn(agent Agent, req workflows.SessionRequest) (Agent, workfl
 }
 
 func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit func(workflows.ProviderEvent)) (result workflows.SessionResult, err error) {
+	if req.Definition != nil && req.Definition.NativeEffortProfile != "" && (req.RepairOnly || req.Skill != nil) {
+		return result, fmt.Errorf("native high effort cannot repair or invoke supplied skills")
+	}
 	if req.RepairOnly && req.Skill != nil {
 		return workflows.SessionResult{}, fmt.Errorf("selected skill formatting repair is not certified")
 	}
 	agent, ok := r.Config.Agents[req.AgentID]
 	if !ok {
 		return workflows.SessionResult{}, fmt.Errorf("unknown agent %s", req.AgentID)
+	}
+	if req.RepairOnly && agent.Provider == "claude-sdk" && req.Definition != nil && req.Definition.ReasoningEffort != "" {
+		return result, fmt.Errorf("native high effort cannot repair")
 	}
 	agent, req = isolateRepairTurn(agent, req)
 
@@ -146,6 +152,11 @@ func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit
 		admitted, err := r.AdmitNativeTask(req.Definition)
 		if err != nil {
 			return workflows.SessionResult{}, err
+		}
+		if req.Definition.NativeEffortProfile != "" || admitted.NativeEffortProfile != "" {
+			if !reflect.DeepEqual(admitted, req.Definition) || req.Model != "" && req.Model != admitted.Model || req.Output != nil && req.Output.RepairAttempts > 0 {
+				return result, fmt.Errorf("native high effort requires its original admitted controls")
+			}
 		}
 		if req.Definition.ToolPolicy != "" {
 			if !reflect.DeepEqual(admitted, req.Definition) || req.Skill != nil || req.Output != nil && req.Output.RepairAttempts > 0 {
@@ -265,6 +276,9 @@ func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit
 		schema = req.Output.Schema
 	}
 	input := map[string]any{"managed_broker": (req.Definition == nil || req.Definition.NativePolicy == nil) && req.Skill == nil && len(agent.Tools) == 0 && (req.ObserveUsage != nil || req.Tools != nil && req.Tools.Binding != nil), "session_id": req.SessionID, "prompt": req.Prompt, "workspace": workspace, "model": model, "instructions": agent.InstructionText, "tools": agent.Tools, "repair_only": req.RepairOnly, "schema": schema}
+	if req.Definition != nil && req.Definition.NativeEffortProfile != "" {
+		input["native_effort"] = map[string]any{"profile": req.Definition.NativeEffortProfile, "model": req.Definition.Model, "requested": "high"}
+	}
 	var taskPolicy *workflows.NativeTaskPolicy
 	if req.Definition != nil && req.Definition.NativePolicy != nil {
 		taskPolicy = req.Definition.NativePolicy
@@ -447,9 +461,16 @@ func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit
 	stop.finish()
 	waitErr := cmd.Wait()
 	if cmd.ProcessState != nil && (cmd.ProcessState.ExitCode() == 125 || cmd.ProcessState.ExitCode() < 0) {
-		return result, errors.Join(ctx.Err(), fmt.Errorf("%w: %v", process.ErrCleanup, waitErr))
+		cleanupErr := errors.Join(ctx.Err(), fmt.Errorf("%w: %v", process.ErrCleanup, waitErr))
+		if req.Definition != nil && req.Definition.NativeEffortProfile != "" {
+			cleanupErr = errors.Join(cleanupErr, parseErr)
+		}
+		return result, cleanupErr
 	}
 	if ctx.Err() != nil {
+		if req.Definition != nil && req.Definition.NativeEffortProfile != "" {
+			return result, errors.Join(ctx.Err(), parseErr)
+		}
 		return result, ctx.Err()
 	}
 	if parseErr != nil {
@@ -469,6 +490,9 @@ func (r *Runner) RunTurn(ctx context.Context, req workflows.SessionRequest, emit
 		result.Outputs["provider_status"] = result.ProviderStatus
 		result.Outputs["provider_version"] = result.ProviderVersion
 		result.Outputs["session_id"] = result.SessionID
+	}
+	if err = nativeEffortReceipt(req, &result); err != nil {
+		return result, err
 	}
 	result, err = limitResult(result, agent)
 	if err == nil && input["managed_broker"] == true && req.ObserveUsage != nil {
@@ -682,10 +706,8 @@ func (r *Runner) AdmitNativeTask(definition *workflows.AgentDefinition) (*workfl
 }
 
 func validateNativeTaskDefinition(role Agent, definition *workflows.AgentDefinition) error {
-	if role.Provider == "claude-sdk" && definition.ReasoningEffort != "" {
-		return fmt.Errorf("Claude SDK native tasks do not support definition reasoning-effort")
-	}
-	return nil
+	_, err := nativeEffortProfile(role, definition)
+	return err
 }
 
 // admitNativeTaskControls shares definition/model/grant resolution without
@@ -696,6 +718,10 @@ func admitNativeTaskControls(role Agent, definition *workflows.AgentDefinition) 
 	}
 	result := *definition
 	var err error
+	result.NativeEffortProfile, err = nativeEffortProfile(role, definition)
+	if err != nil {
+		return nil, err
+	}
 	result.NativePolicy, err = admitNativePolicyControls(role, definition)
 	if err != nil {
 		return nil, err

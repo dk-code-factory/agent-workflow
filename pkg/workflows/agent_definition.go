@@ -22,6 +22,7 @@ type AgentDefinition struct {
 	Model                 string            `yaml:"model,omitempty" json:"model,omitempty"`
 	ReasoningEffort       string            `yaml:"reasoning-effort,omitempty" json:"model_reasoning_effort,omitempty"`
 	ToolPolicy            string            `yaml:"tool-policy,omitempty" json:"tool_policy,omitempty"`
+	NativeEffortProfile   string            `yaml:"-" json:"native_effort_profile,omitempty"`
 	NativePolicy          *NativeTaskPolicy `yaml:"-" json:"native_policy,omitempty"`
 	Source                string            `yaml:"-" json:"source"`
 	Bytes                 string            `yaml:"-" json:"bytes"`

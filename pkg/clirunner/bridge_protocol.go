@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,6 +38,7 @@ type bridgeFrame struct {
 	ProviderStatus  string          `json:"provider_status"`
 	ProviderVersion string          `json:"provider_version"`
 	Outputs         map[string]any  `json:"outputs"`
+	ErrorClass      string          `json:"error_class"`
 	Error           string          `json:"error"`
 	Data            map[string]any  `json:"data"`
 	CallID          string          `json:"call_id"`
@@ -66,6 +68,15 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 	var managed *sdkBrokerBatch
 	if input["managed_broker"] == true {
 		managed = newSDKBrokerBatch(tools, observe, authority)
+	}
+	effort, high := input["native_effort"].(map[string]any)
+	if input["native_effort"] != nil && (!high || len(effort) != 3 || effort["profile"] != workflows.ClaudeNativeHighProfile || effort["model"] != workflows.ClaudeNativeHighModel || effort["requested"] != "high") {
+		return workflows.SessionResult{}, fmt.Errorf("%w: invalid expected native effort", workflows.ErrActionIntegrity)
+	}
+	effortReady, effortStop, effortTerminal := false, false, false
+	expectedSession, _ := input["session_id"].(string)
+	if high && (len(expectedSession) > 256 || input["session_id"] != nil && input["session_id"] != expectedSession || input["model"] != workflows.ClaudeNativeHighModel) {
+		return workflows.SessionResult{}, fmt.Errorf("%w: invalid native effort requested model/session", workflows.ErrActionIntegrity)
 	}
 	var result workflows.SessionResult
 	var stateMu sync.Mutex
@@ -128,13 +139,91 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 			started = true
 			continue
 		}
+		if high && len(frame.SessionID) > 256 {
+			return result, fmt.Errorf("%w: native effort session exceeds bound", workflows.ErrActionIntegrity)
+		}
 		if frame.SessionID != "" {
+			if high && expectedSession != "" && frame.SessionID != expectedSession {
+				return result, fmt.Errorf("%w: native effort replaced requested session", workflows.ErrActionIntegrity)
+			}
 			if result.SessionID != "" && frame.SessionID != result.SessionID {
+				if high {
+					return result, fmt.Errorf("%w: native effort session identity changed", workflows.ErrActionIntegrity)
+				}
 				return result, fmt.Errorf("bridge changed session identity within a turn")
 			}
 			result.SessionID = frame.SessionID
 		}
+		if high && (!effortReady || effortStop || effortTerminal) && (frame.Type == "tool_request" || frame.Type == "native_request" || frame.Type == "broker_model_start") {
+			return result, fmt.Errorf("%w: native effort was not bound before effects", workflows.ErrActionIntegrity)
+		}
+		if high && (frame.Type == "native_request" || frame.Type == "tool_request") && (frame.SessionID == "" || result.SessionID == "") {
+			return result, fmt.Errorf("%w: native effort effect lacks original session", workflows.ErrActionIntegrity)
+		}
 		switch frame.Type {
+		case "native_effort_ready", "native_effort_stop":
+			if !high || len(frame.Data) != 4 || frame.Data["profile"] != effort["profile"] || frame.Data["model"] != effort["model"] || frame.Data["requested"] != "high" || frame.Data["applied"] != "high" {
+				return result, fmt.Errorf("%w: native effort observation changed", workflows.ErrActionIntegrity)
+			}
+			if frame.Type == "native_effort_ready" {
+				if effortReady || frame.SessionID != "" {
+					return result, fmt.Errorf("%w: duplicate native effort readiness", workflows.ErrActionIntegrity)
+				}
+				effortReady = true
+				if err := writer.send(map[string]any{"type": "native_effort_bound", "profile": effort["profile"], "model": effort["model"], "applied": "high"}); err != nil {
+					return result, err
+				}
+			} else {
+				if !effortReady || effortStop || effortTerminal || frame.SessionID == "" {
+					return result, fmt.Errorf("%w: invalid native effort Stop", workflows.ErrActionIntegrity)
+				}
+				effortStop = true
+			}
+		case "native_effort_terminal":
+			// This bounded original-terminal observation conveys accounting only.
+			// It cannot issue an effort receipt or settle/reopen the invocation.
+			if !high || !effortReady || effortTerminal || input["model"] != workflows.ClaudeNativeHighModel || frame.SessionID == "" || len(frame.Data) < 3 || len(frame.Data) > 4 || frame.Data["model"] != workflows.ClaudeNativeHighModel || frame.Data["provider_status"] != "success" {
+				return result, fmt.Errorf("%w: invalid native effort terminal observation", workflows.ErrActionIntegrity)
+			}
+			for key := range frame.Data {
+				if key != "model" && key != "provider_status" && key != "usage" && key != "cost_usd" {
+					return result, fmt.Errorf("%w: unknown native effort accounting field", workflows.ErrActionIntegrity)
+				}
+			}
+			usage, ok := frame.Data["usage"].(map[string]any)
+			if !ok || len(usage) > 4 {
+				return result, fmt.Errorf("%w: invalid native effort usage", workflows.ErrActionIntegrity)
+			}
+			for key, raw := range usage {
+				if key != "input_tokens" && key != "output_tokens" && key != "cache_read_input_tokens" && key != "cache_creation_input_tokens" {
+					return result, fmt.Errorf("%w: invalid native effort counter", workflows.ErrActionIntegrity)
+				}
+				value, ok := raw.(float64)
+				if !ok || value < 0 || value > 9007199254740991 || math.Trunc(value) != value {
+					return result, fmt.Errorf("%w: invalid native effort counter", workflows.ErrActionIntegrity)
+				}
+			}
+			outputs := map[string]any{"usage": usage}
+			if raw, exists := frame.Data["cost_usd"]; exists {
+				value, ok := raw.(float64)
+				if !ok || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+					return result, fmt.Errorf("%w: invalid native effort cost", workflows.ErrActionIntegrity)
+				}
+				outputs["cost_usd"] = value
+			}
+			if managed != nil {
+				if err := managed.complete(outputs); err != nil {
+					return result, fmt.Errorf("%w: %v", workflows.ErrActionIntegrity, err)
+				}
+				if len(knownTerminal) == 1 {
+					accounting := workflows.SessionResult{Status: workflows.RunStatusSucceeded, SessionID: frame.SessionID, ProviderStatus: "success", ProviderVersion: result.ProviderVersion, Outputs: outputs}
+					if err := knownTerminal[0](accounting); err != nil {
+						return result, err
+					}
+				}
+			}
+			effortTerminal = true
+			result.Outputs = outputs
 		case "hello":
 			return result, fmt.Errorf("duplicate bridge negotiation")
 		case "broker_model_identity":
@@ -350,8 +439,18 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 			stateMu.Unlock()
 		case "result":
 			var integrityErr error
+			if frame.ErrorClass != "" {
+				if !high || frame.Status != workflows.RunStatusFailed || (frame.ErrorClass != "action_integrity" && frame.ErrorClass != "authentication") {
+					return result, fmt.Errorf("%w: invalid bridge failure classification", workflows.ErrActionIntegrity)
+				}
+				if frame.ErrorClass == "action_integrity" {
+					integrityErr = fmt.Errorf("%w: native effort control integrity failed", workflows.ErrActionIntegrity)
+				} else {
+					integrityErr = fmt.Errorf("native effort original authentication failed")
+				}
+			}
 			if managed != nil {
-				integrityErr = managed.complete(frame.Outputs)
+				integrityErr = errors.Join(integrityErr, managed.complete(frame.Outputs))
 			}
 			stateMu.Lock()
 			remaining := len(pending) + len(nativeWork)
@@ -384,6 +483,13 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 				}
 			}
 			if failed {
+				if effortTerminal {
+					if result.Outputs == nil {
+						result.Outputs = map[string]any{}
+					}
+					result.Outputs["usage"], result.Outputs["cost_usd"] = partial["usage"], partial["cost_usd"]
+					result.Outputs["usage_incomplete"] = true
+				}
 				if managed != nil {
 					if result.Outputs == nil {
 						result.Outputs = map[string]any{}
@@ -397,12 +503,18 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 				}
 				return result, errors.Join(fmt.Errorf("provider failed: %s", frame.Error), integrityErr)
 			}
-			if managed != nil && len(knownTerminal) == 1 {
+			if managed != nil && !effortTerminal && len(knownTerminal) == 1 {
 				// A real terminal's known charge survives a later EOF, cleanup or
 				// cancellation failure. This callback grants no settlement authority.
 				if err := knownTerminal[0](result); err != nil {
 					return result, err
 				}
+			}
+			if high {
+				if !effortReady || !effortStop || result.SessionID == "" {
+					return result, fmt.Errorf("%w: native effort terminal lacks applied observations", workflows.ErrActionIntegrity)
+				}
+				result.TaskEffort = &workflows.NativeTaskEffortEvidence{Profile: workflows.ClaudeNativeHighProfile, Model: workflows.ClaudeNativeHighModel, Requested: "high", Applied: "high"}
 			}
 		case "usage":
 			if result.Outputs == nil {

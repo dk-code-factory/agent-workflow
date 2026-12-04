@@ -33,6 +33,7 @@ type DispatchPurePlanEvidence struct {
 type DispatchOccurrenceControls struct {
 	Model          string                `json:"model"`
 	Effort         string                `json:"effort"`
+	EffortProfile  string                `json:"effort_profile,omitempty"`
 	NativeTools    []string              `json:"native_tools"`
 	BrokerGrants   []workflows.ToolGrant `json:"broker_grants"`
 	Turns          int                   `json:"turns"`
@@ -81,7 +82,7 @@ func dispatchPurePlanProjection(i DispatchSessionIntent, request clirunner.PlanA
 		e := &p.Occurrences[n]
 		e.Reason, e.DefinitionSHA256, e.DefinitionDigest, e.ControlsDigest = o.Reason, o.DefinitionSHA256, o.DefinitionDigest, o.ControlsDigest
 		if o.Status == "admitted" {
-			e.EffectiveControls = &DispatchOccurrenceControls{Model: o.Model, Effort: o.Effort, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
+			e.EffectiveControls = &DispatchOccurrenceControls{Model: o.Model, Effort: o.Effort, EffortProfile: o.EffortProfile, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
 		}
 	}
 	return p, nil
