@@ -356,16 +356,19 @@ func decodeCheckpoint(b, p []byte, generation int64, owner string) (*Run, Snapsh
 func decodeNativePlanCheckpoint(b, p []byte, generation int64, owner string, inspectBound bool) (*Run, Snapshot, error) {
 	var snap Snapshot
 	r := Run{Generation: generation, Owner: owner}
-	if err := decodeRunRecord(b, &r); err != nil {
+	hasOwner, err := decodeRunRecordWithOwnerMarker(b, &r)
+	if err != nil {
 		return nil, snap, err
 	}
 	decoded := nativeCheckpointSnapshotDecoder{snapshot: &snap, raw: p}
 	if err := decodeJSONWithNumbers(p, &decoded); err != nil {
 		return nil, snap, err
 	}
-	if nativePlanJSONField(b, "native_plan_owner") || nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
+	// The initial decoder inspected these same owned bytes. Reuse only its
+	// marker presence within this call; every fresh checkpoint classifies anew.
+	if hasOwner || nativePlanJSONField(b, "native_plan_sha") || nativePlanJSONField(p, "native_plan") || snap.Version == nativePlanSnapshotVersion {
 		retained := nativePlanRunRecord{nativePlanRunJSON: nativePlanRunJSON(r)}
-		if !nativePlanJSONField(b, "native_plan_owner") || nativePlanStrictJSON(b, &retained) != nil || (!decoded.strict.matches(p) && nativePlanStrictJSONDepth(p, &snap, 128) != nil) || r.NativePlanSHA == "" || snap.NativePlan == nil {
+		if !hasOwner || nativePlanStrictJSON(b, &retained) != nil || (!decoded.strict.matches(p) && nativePlanStrictJSONDepth(p, &snap, 128) != nil) || r.NativePlanSHA == "" || snap.NativePlan == nil {
 			return nil, snap, nativePlanInvalid()
 		}
 		r = Run(retained.nativePlanRunJSON)

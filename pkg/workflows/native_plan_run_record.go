@@ -19,14 +19,20 @@ func marshalRunRecord(run *Run) ([]byte, error) {
 }
 
 func decodeRunRecord(raw []byte, run *Run) error {
-	if !nativePlanJSONField(raw, "native_plan_owner") {
-		return decodeJSONWithNumbers(raw, run)
+	_, err := decodeRunRecordWithOwnerMarker(raw, run)
+	return err
+}
+
+func decodeRunRecordWithOwnerMarker(raw []byte, run *Run) (bool, error) {
+	hasOwner := nativePlanJSONField(raw, "native_plan_owner")
+	if !hasOwner {
+		return false, decodeJSONWithNumbers(raw, run)
 	}
 	record := nativePlanRunRecord{nativePlanRunJSON: nativePlanRunJSON(*run)}
 	if err := decodeJSONWithNumbers(raw, &record); err != nil {
-		return err
+		return true, err
 	}
 	*run = Run(record.nativePlanRunJSON)
 	run.Owner = record.Owner
-	return nil
+	return true, nil
 }
