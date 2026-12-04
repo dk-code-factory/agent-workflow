@@ -214,7 +214,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return encode(result)
 	}
 	if verb == "backup" || verb == "restore" || verb == "bundle" {
-		result, err := databaseMaintenance(ctx, dir, verb, id)
+		result, err := databaseMaintenance(ctx, dir, verb, id, *configPath)
 		if err != nil {
 			return err
 		}
@@ -445,7 +445,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		if err = ensureController(ctx, controller.NewClient(dir), root, path, *parallel, stderr); err != nil {
 			return err
 		}
-		return serveMCP(ctx, dir, stdout)
+		return serveMCP(ctx, dir, stdout, path)
 	}
 	if verb == "run" && *foreground {
 		store, err := workflows.OpenSQLite(dir)
