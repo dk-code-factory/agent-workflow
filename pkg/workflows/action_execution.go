@@ -100,7 +100,7 @@ func (a *registeredAction) validateResult(ctx context.Context, r ActionAttempt) 
 	return a.validate(ctx, r.Context, r.Input, r.Bindings, r.Result)
 }
 
-func (e *Executor) validateRetainedAction(ctx context.Context, r ActionAttempt) error {
+func (e *Executor) validateRetainedActionInput(r ActionAttempt) error {
 	a := e.applicationActions[r.Contract.Name]
 	if a == nil || actionHash(a.contract) != actionHash(r.Contract) {
 		return fmt.Errorf("implementation/schema/effect contract changed for action/%s", r.Contract.Name)
@@ -111,6 +111,14 @@ func (e *Executor) validateRetainedAction(ctx context.Context, r ActionAttempt) 
 	if err := validateActionJSON(r.Input, a.input); err != nil {
 		return fmt.Errorf("input schema: %w", err)
 	}
+	return nil
+}
+
+func (e *Executor) validateRetainedAction(ctx context.Context, r ActionAttempt) error {
+	if err := e.validateRetainedActionInput(r); err != nil {
+		return err
+	}
+	a := e.applicationActions[r.Contract.Name]
 	bindings, err := a.bindings(ctx, r.Context, r.Input)
 	if err != nil {
 		return fmt.Errorf("capture current bindings: %w", err)
@@ -155,6 +163,11 @@ func (e *Executor) validateActionRecovery(ctx context.Context, run string, snap 
 	latest := map[string]ActionAttempt{}
 	for _, r := range records {
 		latest[r.Context.OperationKey] = r
+	}
+	for _, r := range latest {
+		if a := e.applicationActions[r.Contract.Name]; a != nil && a.revalidation != nil && r.State == "completed" {
+			return e.validateContainerRevalidationFamily(ctx, run, records)
+		}
 	}
 	for _, r := range latest {
 		if err := e.validateRetainedAction(ctx, r); err != nil {

@@ -467,7 +467,7 @@ func (e *Executor) launchOptions(ctx context.Context, p *ContainerImplementation
 		return runtimeexec.LaunchOptions{}, err
 	}
 	service, _ := ctx.Value(taskStateServiceKey{}).(*taskStateService)
-	if service == nil {
+	if service == nil && ctx.Value(containerRevalidationLaunchKey{}) == nil {
 		if scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope); scope != nil {
 			service = scope.taskState
 		}
@@ -486,7 +486,23 @@ func containerWorkingDirectory(dir string) string {
 func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []string, streams containerapi.Streams, slots chan struct{}) (code int, queueTime int64, returned error) {
 	scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope)
 	queued := time.Now()
-	if scope != nil {
+	credit, _ := ctx.Value(containerRevalidationLaunchKey{}).(*containerRevalidationLaunch)
+	if credit != nil {
+		defer func() {
+			if returned != nil {
+				credit.permit.cancel()
+			}
+			credit.unlock()
+		}()
+		if !isDockerStep(step) || step.ContainerImplementation != credit.permit.descriptor.implementation {
+			return -1, 0, fmt.Errorf("invalid container validation launch credit")
+		}
+		if credit.permit.parentBundle != nil {
+			if err := invocationStore(e.Store).VerifyHelperBundle(credit.permit.parentBundle); err != nil {
+				return -1, 0, err
+			}
+		}
+	} else if scope != nil {
 		if scope.failed != nil {
 			return -1, 0, scope.failed
 		}
@@ -534,8 +550,17 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 		if err != nil {
 			return -1, queueTime, err
 		}
+		if credit != nil {
+			credit.unlock()
+		}
 		defer func() { returned = errors.Join(returned, session.Close()) }()
 		code, err = session.Run(ctx, streams)
+		if credit != nil {
+			if err != nil || code == 125 {
+				credit.permit.cancel()
+			}
+			return code, queueTime, err
+		}
 	} else {
 		if scope == nil {
 			return -1, queueTime, fmt.Errorf("shared container scope unavailable")
