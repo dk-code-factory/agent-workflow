@@ -13,9 +13,46 @@ import (
 // foreach calls remain outside the native structural subset.
 const initialJobIteration = 1
 
-func reusableChildID(parent, job string, iteration int) string {
+func legacyReusableChildID(parent, job string, iteration int) string {
 	hash := sha256.Sum256([]byte(parent + "/" + job + fmt.Sprint(iteration)))
 	return hex.EncodeToString(hash[:16])
+}
+
+func reusableChildID(parent, job string, iteration int) string {
+	// Keep the unique static-call IDs used by retained native plan families.
+	// Repeated iterations need a delimiter to distinguish a/11 from a1/1.
+	if iteration == initialJobIteration {
+		return legacyReusableChildID(parent, job, iteration)
+	}
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", parent, job, iteration)))
+	return hex.EncodeToString(hash[:16])
+}
+
+// Old repeated children remain reusable only when their retained call edge
+// proves the intended invocation. A collided record for another edge is absent
+// from this invocation; an unqualified old record cannot authorize replay.
+func loadReusableChild(ctx context.Context, journal Journal, parent, job string, iteration int) (*Run, Snapshot, error) {
+	id := reusableChildID(parent, job, iteration)
+	run, snap, err := journal.Load(ctx, id)
+	legacy := false
+	if errors.Is(err, sql.ErrNoRows) && iteration != initialJobIteration {
+		id, legacy = legacyReusableChildID(parent, job, iteration), true
+		run, snap, err = journal.Load(ctx, id)
+	}
+	if err != nil {
+		return nil, Snapshot{}, err
+	}
+	edge := reusableInvocation{ParentRunID: parent, JobID: job, Iteration: iteration}
+	if snap.ReusableInvocation != nil && *snap.ReusableInvocation != edge {
+		if legacy {
+			return nil, Snapshot{}, sql.ErrNoRows
+		}
+		return nil, Snapshot{}, fmt.Errorf("%w: reusable child invocation changed", ErrActionIntegrity)
+	}
+	if run.ID != id || iteration != initialJobIteration && snap.ReusableInvocation == nil {
+		return nil, Snapshot{}, fmt.Errorf("%w: reusable child invocation missing", ErrActionIntegrity)
+	}
+	return run, snap, nil
 }
 
 // inputRepeatLimit reads the admitted bound without reevaluating expressions.
@@ -218,7 +255,7 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 			}
 			if limit == 0 {
 				// No pin is valid only when the job admitted no physical child.
-				_, _, err := journal.Load(ctx, reusableChildID(run.ID, jobID, 1))
+				_, _, err := loadReusableChild(ctx, journal, run.ID, jobID, 1)
 				if err == nil {
 					return false, fmt.Errorf("%w: suspended repeat bound missing for %s", ErrActionIntegrity, jobID)
 				}
@@ -228,15 +265,14 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 				continue
 			}
 			for number := 1; number <= limit; number++ {
-				id := reusableChildID(run.ID, jobID, number)
-				_, _, err := journal.Load(ctx, id)
+				physical, _, err := loadReusableChild(ctx, journal, run.ID, jobID, number)
 				if errors.Is(err, sql.ErrNoRows) {
 					break
 				}
 				if err != nil {
 					return false, err
 				}
-				safe, err := visit(id)
+				safe, err := visit(physical.ID)
 				if err != nil || !safe {
 					return false, err
 				}
@@ -280,14 +316,27 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 				if len(iterations) == 0 {
 					iterations = []JobIteration{{Number: 1, Status: result.Status}}
 				}
-				if result.ChildRunID != "" && result.ChildRunID != reusableChildID(run.ID, jobID, iterations[len(iterations)-1].Number) {
-					return false, fmt.Errorf("%w: suspended reusable child changed", ErrActionIntegrity)
+				if result.ChildRunID != "" {
+					last, _, err := loadReusableChild(ctx, journal, run.ID, jobID, iterations[len(iterations)-1].Number)
+					if err != nil {
+						return false, err
+					}
+					if result.ChildRunID != last.ID {
+						return false, fmt.Errorf("%w: suspended reusable child changed", ErrActionIntegrity)
+					}
 				}
 				for _, iteration := range iterations {
 					if iteration.Status == RunStatusSkipped {
 						continue
 					}
-					safe, err := visit(reusableChildID(run.ID, jobID, iteration.Number))
+					physical, _, err := loadReusableChild(ctx, journal, run.ID, jobID, iteration.Number)
+					if errors.Is(err, sql.ErrNoRows) {
+						return false, nil
+					}
+					if err != nil {
+						return false, err
+					}
+					safe, err := visit(physical.ID)
 					if err != nil || !safe {
 						return false, err
 					}

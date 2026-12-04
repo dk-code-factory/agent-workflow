@@ -560,6 +560,10 @@ Arguments must render to strings; use interpolation such as
 and then contains the previous status, outputs, and steps. Repeat conditions can
 also inspect `iteration.outputs` and `iteration.status`. Reusable workflow jobs
 can repeat. The engine retains all attempt history and fails on exhaustion.
+Reusable child IDs distinguish the job name from its iteration. Recovery accepts
+older repeated-child IDs only with a matching retained call edge. A retained
+child pins its workflow and supplied inputs; changed inputs from an upstream
+retry stop with an integrity error before cached outputs or effects are reused.
 `max-attempts` accepts a literal integer or a whole expression resolving to an
 integer from 1–100, such as `${{ inputs.cycles }}`. The resolved limit is pinned
 before dispatch and reused during recovery. Conditions support short-circuit
