@@ -488,8 +488,8 @@ func TestBuildRollbackPreservesConcurrentOutput(t *testing.T) {
 	files := map[string]file{"nested": {mode: fs.ModeDir | 0755}, "nested/payload": {data: []byte("owned"), mode: 0644}}
 	disk := authoringIO()
 	create := disk.create
-	disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
-		f, err := create(name, mode)
+	disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+		f, err := create(view, name, mode)
 		if err != nil {
 			return f, err
 		}
@@ -529,8 +529,8 @@ func TestBuildMetadataNeverFollowsReplacedOutput(t *testing.T) {
 			files := map[string]file{"nested": {mode: fs.ModeDir | 0755}, "nested/payload": {data: []byte("owned"), mode: 0644}}
 			disk := authoringIO()
 			create := disk.create
-			disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
-				f, err := create(name, mode)
+			disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+				f, err := create(view, name, mode)
 				if err != nil {
 					return f, err
 				}

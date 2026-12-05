@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -27,17 +28,21 @@ type authorFile interface {
 }
 
 type authorIO struct {
-	create func(string, fs.FileMode) (authorFile, error)
-	rename func(string, string) error
+	create func(*os.Root, string, fs.FileMode) (authorFile, error)
+	rename func(*os.Root, string, string) error
 	load   func(string) (*Descriptor, *collector, error)
 }
 
 func authoringIO() authorIO {
 	return authorIO{
-		create: func(name string, mode fs.FileMode) (authorFile, error) {
-			return os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		create: func(root *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+			relative, err := filepath.Rel(root.Name(), name)
+			if err != nil {
+				return nil, err
+			}
+			return root.OpenFile(relative, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		},
-		rename: os.Rename,
+		rename: func(root *os.Root, old, new string) error { return root.Rename(old, new) },
 		load:   loadCaptured,
 	}
 }
@@ -82,7 +87,7 @@ func initProject(directory, name, engineVersion, workflow string, disk authorIO)
 		return err
 	}
 	files[DescriptorFile] = file{data: data, mode: 0644}
-	if err = validateProjectFiles(filepath.Dir(directory), files, disk); err != nil {
+	if err = validateProjectFiles(files, disk); err != nil {
 		return err
 	}
 	// Mkdir reserves the destination without replacing an existing empty directory.
@@ -93,7 +98,15 @@ func initProject(directory, name, engineVersion, workflow string, disk authorIO)
 	if err != nil {
 		return err
 	}
-	if _, err = disk.writeFiles(directory, files); err != nil {
+	view, err := os.OpenRoot(directory)
+	if err != nil {
+		return err
+	}
+	defer view.Close()
+	if info, err := view.Stat("."); err != nil || !os.SameFile(reserved, info) {
+		return errors.Join(err, fmt.Errorf("project directory changed identity"))
+	}
+	if _, err = disk.writeFiles(view, files); err != nil {
 		return errors.Join(err, rollbackPaths([]createdPath{{directory, reserved}}))
 	}
 	return nil
@@ -109,13 +122,25 @@ func addSkill(root, name, workflow string, disk authorIO) (err error) {
 	if !identity.MatchString(name) {
 		return fmt.Errorf("invalid skill name %q", name)
 	}
-	// Serialize authoring commands with an exclusive project lock.
-	lock, err := os.OpenFile(filepath.Join(root, ".plugin-author.lock"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	view, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer view.Close()
+	// Keep lock creation, sources, descriptor replacement and rollback on the
+	// same opened project even if its pathname is replaced concurrently.
+	lock, err := view.OpenFile(".plugin-author.lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("plugin authoring lock: %w", err)
 	}
-	lock.Close()
-	defer os.Remove(filepath.Join(root, ".plugin-author.lock"))
+	lockInfo, err := lock.Stat()
+	_ = lock.Close()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, rollbackRootPaths(view, []createdPath{{".plugin-author.lock", lockInfo}}))
+	}()
 	d, captured, err := disk.load(root)
 	if err != nil {
 		return err
@@ -155,17 +180,22 @@ func addSkill(root, name, workflow string, disk authorIO) (err error) {
 		combined[name] = source
 	}
 	combined[DescriptorFile] = file{data: data, mode: 0644}
-	if err = validateProjectFiles(root, combined, authoringIO()); err != nil {
+	if err = validateProjectFiles(combined, authoringIO()); err != nil {
 		return err
 	}
 	// Prepare the updated descriptor before writing new sources, then rename it
 	// atomically only after all exclusive file creations succeed.
-	tmp, err := os.CreateTemp(root, ".plugin-descriptor-")
+	tmpName := ".plugin-descriptor-" + rand.Text()
+	tmp, err := view.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	tmpInfo, err := tmp.Stat()
+	if err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	defer func() { err = errors.Join(err, rollbackRootPaths(view, []createdPath{{tmpName, tmpInfo}})) }()
 	if _, err = tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -173,7 +203,7 @@ func addSkill(root, name, workflow string, disk authorIO) (err error) {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	rollback, err := disk.writeFiles(root, files)
+	rollback, err := disk.writeFiles(view, files)
 	if err != nil {
 		return err
 	}
@@ -182,20 +212,23 @@ func addSkill(root, name, workflow string, disk authorIO) (err error) {
 			err = errors.Join(err, rollback())
 		}
 	}()
-	latest, err := os.ReadFile(filepath.Join(root, DescriptorFile))
+	latest, err := view.ReadFile(DescriptorFile)
 	if err != nil {
 		return err
 	}
 	if string(original) != string(latest) {
 		return fmt.Errorf("%s changed during import; descriptor update refused", DescriptorFile)
 	}
-	return disk.rename(tmpName, filepath.Join(root, DescriptorFile))
+	if err := checkRootIdentity(view); err != nil {
+		return err
+	}
+	return disk.rename(view, tmpName, DescriptorFile)
 }
 
 // validateProjectFiles validates only the supplied declared files in a private
 // directory. Cleanup reopens owned read-only directories before removing them.
-func validateProjectFiles(parent string, files map[string]file, disk authorIO) (err error) {
-	stage, err := os.MkdirTemp(parent, ".plugin-validate-")
+func validateProjectFiles(files map[string]file, disk authorIO) (err error) {
+	stage, err := os.MkdirTemp("", ".plugin-validate-")
 	if err != nil {
 		return err
 	}
@@ -204,7 +237,12 @@ func validateProjectFiles(parent string, files map[string]file, disk authorIO) (
 		return err
 	}
 	defer func() { err = errors.Join(err, rollbackPaths([]createdPath{{stage, info}})) }()
-	cleanup, err := disk.writeFiles(stage, files)
+	view, err := os.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer view.Close()
+	cleanup, err := disk.writeFiles(view, files)
 	if err != nil {
 		return err
 	}
@@ -373,18 +411,18 @@ func rollbackPaths(created []createdPath) error {
 	return nil
 }
 
-func createParents(root, name string, created *[]createdPath) error {
-	parent := root
+func createParents(root *os.Root, name string, created *[]createdPath) error {
+	parent := "."
 	for _, part := range strings.Split(path.Dir(name), "/") {
 		if part == "." {
 			continue
 		}
 		parent = filepath.Join(parent, part)
-		err := os.Mkdir(parent, 0755)
+		err := root.Mkdir(parent, 0755)
 		if err != nil && !os.IsExist(err) {
 			return err
 		}
-		info, statErr := os.Lstat(parent)
+		info, statErr := root.Lstat(parent)
 		if statErr != nil {
 			return statErr
 		}
@@ -398,15 +436,15 @@ func createParents(root, name string, created *[]createdPath) error {
 	return nil
 }
 
-func setDirectoryMode(entry createdPath, mode fs.FileMode) error {
-	current, err := os.Lstat(entry.name)
+func setDirectoryMode(root *os.Root, entry createdPath, mode fs.FileMode) error {
+	current, err := root.Lstat(entry.name)
 	if err != nil {
 		return err
 	}
 	if !current.IsDir() || !os.SameFile(entry.info, current) {
 		return fmt.Errorf("%s changed identity; directory permissions retained", entry.name)
 	}
-	directory, err := os.Open(entry.name)
+	directory, err := openSourceFile(root, entry.name)
 	if err != nil {
 		return err
 	}
@@ -420,7 +458,7 @@ func setDirectoryMode(entry createdPath, mode fs.FileMode) error {
 	return errors.Join(err, directory.Close())
 }
 
-func (disk authorIO) writeFiles(root string, files map[string]file) (undo func() error, err error) {
+func (disk authorIO) writeFiles(root *os.Root, files map[string]file) (undo func() error, err error) {
 	var created []createdPath
 	var directories []struct {
 		entry createdPath
@@ -431,11 +469,11 @@ func (disk authorIO) writeFiles(root string, files map[string]file) (undo func()
 		// Finalized read-only directories must be writable before owned children
 		// can be removed. Existing or replacement directories are never chmodded.
 		for _, directory := range directories {
-			if err := setDirectoryMode(directory.entry, directory.mode|0700); err != nil && !os.IsNotExist(err) {
+			if err := setDirectoryMode(root, directory.entry, directory.mode|0700); err != nil && !os.IsNotExist(err) {
 				failures = append(failures, err)
 			}
 		}
-		return errors.Join(append(failures, rollbackPaths(created))...)
+		return errors.Join(append(failures, rollbackRootPaths(root, created))...)
 	}
 	defer func() {
 		if err != nil {
@@ -448,18 +486,18 @@ func (disk authorIO) writeFiles(root string, files map[string]file) (undo func()
 	}
 	sort.Strings(names)
 	for _, p := range names {
-		if err := checkNewPath(root, p); err != nil {
+		if err := checkNewRootPath(root, p); err != nil {
 			return undo, err
 		}
-		target := filepath.Join(root, filepath.FromSlash(p))
+		target := filepath.FromSlash(p)
 		if err := createParents(root, p, &created); err != nil {
 			return undo, err
 		}
 		if files[p].mode.IsDir() {
-			if err := os.Mkdir(target, files[p].mode.Perm()|0700); err != nil {
+			if err := root.Mkdir(target, files[p].mode.Perm()|0700); err != nil {
 				return undo, err
 			}
-			info, err := os.Lstat(target)
+			info, err := root.Lstat(target)
 			if err != nil {
 				return undo, err
 			}
@@ -470,7 +508,7 @@ func (disk authorIO) writeFiles(root string, files map[string]file) (undo func()
 			}{createdPath{target, info}, files[p].mode.Perm()})
 			continue
 		}
-		f, err := disk.create(target, files[p].mode)
+		f, err := disk.create(root, filepath.Join(root.Name(), target), files[p].mode)
 		if err != nil {
 			return undo, err
 		}
@@ -495,11 +533,11 @@ func (disk authorIO) writeFiles(root string, files map[string]file) (undo func()
 	// Populate every child before applying declared permissions. Finalize deepest
 	// directories first while their parents are still writable and searchable.
 	for i := len(directories) - 1; i >= 0; i-- {
-		if err := setDirectoryMode(directories[i].entry, directories[i].mode); err != nil {
+		if err := setDirectoryMode(root, directories[i].entry, directories[i].mode); err != nil {
 			return undo, err
 		}
 	}
-	return undo, nil
+	return undo, checkRootIdentity(root)
 }
 func skillText(name string) []byte {
 	return []byte("---\nname: " + name + "\ndescription: Run the " + name + " workflow against the target workspace.\n---\n\nRun the bound workflow with inputs declared in its workflow_call contract.\nKeep runtime permissions and credentials in the target workspace's agents.yml.\n")
@@ -576,3 +614,65 @@ workspace's agents.yml. config/ contains examples only and is never installed as
 authority. Host selection (codex/claude) is independent from execution provider.
 Scaffolding does not install dependencies, contact services or start a provider.
 `
+
+func checkNewRootPath(root *os.Root, name string) error {
+	p := "."
+	for _, part := range strings.Split(name, "/") {
+		p = filepath.Join(p, part)
+		info, err := root.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s: destination symlink is unsupported", p)
+		}
+		if p == filepath.FromSlash(name) || !info.IsDir() {
+			return fmt.Errorf("%s: destination already exists", p)
+		}
+	}
+	return nil
+}
+
+func rollbackRootPaths(root *os.Root, created []createdPath) error {
+	var failures []error
+	for i := len(created) - 1; i >= 0; i-- {
+		entry := created[i]
+		current, err := root.Lstat(entry.name)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if !os.SameFile(entry.info, current) {
+			failures = append(failures, fmt.Errorf("%s changed identity; retained during rollback", entry.name))
+			continue
+		}
+		if err := root.Remove(entry.name); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if len(failures) != 0 {
+		return fmt.Errorf("rollback newly created paths: %w", errors.Join(failures...))
+	}
+	return nil
+}
+
+func checkRootIdentity(root *os.Root) error {
+	owned, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(root.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(owned, current) {
+		return fmt.Errorf("%s changed identity; project retained for inspection", root.Name())
+	}
+	return nil
+}

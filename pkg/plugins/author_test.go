@@ -510,12 +510,12 @@ func TestPluginInitWriteAndCreateFailuresLeaveNoPartialProject(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "demo")
 			disk := authoringIO()
 			create := disk.create
-			disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
+			disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
 				final := strings.HasPrefix(name, root+string(filepath.Separator)) && filepath.Base(name) == "SKILL.md"
 				if final && failure == "create" {
 					return nil, errors.New("injected create failure")
 				}
-				f, err := create(name, mode)
+				f, err := create(view, name, mode)
 				if err != nil || !final {
 					return f, err
 				}
@@ -555,10 +555,10 @@ func TestPluginAddSkillWriteCloseAndDescriptorFailuresRollback(t *testing.T) {
 			disk := authoringIO()
 			create := disk.create
 			if failure == "descriptor" {
-				disk.rename = func(_, _ string) error { return errors.New("injected descriptor failure") }
+				disk.rename = func(_ *os.Root, _, _ string) error { return errors.New("injected descriptor failure") }
 			} else {
-				disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
-					f, err := create(name, mode)
+				disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+					f, err := create(view, name, mode)
 					if err != nil || filepath.Base(name) != "SKILL.md" {
 						return f, err
 					}
@@ -605,8 +605,8 @@ func TestPluginRollbackPreservesConcurrentUnrelatedFiles(t *testing.T) {
 	before, _ := os.ReadFile(filepath.Join(root, DescriptorFile))
 	disk := authoringIO()
 	create := disk.create
-	disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
-		f, err := create(name, mode)
+	disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+		f, err := create(view, name, mode)
 		if err != nil || filepath.Base(name) != "SKILL.md" {
 			return f, err
 		}
@@ -716,7 +716,7 @@ func TestPluginValidationPreservesReplacedStage(t *testing.T) {
 	create := disk.create
 	var stage string
 	var replacement fs.FileInfo
-	disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
+	disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
 		if stage == "" {
 			// The first scaffold file is README.md in the private stage root.
 			stage = filepath.Dir(name)
@@ -735,7 +735,7 @@ func TestPluginValidationPreservesReplacedStage(t *testing.T) {
 				return nil, err
 			}
 		}
-		return create(name, mode)
+		return create(view, name, mode)
 	}
 	if err := initProject(root, "demo", "0.2.2", "", disk); err == nil || !strings.Contains(err.Error(), "changed identity; retained during rollback") {
 		t.Fatalf("removed or missed replaced stage: %v", err)
@@ -799,7 +799,7 @@ func TestPluginImportReadOnlyHelperDirectory(t *testing.T) {
 	disk := authoringIO()
 	create := disk.create
 	writes := 0
-	disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
+	disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
 		if filepath.Base(name) == "report.py" {
 			parent, err := os.Stat(filepath.Dir(name))
 			if err != nil {
@@ -811,7 +811,7 @@ func TestPluginImportReadOnlyHelperDirectory(t *testing.T) {
 			}
 			writes++
 		}
-		return create(name, mode)
+		return create(view, name, mode)
 	}
 	if err := initProject(root, "demo", "0.2.2", filepath.Join(source, "custom.yaml"), disk); err != nil {
 		t.Fatal(err)
@@ -826,13 +826,78 @@ func TestPluginImportReadOnlyHelperDirectory(t *testing.T) {
 	}
 	// A later descriptor failure must still roll back files inside finalized
 	// read-only directories, preserving the existing project and source tree.
-	disk.rename = func(_, _ string) error { return errors.New("injected descriptor failure") }
+	disk.rename = func(_ *os.Root, _, _ string) error { return errors.New("injected descriptor failure") }
 	if err := addSkill(root, "second", filepath.Join(source, "custom.yaml"), disk); err == nil || !strings.Contains(err.Error(), "injected descriptor failure") {
 		t.Fatalf("missing descriptor failure: %v", err)
 	}
 	for _, name := range []string{"imports/second", "skills/second", "fixtures/second"} {
 		if _, err := os.Lstat(filepath.Join(root, name)); !os.IsNotExist(err) {
 			t.Fatalf("rollback retained %s: %v", name, err)
+		}
+	}
+}
+
+func TestPluginWritesNeverFollowReplacedAncestors(t *testing.T) {
+	for _, operation := range []string{"init", "add-skill", "build"} {
+		for _, replacement := range []string{"parent", "root"} {
+			t.Run(operation+"/"+replacement, func(t *testing.T) {
+				root := filepath.Join(t.TempDir(), "project")
+				outside := t.TempDir()
+				workflow := filepath.Join(t.TempDir(), "workflows", "source.yml")
+				put(t, filepath.Dir(filepath.Dir(workflow)), "workflows/source.yml", exampleWorkflow)
+				put(t, filepath.Dir(filepath.Dir(workflow)), "workflows/agents/task.yaml", exampleAgent)
+				if operation == "add-skill" {
+					if err := Init(root, "demo", "0.2.2", ""); err != nil {
+						t.Fatal(err)
+					}
+				}
+				disk := authoringIO()
+				create := disk.create
+				swapped := false
+				disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+					if !swapped && strings.HasPrefix(name, root+string(filepath.Separator)) && (replacement == "root" || filepath.Dir(name) != root) {
+						swapped = true
+						target := filepath.Dir(name)
+						if replacement == "root" {
+							target = root
+						}
+						if err := os.Rename(target, target+"-owned"); err != nil {
+							return nil, err
+						}
+						if err := os.Symlink(outside, target); err != nil {
+							return nil, err
+						}
+					}
+					f, err := create(view, name, mode)
+					entries, readErr := os.ReadDir(outside)
+					if readErr != nil || len(entries) != 0 {
+						t.Errorf("exclusive create escaped before Write: %v %v", entries, readErr)
+					}
+					return f, err
+				}
+				var err error
+				switch operation {
+				case "init":
+					err = initProject(root, "demo", "0.2.2", "", disk)
+				case "add-skill":
+					err = addSkill(root, "second", workflow, disk)
+				case "build":
+					err = writeDistributionUsing(root, map[string]file{"nested": {mode: fs.ModeDir | 0755}, "nested/payload": {data: []byte("PRIVATE-IMPORTED-BYTES"), mode: 0644}}, disk)
+				}
+				if !swapped || err == nil {
+					t.Fatal("substitution was not rejected", swapped, err)
+				}
+				entries, readErr := os.ReadDir(outside)
+				if readErr != nil || len(entries) != 0 {
+					t.Fatal("write escaped the opened project", entries, readErr)
+				}
+				if replacement == "root" {
+					info, statErr := os.Lstat(root)
+					if statErr != nil || info.Mode()&os.ModeSymlink == 0 {
+						t.Fatal("foreign root replacement was removed", info, statErr)
+					}
+				}
+			})
 		}
 	}
 }
