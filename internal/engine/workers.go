@@ -45,9 +45,6 @@ func WorkerManager(store *workflows.SQLiteStore, root string) *workflows.WorkerM
 		if err = runner.Preflight(ctx, []string{role}); err != nil {
 			return nil, nil, nil, err
 		}
-		for key, value := range runner.SecretValues() {
-			secrets[key] = value
-		}
-		return runner, agent.Tools, secrets, nil
+		return runner, agent.Tools, workflows.MergeRedactionValues(secrets, runner.SecretValues()), nil
 	}}
 }
