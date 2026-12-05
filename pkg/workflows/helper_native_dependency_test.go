@@ -475,6 +475,7 @@ func TestHelperNativeDependencyCurrentOwnership(t *testing.T) {
 						return err
 					}
 				case "native-plan":
+					engine := s.executor.Agents.(*envelopeExecutionEngine)
 					engine.denied = true
 					restore = func() error { engine.denied = false; return nil }
 				}
