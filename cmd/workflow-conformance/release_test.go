@@ -128,11 +128,12 @@ func TestReleaseWorkflowGatesAndSequentialPhases(t *testing.T) {
 	}
 	needs("provider-e2e", "archives", "images")
 	needs("certify", "archives", "images", "provider-e2e")
-	needs("publish", "archives", "images", "provider-e2e", "certify")
+	needs("finalize", "archives", "images", "provider-e2e", "certify")
+	needs("publish", "finalize")
 	if jobs["provider-e2e"].Environment != "pre-release" || jobs["provider-e2e"].Timeout != 120 || jobs["certify"].Environment != "release-certification" {
 		t.Fatal("missing provider/human protection")
 	}
-	if !strings.Contains(jobs["certify"].If, "github.event_name == 'push'") || !strings.Contains(jobs["publish"].If, "github.event_name == 'push'") {
+	if !strings.Contains(jobs["certify"].If, "github.event_name == 'push'") || !strings.Contains(jobs["finalize"].If, "github.event_name == 'push'") || !strings.Contains(jobs["publish"].If, "github.event_name == 'push'") {
 		t.Fatal("PR candidate can reach certification or publication")
 	}
 	condition := jobs["certify"].If
