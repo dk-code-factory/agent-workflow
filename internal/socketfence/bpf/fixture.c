@@ -22,13 +22,16 @@ static long probe_read(void *dst, __u32 n, const void *src) {
 }
 static __u64 current_cgroup_id(void) { return current; }
 int main(int argc, char **argv) {
-    if (argc != 8) return 125;
+    if (argc != 8 && argc != 9) return 125;
     current = strtoull(argv[1], NULL, 10);
     struct kernfs_node kn = { .id = strtoull(argv[2], NULL, 10) };
     struct cgroup cg = { .kn = &kn };
     struct super_block sb = { .s_dev = strtoul(argv[4], NULL, 10) };
     struct inode ino = { .i_ino = strtoull(argv[3], NULL, 10), .i_sb = &sb };
-    struct dentry de = { .d_inode = &ino };
+    struct btrfs_root root = { .anon_dev = argc == 9 ? strtoul(argv[8], NULL, 10) : 0 };
+    struct btrfs_inode bi = { .root = &root, .vfs_inode = ino };
+    if (argc == 9) sb.s_magic = 0x9123683e;
+    struct dentry de = { .d_inode = argc == 9 ? &bi.vfs_inode : &ino };
     struct unix_sock peer = { .sk = { .sk_cgrp_data = { .cgroup = &cg } }, .path = { .dentry = &de } };
     cfg.ready = strtoul(argv[5], NULL, 10);
     if (atoi(argv[7])) peer.path.dentry = NULL;

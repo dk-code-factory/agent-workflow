@@ -6,8 +6,13 @@ typedef unsigned char __u8;
 #define SEC(name) __attribute__((section(name), used))
 #ifndef FENCE_TEST
 #define CORE __attribute__((preserve_access_index))
+#define FIELD_EXISTS(field) __builtin_preserve_field_info(field, 2)
+#define FIELD_OFFSET(field) __builtin_preserve_field_info(field, 0)
 #else
 #define CORE
+#include <stddef.h>
+#define FIELD_EXISTS(field) 1
+#define FIELD_OFFSET(field) offsetof(struct btrfs_inode, vfs_inode)
 #endif
 #define __uint(name, value) int (*name)[value]
 #define __type(name, value) value *name
@@ -17,8 +22,12 @@ struct cgroup { struct kernfs_node *kn; } CORE;
 struct sock_cgroup_data { struct cgroup *cgroup; } CORE;
 struct sock { struct sock_cgroup_data sk_cgrp_data; } CORE;
 struct socket { struct sock *sk; } CORE;
-struct super_block { __u32 s_dev; } CORE;
+struct super_block { __u32 s_dev; unsigned long s_magic; } CORE;
 struct inode { unsigned long i_ino; struct super_block *i_sb; } CORE;
+// Btrfs getattr reports the subvolume anonymous device, not s_dev. CO-RE
+// relocates both the embedded inode offset and module-private field accesses.
+struct btrfs_root { __u32 anon_dev; } CORE;
+struct btrfs_inode { struct btrfs_root *root; struct inode vfs_inode; } CORE;
 struct dentry { struct inode *d_inode; } CORE;
 struct path { struct dentry *dentry; } CORE;
 struct unix_sock { struct sock sk; struct path path; } CORE;
@@ -65,7 +74,17 @@ static __attribute__((always_inline)) inline int check(struct sock *other, int r
     READ(key.inode, ino->i_ino);
     READ(sb, ino->i_sb);
     if (!sb) return -1;
-    READ(key.device, sb->s_dev);
+    unsigned long magic = 0;
+    if (READ(magic, sb->s_magic)) return -1;
+    if (magic == 0x9123683e) { // BTRFS_SUPER_MAGIC
+        if (!FIELD_EXISTS(((struct btrfs_inode *)0)->vfs_inode) ||
+            !FIELD_EXISTS(((struct btrfs_inode *)0)->root) ||
+            !FIELD_EXISTS(((struct btrfs_root *)0)->anon_dev)) return -1;
+        struct btrfs_inode *bi = (void *)((char *)ino - FIELD_OFFSET(((struct btrfs_inode *)0)->vfs_inode));
+        struct btrfs_root *root = 0;
+        if (READ(root, bi->root) || !root) return -1;
+        if (READ(key.device, root->anon_dev)) return -1;
+    } else if (READ(key.device, sb->s_dev)) return -1;
     return lookup(&allowed, &key) ? 0 : -1;
 }
 SEC("lsm/unix_stream_connect")

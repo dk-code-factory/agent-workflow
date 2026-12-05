@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 )
@@ -207,8 +208,12 @@ func Install(identity string, generation uint64, paths []string, authentication 
 		return nil, err
 	}
 	b.State.CgroupID = st.Ino
+	options, err := socketProgramOptions(b.sockets)
+	if err != nil {
+		return nil, err
+	}
 	var objects fenceObjects
-	if err = loadFenceObjects(&objects, nil); err != nil {
+	if err = loadFenceObjects(&objects, options); err != nil {
 		return nil, fmt.Errorf("load socket BPF LSM: %w", err)
 	}
 	defer objects.Close()
@@ -437,4 +442,55 @@ func (b *Boundary) Retire() error {
 		}
 	}
 	return os.Remove(b.State.Pins)
+}
+
+// Module-private Btrfs types are not necessarily in vmlinux BTF. Supply loaded
+// module BTF as an additional relocation target; never load a module implicitly.
+func socketProgramOptions(sockets []*os.File) (*ebpf.CollectionOptions, error) {
+	required := false
+	for _, socket := range sockets {
+		var st unix.Statfs_t
+		if err := unix.Fstatfs(int(socket.Fd()), &st); err != nil {
+			return nil, err
+		}
+		required = required || uint64(st.Type) == unix.BTRFS_SUPER_MAGIC
+	}
+	kernel, err := btf.LoadKernelSpec()
+	if err != nil {
+		return nil, err
+	}
+	options := &ebpf.CollectionOptions{Programs: ebpf.ProgramOptions{KernelTypes: kernel}}
+	targets := []*btf.Spec{kernel}
+	if module, err := btf.LoadKernelModuleSpec("btrfs"); err == nil {
+		options.Programs.ExtraRelocationTargets = []*btf.Spec{module}
+		targets = append(targets, module)
+	}
+	if err := requireBtrfsLayout(required, targets); err != nil {
+		return nil, err
+	}
+	return options, nil
+}
+
+func requireBtrfsLayout(required bool, targets []*btf.Spec) error {
+	if !required {
+		return nil
+	}
+	for _, target := range targets {
+		var inode, root *btf.Struct
+		if target.TypeByName("btrfs_inode", &inode) != nil || target.TypeByName("btrfs_root", &root) != nil {
+			continue
+		}
+		has := func(s *btf.Struct, name string) bool {
+			for _, member := range s.Members {
+				if member.Name == name {
+					return true
+				}
+			}
+			return false
+		}
+		if has(inode, "vfs_inode") && has(inode, "root") && has(root, "anon_dev") {
+			return nil
+		}
+	}
+	return errors.New("enrolled Btrfs sockets require kernel or loaded btrfs module BTF with subvolume identity fields")
 }
