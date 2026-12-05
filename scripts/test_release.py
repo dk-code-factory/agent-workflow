@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import shutil
@@ -423,6 +424,33 @@ class IdentityTests(unittest.TestCase):
             run('gpgconf', '--kill', 'gpg-agent')
 
 class WorkerPackagingTests(unittest.TestCase):
+    def test_ci_fixture_contains_transitive_bridge_modules(self):
+        root = Path(__file__).resolve().parents[1]
+        rules = [line.strip() for line in (root / '.dockerignore').read_text().splitlines()
+                 if line.strip() and not line.lstrip().startswith('#')]
+        copied = {}
+        for line in (root / 'images/worker.Dockerfile').read_text().splitlines():
+            if not line.startswith('COPY '):
+                continue
+            words = shlex.split(line, comments=True)
+            if len(words) == 3 and words[0] == 'COPY' and words[2].startswith('/opt/agent-workflow/bridge/'):
+                copied[Path(words[2]).name] = root / words[1]
+        pending = ['bridge.mjs']
+        visited = set()
+        while pending:
+            name = pending.pop()
+            if name in visited:
+                continue
+            visited.add(name)
+            self.assertIn(name, copied, 'bridge import missing from the CI fixture: ' + name)
+            source = copied[name]
+            excluded = True
+            for rule in rules:
+                if fnmatch.fnmatchcase(source.relative_to(root).as_posix(), rule.lstrip('!').rstrip('/')):
+                    excluded = not rule.startswith('!')
+            self.assertFalse(excluded, 'bridge module excluded from build context: ' + name)
+            pending.extend(re.findall(r"from\s+['\"]\./([^'\"]+)['\"]", source.read_text()))
+
     def test_npm_archive_integrity_rejects_modified_and_unpinned_inputs(self):
         import base64
         root = Path(__file__).resolve().parents[1]

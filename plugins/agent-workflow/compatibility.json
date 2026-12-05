@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "engine_version": "0.2.16",
+  "engine_version": "0.2.17",
   "codex_versions": ["0.172.0"],
   "python_minimum": "3.11",
   "repository": "dk-code-factory/agent-workflow",
