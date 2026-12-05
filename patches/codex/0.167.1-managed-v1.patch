@@ -16609,10 +16609,10 @@ index 8724766..882ef77 100644
              session_id: child_thread.session.session_id(),
 diff --git a/codex-rs/core/src/agent_workflow_journal.rs b/codex-rs/core/src/agent_workflow_journal.rs
 new file mode 100644
-index 0000000..f2f1ae0
+index 0000000..e07f0f4
 --- /dev/null
 +++ b/codex-rs/core/src/agent_workflow_journal.rs
-@@ -0,0 +1,1238 @@
+@@ -0,0 +1,1298 @@
 +//! Durable broker recovery records. Native normalized history is never a receipt.
 +//!
 +//! Journal I/O is synchronous within its owning model or control operation.
@@ -16628,6 +16628,7 @@ index 0000000..f2f1ae0
 +use codex_protocol::models::ResponseItem;
 +use codex_protocol::protocol::AgentWorkflowParkedBatch;
 +use codex_protocol::protocol::AgentWorkflowPolicy;
++use codex_protocol::tool_name::ToolName;
 +use serde::Deserialize;
 +use serde::Serialize;
 +use std::collections::BTreeMap;
@@ -16770,7 +16771,7 @@ index 0000000..f2f1ae0
 +                .filter(|item| {
 +                    matches!(item,
 +                ResponseItem::FunctionCall { call_id, name, namespace, arguments, .. }
-+                if call_id == &call.id && name == &call.tool && namespace.is_none()
++                if call_id == &call.id && name == &call.tool && ToolName::new(namespace.clone(), name).is_default_namespace()
 +                    && arguments == &call.arguments)
 +                })
 +                .count();
@@ -17098,7 +17099,7 @@ index 0000000..f2f1ae0
 +                ..
 +            } = item
 +                && witness.batch.call_ids.contains(call_id)
-+                && (namespace.is_some()
++                && (!ToolName::new(namespace.clone(), name).is_default_namespace()
 +                    || !policy.broker_tools.contains(name)
 +                    || calls
 +                        .insert(
@@ -17215,7 +17216,7 @@ index 0000000..f2f1ae0
 +                    arguments,
 +                    ..
 +                } = &envelope.item
-+                && (namespace.is_some()
++                && (!ToolName::new(namespace.clone(), name).is_default_namespace()
 +                    || actual_calls
 +                        .insert(
 +                            call_id.clone(),
@@ -17477,7 +17478,66 @@ index 0000000..f2f1ae0
 +    }
 +
 +    #[test]
-+    fn raw_calls_require_original_ids_and_exact_argument_bytes() {
++    fn raw_calls_require_original_identity_arguments_and_default_namespace() {
++        use codex_history::RolloutItem;
++        use codex_protocol::protocol::AgentWorkflowModelWitness;
++        for namespace in [
++            None,
++            Some(""),
++            Some("functions"),
++            Some("foreign"),
++            Some("Functions"),
++        ] {
++            let mut journal = record();
++            journal.identity.thread_id = codex_protocol::ThreadId::new().to_string();
++            let mut call = raw_call();
++            if let ResponseItem::FunctionCall {
++                namespace: value, ..
++            } = &mut call
++            {
++                *value = namespace.map(str::to_owned);
++            }
++            let allowed =
++                ToolName::new(namespace.map(str::to_owned), "broker").is_default_namespace();
++            assert_eq!(
++                journal.validate_raw_calls(&[call.clone()]).is_ok(),
++                allowed,
++                "{namespace:?}"
++            );
++            let mut raw = raw_witness(&journal);
++            raw.responses[0] = call.clone();
++            if let RolloutItem::ResponseItem(envelope) = &mut raw.items[1] {
++                envelope.item = call;
++            } else {
++                panic!("fixture lacks original call");
++            }
++            let witness = AgentWorkflowModelWitness {
++                batch: journal.identity.clone(),
++                usage: journal.usage.clone(),
++            };
++            assert_eq!(
++                raw.validate_intent_witness(&witness, &policy()).is_ok(),
++                allowed,
++                "{namespace:?}"
++            );
++            assert_eq!(
++                raw.validate_completion(
++                    &journal.identity,
++                    &journal.usage,
++                    &journal.calls,
++                    &policy()
++                )
++                .is_ok(),
++                allowed,
++                "{namespace:?}"
++            );
++            assert_eq!(
++                raw.validate_journal(&journal, &policy()).is_ok(),
++                allowed,
++                "{namespace:?}"
++            );
++        }
++
 +        let journal = record();
 +        journal.validate_raw_calls(&[raw_call()]).unwrap();
 +        assert!(journal.validate_raw_calls(&[]).is_err());
