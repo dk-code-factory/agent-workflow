@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dk-code-factory/agent-workflow/internal/ownership"
 )
@@ -39,7 +40,7 @@ type assetStageOwner struct {
 }
 
 func assetPath(name string) (string, error) {
-	if name == "" || strings.Contains(name, "${{") || strings.ContainsAny(name, "\\\x00") || path.IsAbs(name) {
+	if !utf8.ValidString(name) || name == "" || strings.Contains(name, "${{") || strings.ContainsAny(name, "\\\x00") || path.IsAbs(name) {
 		return "", fmt.Errorf("helper path must be a relative file/directory")
 	}
 	for _, part := range strings.Split(name, "/") {
@@ -159,6 +160,9 @@ func (s *SQLiteStore) CaptureHelperBundle(ctx context.Context, origin, base stri
 	files := map[string]HelperFile{}
 	var total int64
 	capture := func(name string) error {
+		if _, err := assetPath(name); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -243,6 +247,9 @@ func (s *SQLiteStore) CaptureHelperBundle(ctx context.Context, origin, base stri
 			err = fs.WalkDir(root.FS(), name, func(name string, entry fs.DirEntry, walkErr error) error {
 				if walkErr != nil {
 					return walkErr
+				}
+				if _, err := assetPath(name); err != nil {
+					return err
 				}
 				if entry.Type()&os.ModeSymlink != 0 {
 					return fmt.Errorf("helper symlinks are unsupported: %s", name)
