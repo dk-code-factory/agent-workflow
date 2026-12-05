@@ -151,7 +151,7 @@ func TestIntegrationConflictAndCrossRunActionsStop(t *testing.T) {
 	if _, err = r.git(ctx, str(integration, "path"), "rev-parse", "--verify", "CHERRY_PICK_HEAD"); err != nil {
 		t.Fatal("conflict artifacts lost")
 	}
-	if _, err = r.managed("other-run", str(integration, "path")); err == nil {
+	if _, err = r.managed(ctx, "other-run", str(integration, "path")); err == nil {
 		t.Fatal("cross-run write accepted")
 	}
 }

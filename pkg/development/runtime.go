@@ -147,7 +147,7 @@ func (r *Runtime) RunAction(ctx context.Context, req workflows.ActionRequest) (m
 	}
 	return nil, fmt.Errorf("unsupported controller action")
 }
-func (r *Runtime) managed(run, path string) (string, error) {
+func (r *Runtime) managed(ctx context.Context, run, path string) (string, error) {
 	canonicalRoot, err := r.canonicalRoot()
 	if err != nil {
 		return "", err
@@ -161,8 +161,34 @@ func (r *Runtime) managed(run, path string) (string, error) {
 	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("action requires an engine-managed workspace")
 	}
+	if err := r.workspaceRepository(ctx, real); err != nil {
+		return "", err
+	}
 	return real, nil
 }
+
+func (r *Runtime) workspaceRepository(ctx context.Context, path string) error {
+	top, err := r.git(ctx, path, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	top, err = filepath.EvalSymlinks(top)
+	if err != nil || top != path {
+		return fmt.Errorf("managed workspace must be its own Git checkout")
+	}
+	return nil
+}
+
+// Independent workspaces do not share object storage. Import the exact commit
+// before consuming it or publishing a completed integration receipt.
+func (r *Runtime) importCommit(ctx context.Context, destination, source, sha string) error {
+	if _, err := r.git(ctx, destination, "cat-file", "-e", sha+"^{commit}"); err == nil {
+		return nil
+	}
+	_, err := r.git(ctx, destination, "fetch", "--no-tags", "--no-write-fetch-head", source, sha)
+	return err
+}
+
 func (r *Runtime) create(ctx context.Context, req workflows.ActionRequest) (map[string]any, error) {
 	base := str(req.With, "commit")
 	if base == "" {
@@ -182,6 +208,9 @@ func (r *Runtime) create(ctx context.Context, req workflows.ActionRequest) (map[
 		return nil, err
 	}
 	if intent.Status == "completed" {
+		if _, err = r.managed(ctx, origin(req), str(intent.Payload, "path")); err != nil {
+			return nil, err
+		}
 		return intent.Result, nil
 	}
 	path = str(intent.Payload, "path")
@@ -205,6 +234,9 @@ func (r *Runtime) create(ctx context.Context, req workflows.ActionRequest) (map[
 	} else if err != nil {
 		return nil, err
 	}
+	if _, err = r.managed(ctx, origin(req), path); err != nil {
+		return nil, err
+	}
 	head, err := r.git(ctx, path, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, err
@@ -215,7 +247,7 @@ func (r *Runtime) create(ctx context.Context, req workflows.ActionRequest) (map[
 	return r.finish(ctx, intent, map[string]any{"path": path, "commit": head, "mode": strings.TrimPrefix(req.Uses, "workspace/")})
 }
 func (r *Runtime) commit(ctx context.Context, req workflows.ActionRequest) (map[string]any, error) {
-	path, err := r.managed(origin(req), str(req.With, "path"))
+	path, err := r.managed(ctx, origin(req), str(req.With, "path"))
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +322,7 @@ func stringsArg(v any) ([]string, error) {
 	return nil, fmt.Errorf("expected string list")
 }
 func (r *Runtime) integrate(ctx context.Context, req workflows.ActionRequest) (map[string]any, error) {
-	path, err := r.managed(origin(req), str(req.With, "path"))
+	path, err := r.managed(ctx, origin(req), str(req.With, "path"))
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +346,9 @@ func (r *Runtime) integrate(ctx context.Context, req workflows.ActionRequest) (m
 			return nil, err
 		}
 		if intent.Status == "completed" {
+			if err = r.importCommit(ctx, r.Root, path, str(intent.Result, "commit")); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if head != str(intent.Payload, "parent") {
@@ -325,12 +360,18 @@ func (r *Runtime) integrate(ctx context.Context, req workflows.ActionRequest) (m
 			if _, err = r.git(ctx, path, "rev-parse", "--verify", "CHERRY_PICK_HEAD"); err == nil {
 				return nil, fmt.Errorf("integration conflict retained; resolve it before resuming")
 			}
+			if err = r.importCommit(ctx, path, r.Root, sha); err != nil {
+				return nil, err
+			}
 			if _, err = r.git(ctx, path, "cherry-pick", "-x", sha); err != nil {
 				return nil, err
 			}
 		}
 		head, err = r.git(ctx, path, "rev-parse", "HEAD")
 		if err != nil {
+			return nil, err
+		}
+		if err = r.importCommit(ctx, r.Root, path, head); err != nil {
 			return nil, err
 		}
 		if _, err = r.finish(ctx, intent, map[string]any{"path": path, "commit": head}); err != nil {
