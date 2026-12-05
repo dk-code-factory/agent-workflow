@@ -509,8 +509,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			_ = s.Workers.Interrupt(context.WithoutCancel(r.Context()), id, parts[3], parts[4] == "close")
 		}
 	}
+	var run *workflows.Run
+	var snap workflows.Snapshot
+	var err error
+	verifiedRead := s.Executor != nil && len(parts) == 2 && r.Method == http.MethodGet
 	if s.Executor != nil {
-		if err := s.Executor.VerifyNativePlan(r.Context(), id); err != nil {
+		if verifiedRead {
+			run, snap, err = s.Executor.ReadVerifiedRun(r.Context(), id)
+		} else {
+			err = s.Executor.VerifyNativePlan(r.Context(), id)
+		}
+		if err != nil {
 			stopExisting()
 			if errors.Is(err, sql.ErrNoRows) {
 				fail(http.StatusNotFound, err)
@@ -520,7 +529,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	run, snap, err := s.Store.Load(r.Context(), id)
+	if !verifiedRead {
+		run, snap, err = s.Store.Load(r.Context(), id)
+	}
 	if err != nil {
 		stopExisting()
 		code := 500
