@@ -682,8 +682,12 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		}
 		var existing *Run
 		if journal, ok := e.Store.(Journal); ok {
-			saved, savedSnap, loadErr := journal.Load(ctx, childReq.runID)
+			saved, savedSnap, loadErr := loadReusableChild(ctx, journal, req.runID, id, req.iteration)
 			if loadErr == nil {
+				if saved.WorkflowRef != ref || !(len(args) == 0 && len(savedSnap.Inputs) == 0 || JSONValuesEqual(args, savedSnap.Inputs)) {
+					return fail(fmt.Errorf("%w: reusable workflow inputs or definition changed for %s", ErrActionIntegrity, id))
+				}
+				childReq.runID = saved.ID
 				if saved.Status == RunStatusSucceeded && !iterationRetry(saved) {
 					out.ChildRunID = saved.ID
 					out.ChildJobs = saved.Jobs

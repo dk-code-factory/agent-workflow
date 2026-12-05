@@ -2,9 +2,7 @@ package workflows
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -882,9 +880,7 @@ func (e *Executor) validateIterationRecovery(ctx context.Context, run *Run, snap
 				}
 			} else if job.Uses != "" {
 				for _, iteration := range r.Jobs[id].Iterations {
-					hash := sha256.Sum256([]byte(r.ID + "/" + id + fmt.Sprint(iteration.Number)))
-					childID := hex.EncodeToString(hash[:16])
-					child, childSnap, err := j.Load(ctx, childID)
+					child, childSnap, err := loadReusableChild(ctx, j, r.ID, id, iteration.Number)
 					result := r.Jobs[id]
 					// A terminal failure can occur while rendering the call, before
 					// child admission. Returned children always retain ChildRunID.
