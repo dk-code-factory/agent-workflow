@@ -63,6 +63,21 @@ let knownEffortTerminal;
 let isolatedInitialization = false;
 let bindModel;
 let initializedModel;
+// Only the last actual parent assistant envelope is observed. Configuration,
+// child responses, usage attribution and catch-generated results are not sources.
+let lastParentModel;
+const modelLiteral = (value, limit) => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value, 'utf8') <= limit && !/[\p{Cc}\s]/u.test(value);
+function observeParentModel(message) {
+  if (message.parent_tool_use_id !== null) return;
+  const response = message.message?.id, model = message.message?.model;
+  const valid = !message.error && modelLiteral(response, 256) && modelLiteral(model, 512) && modelLiteral(message.session_id, 256);
+  if (lastParentModel?.response_id === response) {
+    if (!valid || lastParentModel.model !== model || lastParentModel.session_id !== message.session_id) lastParentModel.valid = false;
+  } else {
+    lastParentModel = { response_id: modelLiteral(response, 256) ? response : '', model: valid ? model : '', session_id: valid ? message.session_id : '', valid };
+  }
+}
+
 const modelBound = new Promise(resolve => { bindModel = resolve; });
 let releasePrompt;
 const promptReady = new Promise(resolve => { releasePrompt = resolve; });
@@ -391,6 +406,7 @@ try {
         emit({ type: 'progress', data: { type: 'discovery_isolation', plugins: message.plugins, skills: message.skills } });
       }
       if (message.session_id) { sessionID = message.session_id; emit({ type: 'session', session_id: sessionID }); }
+      if (message.type === 'assistant') observeParentModel(message);
       if ((skill || brokerStream || effortControl) && (message.type === 'system' && message.subtype === 'api_retry' || message.subagent_retry || message.type === 'assistant' && message.error)) {
         if (effortControl) {
           if (message.type !== 'assistant' || message.subagent_retry) throw nativeEffortIntegrityError();
@@ -482,6 +498,11 @@ try {
         if (effortControl && !succeeded && nativeEffortAuthenticationFailure(message)) effortAuthenticationFailed = true;
         const text = message.structured_output !== undefined ? JSON.stringify(message.structured_output) : (originalStopText ?? message.result ?? '');
         if (child && childCall) childEvidence('parent_terminal', message);
+        if (!attemptEvidence && lastParentModel?.valid && lastParentModel.session_id === sessionID && message.session_id === sessionID) {
+          const data = { version: 1, provider: 'claude-sdk', scope: 'last_parent_response', source: 'sdk.assistant.message.model', model: lastParentModel.model, response_id: lastParentModel.response_id };
+          const observation = { version: 2, type: 'provider_model_observation', session_id: sessionID, data };
+          if (Buffer.byteLength(JSON.stringify(observation), 'utf8') <= 2048) emit(observation);
+        }
         terminal = true;
         emit({ type: 'result', session_id: sessionID, status: succeeded ? 'succeeded' : 'failed', error_class: effortIntegrityFailed ? 'action_integrity' : effortAuthenticationFailed ? 'authentication' : undefined, provider_status: message.subtype, provider_version: 'claude-agent-sdk@' + sdkVersion,
           outputs: { text, response: text, usage: message.usage, structured: message.structured_output, cost_usd: message.total_cost_usd, ...(child ? { native_child_result: message } : {}), ...(failureEvidence ? { usage_incomplete: true, native_attempt_error: failureEvidence } : {}) }, error: succeeded ? undefined : effortControl ? effortIntegrityFailed ? (effortAuthenticationFailed ? 'Native effort control integrity failed; authentication failed' : 'Native effort control integrity failed') : effortAuthenticationFailed ? 'Native effort original authentication failed' : 'Native effort original turn failed' : attemptEvidence ? 'Original native attempt has incomplete usage/effects' : (message.errors ?? [message.subtype]).join('; ') });
