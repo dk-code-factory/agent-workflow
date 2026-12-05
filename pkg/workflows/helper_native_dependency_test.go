@@ -67,11 +67,24 @@ func (b *nativeDependencyBoundary) RunContainerAction(ctx context.Context, reque
 	return out, nil
 }
 
+// The scripted provider supplies its own version, exactly as a real runner's
+// SessionResult does; this fixture is not live provider qualification.
+type nativeDependencyRunner struct{ *nativeTaskFixture }
+
+func (f *nativeDependencyRunner) RunTurn(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
+	result, err := f.nativeTaskFixture.RunTurn(ctx, req, emit)
+	result.ProviderVersion = "codex_cli_rs/0.172.0 (fixture)"
+	return result, err
+}
+
 // These fixtures execute the actual admitted interpreter, journal and durable
 // WorkerManager. Only the low-level provider SessionRunner is SCRIPTED.
 func nativeDependencyFixture(t *testing.T, source string, inspect func(context.Context, *taskStateService, ActionContext) error) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *nativeDependencyBoundary, RunRequest) {
 	t.Helper()
 	e, store, engine, _, req := envelopeBoundFixture(t, source, "")
+	e.Workers.Factory = func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
+		return &nativeDependencyRunner{engine.target}, nil, nil, nil
+	}
 	engine.target.respond = func(request SessionRequest) (map[string]any, error) {
 		session := request.SessionID
 		if session == "" {
