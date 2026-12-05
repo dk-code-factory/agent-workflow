@@ -123,7 +123,7 @@ func (s *taskStateService) readHelperNativeDependency(ctx context.Context, invoc
 			return nil, fmt.Errorf("native dependency identity exceeds bounds")
 		}
 	}
-	if dispatch.Operation == "" || selected.RepairCount != 0 || len(selected.RepairOutputs) != 0 {
+	if len(dispatch.Operation) != 64 || !hexID(dispatch.Operation) || selected.RepairCount != 0 || len(selected.RepairOutputs) != 0 {
 		return nil, fmt.Errorf("native dependency repair is unsupported")
 	}
 	value, err := dispatchStructuredOutput(message, dispatch)
@@ -140,9 +140,15 @@ func (s *taskStateService) readHelperNativeDependency(ctx context.Context, invoc
 	if _, ok := value.(map[string]any); !ok {
 		return nil, fmt.Errorf("native dependency structured result is not an object")
 	}
+	if admitted, ok := selected.Result.Outputs["structured"]; !ok || !JSONValuesEqual(admitted, value) {
+		return nil, fmt.Errorf("native dependency admitted structured result differs")
+	}
 	observation, err := helperNativeObservation(message.Result)
 	if err != nil {
 		return nil, err
+	}
+	if observation != nil && (worker.Role == "codex" && observation.Provider != "codex-app-server" || worker.Role == "claude" && observation.Provider != "claude-sdk") {
+		return nil, fmt.Errorf("native dependency observation provider differs from original worker")
 	}
 	input, err := json.Marshal(dispatch.Input)
 	if err != nil {
@@ -257,7 +263,7 @@ func (s *taskStateService) helperNativeAttempt(ctx context.Context, current *Hel
 			if execution.Status == RunStatusSkipped {
 				continue
 			}
-			if execution.Status != RunStatusSucceeded || execution.AttemptID == "" || execution.Error != "" || execution.UnsafeFailureClass != "" || execution.WorkerUnsafeFailureClass != "" || execution.Lifecycle != nil {
+			if execution.ID != step.ID || execution.Status != RunStatusSucceeded || execution.AttemptID == "" || execution.Error != "" || execution.UnsafeFailureClass != "" || execution.WorkerUnsafeFailureClass != "" || execution.Lifecycle != nil {
 				return fail()
 			}
 			var original *Attempt
