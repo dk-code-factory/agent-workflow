@@ -1230,7 +1230,7 @@ func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string)
 						return nativePlanInvalid()
 					}
 					st, ok := result.Steps[step.ID]
-					if !ok || st.ID != step.ID || st.Error != "" || st.FailureClass != "" || st.UnsafeFailureClass != "" || st.WorkerUnsafeFailureClass != "" || len(st.FailureIdentities) != 0 || st.Lifecycle != nil || st.Reuse != nil {
+					if !ok || st.ID != step.ID || st.Error != "" || st.FailureClass != "" || st.UnsafeFailureClass != "" || st.WorkerUnsafeFailureClass != "" || len(st.FailureIdentities) != 0 || st.Lifecycle != nil || !JSONValuesEqual(st.Reuse, step.Reuse) {
 						return nativePlanInvalid()
 					}
 					if nonsecret(step.If, true) != nil {
@@ -1240,6 +1240,14 @@ func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string)
 					if err != nil || (st.Status == RunStatusSkipped) != !allowed {
 						return nativePlanInvalid()
 					}
+					// Reuse is declared source provenance, not a cached execution.
+					// Match it above, then validate admitted bindings against only
+					// prior results, as the original executor does before execution.
+					if allowed && step.Reuse != nil {
+						if nonsecret(reuseBindings(step), false) != nil || validateReuseBindings(step, ec) != nil {
+							return nativePlanInvalid()
+						}
+					}
 					ec.Steps[step.ID] = st
 					if st.Status == RunStatusSkipped {
 						if st.AttemptID != "" || len(st.Outputs) != 0 || !st.StartedAt.IsZero() || !st.FinishedAt.IsZero() {
@@ -1247,7 +1255,7 @@ func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string)
 						}
 						continue
 					}
-					if st.Status != RunStatusSucceeded || st.StartedAt.IsZero() || st.FinishedAt.IsZero() || st.FinishedAt.Before(st.StartedAt) || st.Error != "" || st.FailureClass != "" || st.Lifecycle != nil || st.Reuse != nil {
+					if st.Status != RunStatusSucceeded || st.StartedAt.IsZero() || st.FinishedAt.IsZero() || st.FinishedAt.Before(st.StartedAt) || st.Error != "" || st.FailureClass != "" || st.Lifecycle != nil {
 						return nativePlanInvalid()
 					}
 				}
