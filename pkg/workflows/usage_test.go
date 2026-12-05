@@ -214,3 +214,122 @@ func TestAccountingOverflowRemainsExplicitUnknown(t *testing.T) {
 		t.Fatalf("overflow became a clamped or zero billing value: %+v", summary)
 	}
 }
+
+func TestSessionCounterHighwaterSurvivesOmittedComponentsAndReopen(t *testing.T) {
+	for _, omitted := range []string{"inputTokens", "cachedInputTokens", "outputTokens"} {
+		t.Run(omitted, func(t *testing.T) {
+			store, run := executionStore(t)
+			ctx := t.Context()
+			identity := UsageIdentity{ID: "turn", RunID: run.ID, Provider: "codex-app-server", SessionID: "session"}
+			if err := store.BeginUsage(ctx, identity); err != nil {
+				t.Fatal(err)
+			}
+			for index, total := range []map[string]any{
+				{"inputTokens": 100, "cachedInputTokens": 50, "outputTokens": 10},
+				{"inputTokens": 110, "cachedInputTokens": 55, "outputTokens": 11},
+				{"inputTokens": 120, "cachedInputTokens": 60, "outputTokens": 12},
+			} {
+				if index == 1 {
+					delete(total, omitted)
+				}
+				if err := store.ObserveUsage(ctx, identity, UsageUpdate{Key: "counter", Final: index == 2, Usage: map[string]any{"total": total}}); err != nil {
+					t.Fatal(err)
+				}
+				if index == 1 {
+					if err := store.Close(); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					store, err = OpenSQLite(store.Dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = store.Close() })
+				}
+			}
+			report, err := store.Usage(ctx, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			summary := report.Summary
+			if summary.InputTokens == nil || *summary.InputTokens != 120 || summary.CachedInputTokens == nil || *summary.CachedInputTokens != 60 || summary.OutputTokens == nil || *summary.OutputTokens != 12 || !summary.Complete {
+				t.Fatalf("omitted %s reset durable baseline: %+v", omitted, summary)
+			}
+			for _, observation := range report.Invocations[0].Observations {
+				if observation.CounterReset {
+					t.Fatal("omission became a reset")
+				}
+			}
+		})
+	}
+}
+
+func TestSessionCounterRealResetAfterOmissionRemainsUnknown(t *testing.T) {
+	store, run := executionStore(t)
+	identity := UsageIdentity{ID: "turn", RunID: run.ID, SessionID: "session"}
+	ctx := t.Context()
+	if err := store.BeginUsage(ctx, identity); err != nil {
+		t.Fatal(err)
+	}
+	for index, total := range []map[string]any{
+		{"inputTokens": 100, "outputTokens": 10, "cachedInputTokens": 50},
+		{"inputTokens": 110, "outputTokens": 11},
+		{"inputTokens": 120, "outputTokens": 12, "cachedInputTokens": 40},
+	} {
+		if err := store.ObserveUsage(ctx, identity, UsageUpdate{Final: index == 2, Usage: map[string]any{"total": total}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := store.Usage(ctx, run.ID)
+	if err != nil || report.Summary.Complete || report.Summary.InputTokens != nil || report.Summary.CachedInputTokens != nil {
+		t.Fatal("real reset hidden by missing counter", report, err)
+	}
+}
+
+func TestSessionTotalsWithoutIdentityRemainVisibleAndIncomplete(t *testing.T) {
+	store, run := executionStore(t)
+	identity := UsageIdentity{ID: "unidentified", RunID: run.ID}
+	ctx := t.Context()
+	if err := store.BeginUsage(ctx, identity); err != nil {
+		t.Fatal(err)
+	}
+	for index, total := range []int{100, 140, 140} {
+		if err := store.ObserveUsage(ctx, identity, UsageUpdate{Final: index == 2, Usage: map[string]any{"total": map[string]any{"inputTokens": total, "outputTokens": total / 10}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := store.Usage(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Summary.InputTokens == nil || *report.Summary.InputTokens != 140 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 14 || report.Summary.Complete || report.Summary.IncompleteInvocations != 1 || report.Invocations[0].Observations["final"].Complete {
+		t.Fatal("unidentified totals lost or claimed reconciled", report)
+	}
+	// Historical complete observations also need the read-time safeguard.
+	invocations := report.Invocations
+	final := invocations[0].Observations["final"]
+	final.Complete = true
+	invocations[0].Observations["final"] = final
+	if summary := SummarizeUsage(invocations); summary.Complete || summary.InputTokens == nil || *summary.InputTokens != 140 {
+		t.Fatal("historical unidentified total", summary)
+	}
+}
+
+func TestSessionIdentityArrivingAfterPartialTotalReconcilesOnce(t *testing.T) {
+	store, run := executionStore(t)
+	identity := UsageIdentity{ID: "turn", RunID: run.ID}
+	ctx := t.Context()
+	if err := store.BeginUsage(ctx, identity); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ObserveUsage(ctx, identity, UsageUpdate{Usage: map[string]any{"total": map[string]any{"inputTokens": 100, "outputTokens": 10}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ObserveUsage(ctx, identity, UsageUpdate{SessionID: "session", Final: true, Usage: map[string]any{"total": map[string]any{"inputTokens": 120, "outputTokens": 12}}}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := store.Usage(ctx, run.ID)
+	if err != nil || !report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 120 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 12 {
+		t.Fatal("late session identity double counted partial totals", report, err)
+	}
+}
