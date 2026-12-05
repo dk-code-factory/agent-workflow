@@ -184,7 +184,13 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var component HelperComponentSelection
-	if operation.Operation == "inspect_component_controls_v1" {
+	if operation.Operation == "get_current_native_dependency_v1" {
+		if err := decodeHelperNativeDependency(document); err != nil {
+			http.Error(w, "invalid native dependency request", http.StatusBadRequest)
+			return
+		}
+		request.Operation = operation.Operation
+	} else if operation.Operation == "inspect_component_controls_v1" {
 		var err error
 		component, err = decodeHelperComponent(document)
 		if err != nil {
@@ -211,7 +217,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "inactive task-state capability", http.StatusUnauthorized)
 		return
 	}
-	if c.readOnly && request.Operation != "get_current_run" && request.Operation != "inspect_component_controls_v1" && !TaskStateReadOnly(request.Operation) {
+	if c.readOnly && request.Operation != "get_current_run" && request.Operation != "inspect_component_controls_v1" && request.Operation != "get_current_native_dependency_v1" && !TaskStateReadOnly(request.Operation) {
 		http.Error(w, "task-state writes require the execute phase", http.StatusForbidden)
 		return
 	}
@@ -221,7 +227,9 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var result any
 	var err error
-	if request.Operation == "inspect_component_controls_v1" {
+	if request.Operation == "get_current_native_dependency_v1" {
+		result, err = s.readHelperNativeDependency(ctx, c.invocation)
+	} else if request.Operation == "inspect_component_controls_v1" {
 		result, err = s.inspectHelperComponent(ctx, c.invocation, component)
 	} else if request.Operation == "get_current_run" {
 		// No selectors or application claims participate in this operation.
