@@ -84,7 +84,7 @@ func (f *nativeDependencyRunner) RunTurn(ctx context.Context, req SessionRequest
 
 // These fixtures execute the actual admitted interpreter, journal and durable
 // WorkerManager. Only the low-level provider SessionRunner is SCRIPTED.
-func nativeDependencyFixture(t *testing.T, source string, inspect func(context.Context, *taskStateService, ActionContext) error) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *nativeDependencyBoundary, RunRequest) {
+func nativeDependencyFixture(t *testing.T, source string, inspect func(context.Context, *taskStateService, ActionContext) error, definitions ...string) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *nativeDependencyBoundary, RunRequest) {
 	t.Helper()
 	e, store, engine, _, req := envelopeBoundFixture(t, source, "")
 	e.Workers.Factory = func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
@@ -100,6 +100,13 @@ func nativeDependencyFixture(t *testing.T, source string, inspect func(context.C
 	entries := []AssetInput{}
 	paths := []string{}
 	recaptureEnvelopeFixture(t, &req, engine, func(record *NativePlanRecord) {
+		if len(definitions) == 1 {
+			for i := range record.Sources {
+				if record.Sources[i].Input.Path == "workflows/reviewer.yaml" {
+					record.Sources[i].Input.Data = []byte(definitions[0])
+				}
+			}
+		}
 		record.Sources = append(record.Sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/helpers/action.py", Mode: 0644, Data: []byte("# scripted helper boundary; never executed\n")}})
 	})
 	for _, source := range req.NativePlan.Capture.Record().Sources {
@@ -206,6 +213,17 @@ func TestHelperNativeDependencyDistinctAndAbsent(t *testing.T) {
 	for _, model := range []string{"explicit-one", "explicit-two", ""} {
 		t.Run("model-"+model, func(t *testing.T) {
 			source := strings.Replace(nativeDependencySource, "model: captured", "model: "+model, 1)
+			effort := ""
+			if model == "explicit-one" {
+				effort = "low"
+			}
+			if model == "explicit-two" {
+				effort = "medium"
+			}
+			definition := "name: reviewer\ndescription: Review\ninstructions: Inspect captured assignment\n"
+			if effort != "" {
+				definition += "reasoning-effort: " + effort + "\n"
+			}
 			if model == "" {
 				source = strings.Replace(source, "          model: \n", "", 1)
 			}
@@ -229,7 +247,7 @@ func TestHelperNativeDependencyDistinctAndAbsent(t *testing.T) {
 					if want == "" {
 						want = "fixture-model"
 					}
-					if proof.Delivery.Model != want || proof.Delivery.Turns != 3 || proof.Effort != nil || proof.ProviderModelObservation != nil {
+					if proof.Delivery.Model != want || proof.Delivery.Effort != effort || proof.Delivery.Turns != 3 || proof.Effort != nil || proof.ProviderModelObservation != nil {
 						return fmt.Errorf("configuration became observation: %s", raw)
 					}
 					if first != "" && first != proof.InvocationID {
@@ -241,7 +259,7 @@ func TestHelperNativeDependencyDistinctAndAbsent(t *testing.T) {
 					}
 				}
 				return nil
-			})
+			}, definition)
 			e.Agents = &nativeDependencyOccurrenceEngine{engine}
 			engine.target.respond = func(SessionRequest) (map[string]any, error) {
 				return map[string]any{"structured": map[string]any{"original": true}}, nil
@@ -667,5 +685,64 @@ func TestHelperNativeDependencyFinalFenceAndRecovery(t *testing.T) {
 	messages, err := (&WorkerManager{Store: store}).List(t.Context(), run.ID)
 	if err != nil || len(messages) != 1 {
 		t.Fatal(messages, err)
+	}
+}
+
+// Provider-shaped SCRIPTED records exercise only normalization/refusal. They
+// cannot qualify a live provider or applied effort, and create no worker rows.
+func TestHelperNativeDependencyObservationSchemas(t *testing.T) {
+	for _, provider := range []string{"codex-app-server", "claude-sdk"} {
+		t.Run(provider, func(t *testing.T) {
+			observation := map[string]any{"version": 1, "provider": provider, "scope": "thread_configuration", "source": "thread/resume.model", "model": "observed-model", "provider_version": "codex_cli_rs/0.172.0 (fixture)", "session_id": "original-session", "turn_id": "original-turn"}
+			if provider == "claude-sdk" {
+				observation["scope"] = "last_parent_response"
+				observation["source"] = "sdk.assistant.message.model"
+				observation["provider_version"] = "claude-agent-sdk@0.3.332"
+				delete(observation, "turn_id")
+				observation["response_id"] = "original-response"
+			}
+			result := SessionResult{SessionID: "original-session", ProviderVersion: observation["provider_version"].(string), Outputs: map[string]any{"provider_model_observation": observation}}
+			got, err := helperNativeObservation(result)
+			if err != nil || got == nil || got.Model != "observed-model" || got.SessionFingerprint != NativeTaskSessionFingerprint(result.SessionID) {
+				t.Fatal(got, err)
+			}
+			for _, injury := range []string{"null", "boolean-version", "fraction-version", "model-space", "model-control", "model-empty", "extra", "wrong-source", "version-bound", "wrong-session", "wrong-turn-type"} {
+				changed := cloneJSONMap(observation)
+				copy := result
+				copy.Outputs = map[string]any{"provider_model_observation": changed}
+				switch injury {
+				case "null":
+					copy.Outputs["provider_model_observation"] = nil
+				case "boolean-version":
+					changed["version"] = true
+				case "fraction-version":
+					changed["version"] = 1.5
+				case "model-space":
+					changed["model"] = "foreign model"
+				case "model-control":
+					changed["model"] = "foreign\nmodel"
+				case "model-empty":
+					changed["model"] = ""
+				case "extra":
+					changed["accepted"] = true
+				case "wrong-source":
+					changed["source"] = "requested.model"
+				case "version-bound":
+					changed["provider_version"] = strings.Repeat("x", 257)
+					copy.ProviderVersion = changed["provider_version"].(string)
+				case "wrong-session":
+					changed["session_id"] = "other"
+				case "wrong-turn-type":
+					if provider == "codex-app-server" {
+						changed["turn_id"] = true
+					} else {
+						changed["response_id"] = true
+					}
+				}
+				if _, err := helperNativeObservation(copy); err == nil {
+					t.Fatal("invalid observation accepted", provider, injury)
+				}
+			}
+		})
 	}
 }

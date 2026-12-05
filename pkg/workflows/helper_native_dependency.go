@@ -213,17 +213,11 @@ func (s *taskStateService) helperNativeAttempt(ctx context.Context, current *Hel
 	if !helper {
 		return fail()
 	}
-	attempts, err := s.store.Attempts(ctx, run.ID)
+	actualHelper, err := s.helperNativeOriginalAttempt(ctx, run.ID, current.OriginalAction.AttemptID)
 	if err != nil {
 		return nil, "", err
 	}
-	actualHelper := false
-	for _, a := range attempts {
-		if a.ID == current.OriginalAction.AttemptID && a.RunID == run.ID && a.JobID == current.OriginalAction.JobID && a.StepID == current.OriginalAction.StepID && a.Iteration == current.OriginalAction.Iteration && a.Number == current.OriginalAction.Attempt {
-			actualHelper = true
-		}
-	}
-	if !actualHelper {
+	if actualHelper.ID != current.OriginalAction.AttemptID || actualHelper.RunID != run.ID || actualHelper.JobID != current.OriginalAction.JobID || actualHelper.StepID != current.OriginalAction.StepID || actualHelper.Iteration != current.OriginalAction.Iteration || actualHelper.Number != current.OriginalAction.Attempt {
 		return fail()
 	}
 	var selected *Attempt
@@ -266,15 +260,9 @@ func (s *taskStateService) helperNativeAttempt(ctx context.Context, current *Hel
 			if execution.ID != step.ID || execution.Status != RunStatusSucceeded || execution.AttemptID == "" || execution.Error != "" || execution.UnsafeFailureClass != "" || execution.WorkerUnsafeFailureClass != "" || execution.Lifecycle != nil {
 				return fail()
 			}
-			var original *Attempt
-			for i := range attempts {
-				a := &attempts[i]
-				if a.ID == execution.AttemptID {
-					if original != nil {
-						return fail()
-					}
-					original = a
-				}
+			original, err := s.helperNativeOriginalAttempt(ctx, run.ID, execution.AttemptID)
+			if err != nil {
+				return nil, "", err
 			}
 			if original == nil || original.RunID != run.ID || original.JobID != name || original.StepID != step.ID || original.Iteration != last.Number || original.Status != RunStatusSucceeded || original.AgentTask == nil || original.Result.AttemptID != execution.AttemptID || actionHash(original.Result) != actionHash(execution) || selected != nil {
 				return fail()
@@ -287,6 +275,23 @@ func (s *taskStateService) helperNativeAttempt(ctx context.Context, current *Hel
 		return fail()
 	}
 	return selected, coordinate, nil
+}
+
+// Exact committed IDs select rows within this physical run. Do not enumerate
+// unrelated root, sibling or child attempts, or choose a latest timestamp.
+func (s *taskStateService) helperNativeOriginalAttempt(ctx context.Context, run, id string) (*Attempt, error) {
+	var raw []byte
+	if err := s.store.db.QueryRowContext(ctx, "SELECT record FROM attempts WHERE id=? AND run_id=?", id, run).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var attempt Attempt
+	if err := decodeJSONWithNumbers(raw, &attempt); err != nil {
+		return nil, err
+	}
+	if attempt.ID != id || attempt.RunID != run {
+		return nil, fmt.Errorf("native dependency original attempt differs")
+	}
+	return &attempt, nil
 }
 
 func helperNativeSHA(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
