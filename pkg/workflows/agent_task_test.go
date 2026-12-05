@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,8 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/dk-code-factory/agent-workflow/pkg/process"
+	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 )
 
 func TestNativeAgentTaskRejectsSecretsBeforeRetainingDispatch(t *testing.T) {
@@ -621,5 +626,190 @@ func TestNativeTaskUsageRetainsExplicitModelWithoutUsageEvents(t *testing.T) {
 	}
 	if len(report.Invocations) != 1 || report.Invocations[0].Model != "explicit-model" {
 		t.Fatalf("model attribution: %+v", report.Invocations)
+	}
+}
+
+type delayedTaskSession struct {
+	*nativeTaskFixture
+	entered, canceled, release chan struct{}
+	joined                     atomic.Bool
+}
+
+func (s *delayedTaskSession) RunTurn(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
+	emit(ProviderEvent{Type: "session", SessionID: "delayed-session"})
+	close(s.entered)
+	<-ctx.Done()
+	close(s.canceled)
+	<-s.release
+	s.joined.Store(true)
+	return SessionResult{SessionID: "delayed-session", Status: RunStatusCanceled}, ctx.Err()
+}
+
+func TestNativeTaskWaitTimeoutJoinsProviderBeforeFinally(t *testing.T) {
+	e, store, fixture := agentTaskFixture(t, `jobs:
+  task:
+    steps:
+      - id: task
+        uses: agent/run
+        with: {agent: reviewer.yaml, prompt: work}
+        finally:
+          - argv: [cleanup]
+`, func(SessionRequest) (map[string]any, error) { return nil, errors.New("unexpected fixture turn") })
+	session := &delayedTaskSession{nativeTaskFixture: fixture, entered: make(chan struct{}), canceled: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(session.release) }) }
+	defer release()
+	e.Workers.Factory = func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
+		return session, nil, nil, nil
+	}
+	handler := make(chan struct{})
+	e.Boundary = &scriptedCommandBoundary{run: func(context.Context, CommandRequest) (map[string]any, error) {
+		close(handler)
+		if !session.joined.Load() {
+			return nil, errors.New("finally overtook active provider")
+		}
+		return map[string]any{"stdout": "cleanup"}, nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := e.Run(ctx, RunRequest{Ref: "workflows/main.yml"}); done <- err }()
+	select {
+	case <-session.entered:
+	case err := <-done:
+		t.Fatal("workflow stopped before provider", err)
+	case <-ctx.Done():
+		t.Fatal("provider did not start")
+	}
+	// Move only the retained wait deadline: the provider context is still live,
+	// as when capacity queuing consumed most of the original task wait budget.
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		var run, operation string
+		var raw []byte
+		err := store.db.QueryRow("SELECT run_id,operation_id,record FROM worker_waits LIMIT 1").Scan(&run, &operation, &raw)
+		if err == nil {
+			var wait workerWait
+			if err = json.Unmarshal(raw, &wait); err != nil {
+				t.Fatal(err)
+			}
+			wait.Deadline = time.Now().Add(-time.Second)
+			raw, _ = json.Marshal(wait)
+			if _, err = store.db.Exec("UPDATE worker_waits SET record=? WHERE run_id=? AND operation_id=?", raw, run, operation); err != nil {
+				t.Fatal(err)
+			}
+			e.Workers.notifyWaiters()
+			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("wait did not register")
+		}
+	}
+	select {
+	case <-session.canceled:
+	case <-ctx.Done():
+		t.Fatal("wait timeout did not cancel provider")
+	}
+	select {
+	case <-handler:
+		t.Error("finally ran before provider joined")
+	default:
+	}
+	release()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("original wait timeout was not retained", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("workflow did not finish")
+	}
+	select {
+	case <-handler:
+	default:
+		t.Fatal("finally did not run after provider joined")
+	}
+}
+
+func TestNativeSessionReopenScopesCleanupToItsOwnMessages(t *testing.T) {
+	for _, scenario := range []string{"healthy-sibling", "own-tool", "own-invocation", "unbound-invocation"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, req := waitFixture(t)
+			ctx := context.Background()
+			worker, err := m.Get(ctx, req.RunID, req.WorkerID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker.Status = "closed"
+			worker.SessionID = "original"
+			worker.Remaining = 2
+			worker.Definition = &AgentDefinition{Name: "fixture", Description: "fixture", DeveloperInstructions: "fixture"}
+			if err = m.saveWorker(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			messages, err := m.Messages(ctx, req.RunID, req.WorkerID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := messages[0]
+			message.Status = RunStatusFailed
+			raw, _ := json.Marshal(message)
+			if _, err = m.Store.db.Exec("UPDATE messages SET status=?,record=? WHERE id=?", message.Status, raw, message.ID); err != nil {
+				t.Fatal(err)
+			}
+			sibling, err := m.Spawn(ctx, WorkerSpec{RunID: req.RunID, Role: "parallel"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := m.Send(ctx, req.RunID, sibling.ID, "parallel", "work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin, _, err := m.Store.Load(ctx, req.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logical := other.ID
+			if scenario == "own-invocation" {
+				logical = message.ID
+			}
+			if scenario == "unbound-invocation" {
+				logical = ""
+			}
+			record := runtimeexec.Record{ID: "live-invocation", RunID: req.RunID, Owner: origin.Owner, Generation: origin.Generation, LogicalID: logical, State: "running"}
+			if err = m.Store.AdmitInvocation(ctx, record); err != nil {
+				t.Fatal(err)
+			}
+			logical = other.ID
+			if scenario == "own-tool" {
+				logical = message.ID
+			}
+			call := ToolCallRecord{RunID: req.RunID, Generation: origin.Generation, InvocationID: logical, CallID: "live-tool", Server: "fixture", Tool: "work", Status: "dispatched"}
+			raw, _ = json.Marshal(call)
+			if _, err = m.Store.db.Exec("INSERT INTO tool_calls VALUES(?,?,?,?,?,?,?,?,?)", call.RunID, call.Generation, call.InvocationID, call.CallID, call.Server, call.Tool, "fingerprint", call.Status, raw); err != nil {
+				t.Fatal(err)
+			}
+			err = m.reopenAgentTask(ctx, req.RunID, worker.ID, worker.Role)
+			switch scenario {
+			case "healthy-sibling":
+				if err != nil {
+					t.Fatalf("parallel producer blocked settled session: %v", err)
+				}
+			case "own-tool":
+				if !errors.Is(err, ErrUncertainTool) {
+					t.Fatal("unsettled own tool allowed", err)
+				}
+			case "own-invocation", "unbound-invocation":
+				if !errors.Is(err, process.ErrCleanup) {
+					t.Fatal("unsettled own producer allowed", err)
+				}
+			}
+		})
 	}
 }

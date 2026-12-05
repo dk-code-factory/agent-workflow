@@ -204,7 +204,7 @@ func (e *Executor) executeAgentTask(ctx context.Context, step Step, ec expressio
 			}
 		}
 		outcome, err = e.Workers.WaitMessage(ctx, WorkerWaitRequest{RunID: owner, OperationID: operationID, WorkerID: worker.ID, MessageID: message.ID, Deadline: message.EnqueuedAt.Add(worker.TurnDuration)})
-		if err != nil && ctx.Err() != nil {
+		if err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			joined := e.Workers.joinCanceledTask(cleanup, owner, worker.ID, message.ID)
 			if joined != nil {
@@ -369,12 +369,6 @@ func (m *WorkerManager) reopenAgentTask(ctx context.Context, run, id, role strin
 			return ctx.Err()
 		}
 	}
-	if err := m.Store.CheckToolEffects(ctx, run); err != nil {
-		return err
-	}
-	if err := m.Store.CheckInvocationCleanup(ctx, run); err != nil {
-		return err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active[id] != nil {
@@ -405,6 +399,21 @@ func (m *WorkerManager) reopenAgentTask(ctx context.Context, run, id, role strin
 	}
 	if err = decodeJSONWithNumbers(raw, &worker); err != nil {
 		return err
+	}
+	// A continuation owns this session's producers, not healthy parallel
+	// sessions in the same originating run. Check inside the reopen transaction.
+	var pendingEffects int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM tool_calls WHERE run_id=? AND status IN ('dispatched','uncertain') AND invocation_id IN (SELECT id FROM messages WHERE worker_id=?)`, run, id).Scan(&pendingEffects); err != nil {
+		return err
+	}
+	if pendingEffects != 0 {
+		return ErrUncertainTool
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned' AND (COALESCE(json_extract(CAST(record AS TEXT),'$.logical_invocation_id'),'')='' OR json_extract(CAST(record AS TEXT),'$.logical_invocation_id') IN (SELECT id FROM messages WHERE worker_id=?))`, run, id).Scan(&pendingEffects); err != nil {
+		return err
+	}
+	if pendingEffects != 0 {
+		return fmt.Errorf("%w: session invocation cleanup is unresolved", process.ErrCleanup)
 	}
 	if worker.Definition == nil || worker.Role != role || worker.SessionID == "" {
 		return fmt.Errorf("%w: original agent session binding is unknown", ErrActionIntegrity)
@@ -483,22 +492,13 @@ func (m *WorkerManager) taskRedactions(run string, values map[string]string) map
 	return out
 }
 
-// Interrupt only the exact active turn. Queued messages retain their evidence
-// for origin cleanup; cancellation must not cancel another session owner.
+// Cancel and join the exact message before permitting recovery effects. A
+// queued turn is durably withdrawn so a later capacity grant cannot launch it.
 func (m *WorkerManager) joinCanceledTask(ctx context.Context, run, worker, message string) error {
 	m.mu.Lock()
-	var active string
-	err := m.Store.db.QueryRowContext(ctx, "SELECT id FROM messages WHERE worker_id=? AND status='running'", worker).Scan(&active)
-	done := m.done[worker]
-	if err == nil && active == message && m.activeRuns[worker] == run {
-		if cancel := m.active[worker]; cancel != nil {
-			cancel()
-		}
-	} else {
-		done = nil
-	}
+	done, err := m.cancelTaskLocked(ctx, run, worker, message)
 	m.mu.Unlock()
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil {
 		return err
 	}
 	if done != nil {
@@ -509,6 +509,50 @@ func (m *WorkerManager) joinCanceledTask(ctx context.Context, run, worker, messa
 		}
 	}
 	return nil
+}
+
+func (m *WorkerManager) cancelTaskLocked(ctx context.Context, run, worker, message string) (<-chan struct{}, error) {
+	tx, err := m.Store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = checkFence(ctx, tx); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	if err = tx.QueryRowContext(ctx, `SELECT m.record FROM messages m JOIN workers w ON w.id=m.worker_id WHERE m.id=? AND m.worker_id=? AND w.run_id=?`, message, worker, run).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var target WorkerMessage
+	if err = decodeJSONWithNumbers(raw, &target); err != nil {
+		return nil, err
+	}
+	var active string
+	err = tx.QueryRowContext(ctx, "SELECT id FROM messages WHERE worker_id=? AND status='running'", worker).Scan(&active)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var done <-chan struct{}
+	if (active == message || active == "") && m.activeRuns[worker] == run {
+		if cancel := m.active[worker]; cancel != nil {
+			cancel()
+		}
+		done = m.done[worker]
+	}
+	if target.Status == "queued" {
+		target.Status, target.FailureClass = RunStatusCanceled, "canceled"
+		target.Error = "task wait ended before provider admission"
+		target.FinishedAt = time.Now().UTC()
+		raw, err = json.Marshal(target)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE messages SET status=?,record=? WHERE id=? AND status='queued'", target.Status, raw, message); err != nil {
+			return nil, err
+		}
+	}
+	return done, tx.Commit()
 }
 
 // Ordered pipelines may disposition an explicitly continued native task error

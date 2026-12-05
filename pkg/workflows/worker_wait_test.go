@@ -379,3 +379,80 @@ func TestWorkerWaitRecoveredInterruptionRetainsExpiredDeadline(t *testing.T) {
 		t.Fatal("recovery changed original deadline", retained, err)
 	}
 }
+
+func TestWorkerWaitKeepsQualifiedOriginalPendingUntilRecoveryClaimsIt(t *testing.T) {
+	store, original, identity := managedUsageFixture(t)
+	witness := managedUsageWitness("sealed", 10)
+	var batch managedCodexBatchIdentity
+	if err := json.Unmarshal(witness.Batch, &batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.CallIDs = []string{"original-call"}
+	witness.Batch = mustManagedRecoveryJSON(batch)
+	if err := RecordManagedCodexUsage(original, identity.RunID, identity.ID, witness); err != nil {
+		t.Fatal(err)
+	}
+	if err := SealManagedCodexBatch(original, identity.RunID, identity.ID, witness.Digest, witness.Batch); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	manager := &WorkerManager{Store: store}
+	worker, err := manager.Get(ctx, identity.RunID, identity.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Status = RunStatusNeedsAttention
+	if err = manager.saveWorker(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.QueueResume(ctx, identity.RunID, "new-owner", true, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Status = RunStatusRunning
+	if err = store.Claim(ctx, current, RunStatusQueued); err != nil {
+		t.Fatal(err)
+	}
+	request := WorkerWaitRequest{RunID: identity.RunID, WorkerID: identity.WorkerID, MessageID: identity.ID, OperationID: "original", Deadline: time.Now().Add(time.Minute)}
+	for range 2 {
+		record, err := manager.observeWait(ctx, request)
+		if err != nil || record.Status != "pending" {
+			t.Fatalf("recoverable original stopped before scheduler claim: %+v %v", record, err)
+		}
+	}
+	candidate, err := manager.admitManagedCodexRecovery(ctx, worker)
+	if err != nil || candidate == nil {
+		t.Fatal(candidate, err)
+	}
+	message := candidate.message
+	message.Status, message.FinishedAt = RunStatusSucceeded, time.Now().UTC()
+	message.Result.Outputs = map[string]any{"text": "recovered original"}
+	raw, _ := json.Marshal(message)
+	if _, err = store.db.Exec("UPDATE messages SET status=?,record=? WHERE id=?", message.Status, raw, message.ID); err != nil {
+		t.Fatal(err)
+	}
+	record, err := manager.observeWait(ctx, request)
+	if err != nil || record.Status != "completed" || record.Result == nil || record.Result.Result.Outputs["text"] != "recovered original" {
+		t.Fatal(record, err)
+	}
+}
+
+func TestNativeTaskWithdrawalDoesNotLeaveQueuedWorkForLaterCapacity(t *testing.T) {
+	manager, request := waitFixture(t)
+	if err := manager.joinCanceledTask(context.Background(), request.RunID, request.WorkerID, request.MessageID); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := manager.Messages(context.Background(), request.RunID, request.WorkerID)
+	if err != nil || len(messages) != 1 || messages[0].Status != RunStatusCanceled || messages[0].FinishedAt.IsZero() {
+		t.Fatal(messages, err)
+	}
+	stop := serveWorkers(t, manager)
+	stop()
+	messages, err = manager.Messages(context.Background(), request.RunID, request.WorkerID)
+	if err != nil || messages[0].Status != RunStatusCanceled || !messages[0].StartedAt.IsZero() {
+		t.Fatal("withdrawn task was admitted", messages, err)
+	}
+}
