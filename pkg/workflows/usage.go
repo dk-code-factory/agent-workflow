@@ -298,13 +298,30 @@ func observeUsageTx(ctx context.Context, tx *sql.Tx, identity UsageIdentity, upd
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		counter, err = json.Marshal(observation)
+		// An omitted counter is unknown for this observation, not a new zero
+		// baseline. Retain the last reported component for the next delta.
+		highwater := observation
+		if highwater.InputTokens == nil {
+			highwater.InputTokens = previous.InputTokens
+		}
+		if highwater.CachedInputTokens == nil {
+			highwater.CachedInputTokens = previous.CachedInputTokens
+		}
+		if highwater.OutputTokens == nil {
+			highwater.OutputTokens = previous.OutputTokens
+		}
+		counter, err = json.Marshal(highwater)
 		if err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT INTO usage_session_counters VALUES(?,?,?) ON CONFLICT(origin_id,scope_key) DO UPDATE SET record=excluded.record", current.RunID, scope, counter); err != nil {
 			return err
 		}
+	}
+	if observation.Scope == "session" && current.SessionID == "" {
+		// Keep the provider's totals visible, but no session identity proves
+		// deduplication against other invocations.
+		observation.Complete = false
 	}
 	data, err := json.Marshal(observation)
 	if err != nil {
@@ -452,6 +469,9 @@ func SummarizeUsage(invocations []InvocationUsage) UsageSummary {
 				selected.Scope = partial.Scope
 			}
 		}
+		if selected.Scope == "session" && invocation.SessionID == "" {
+			selected.Complete = false
+		}
 		incomplete := !selected.Complete || !invocation.Finished
 		if incomplete {
 			out.Complete = false
@@ -496,7 +516,7 @@ func SummarizeUsage(invocations []InvocationUsage) UsageSummary {
 				out.Complete = false
 			}
 		}
-		if session {
+		if session && invocation.SessionID != "" {
 			add(&out.InputTokens, delta.InputTokens)
 			add(&out.CachedInputTokens, delta.CachedInputTokens)
 			add(&out.OutputTokens, delta.OutputTokens)

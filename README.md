@@ -924,7 +924,10 @@ return normalized totals plus provider/model and invocation detail. Status adds
 `normalized_usage`; existing raw `usage` and `cost_usd` outputs are unchanged.
 Input totals include Claude cache reads/creation. Cached input remains a separate
 reported subset. Provider thread counters are recorded as observations/deltas,
-not repeatedly added snapshots. Cached task checkpoints retain their originating
+not repeatedly added snapshots. Omitted counter components preserve their last
+reported session baseline. Totals without a session identity remain visible per
+invocation with `complete: false`, because cross-invocation reconciliation cannot
+be established. Cached task checkpoints retain their originating
 identity; formatting repairs and worker turns count separately.
 
 Unknown dollar cost is `null`, with `known_cost_usd` showing only reported
