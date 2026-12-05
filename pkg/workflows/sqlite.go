@@ -1085,10 +1085,34 @@ func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string)
 				if plan.RunID != id || plan.JobID != jobID || len(plan.Items) != 1 || plan.ResolvedBound != 0 {
 					return nativePlanInvalid()
 				}
-				if nonsecret(job.ForEach.Items, false) != nil || nonsecret(job.ForEach.Key, true) != nil || nonsecret(job.With, false) != nil {
+				// iterationPlan interprets only a top-level Items string; nested
+				// strings inside a literal array/object are payload data.
+				if text, ok := job.ForEach.Items.(string); ok && nonsecret(text, false) != nil {
 					return nativePlanInvalid()
 				}
-				req := RunRequest{runID: id, Ref: run.WorkflowRef, Metadata: snap.Metadata, Event: snap.Event, Execution: snap.Execution, actionContracts: snap.ActionContracts, Secrets: snap.SecretRefs}
+				if nonsecret(job.ForEach.Key, true) != nil || nonsecret(job.With, false) != nil {
+					return nativePlanInvalid()
+				}
+				// Canonical snapshot decoding does not establish call closure.
+				// Check it before iterationPlan dereferences the target definition.
+				ref, err := CanonicalLocalRef(job.Uses)
+				if err != nil || snap.Definitions[ref] == nil {
+					return nativePlanInvalid()
+				}
+				// Only owned references are projected into local forwarded names;
+				// no credential value is loaded to validate required-name presence.
+				references := map[string]string{}
+				for name, reference := range snap.SecretRefs {
+					references[name] = reference
+				}
+				for name, original := range snap.CredentialAliases {
+					reference, ok := snap.SecretRefs[original]
+					if !ok || reference == "" {
+						return nativePlanInvalid()
+					}
+					references[name] = reference
+				}
+				req := RunRequest{runID: id, Ref: run.WorkflowRef, Metadata: snap.Metadata, Event: snap.Event, Execution: snap.Execution, actionContracts: snap.ActionContracts, Secrets: references}
 				expected, err := pure.iterationPlan(jobID, job, inputs, req, needs, snap.Definitions)
 				if err != nil {
 					return err
@@ -1133,7 +1157,10 @@ func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string)
 				}
 				childID := iterationChildID(id, jobID, plan.Items[0].Key, 1)
 				child, ok := members[childID]
-				if !ok || completed.ChildID != childID || child.snap.ReusableInvocation != nil || !JSONValuesEqual(child.snap.Inputs, plan.Items[0].Inputs) || !JSONValuesEqual(completed.Jobs, child.run.Jobs) || !JSONValuesEqual(completed.Outputs, child.run.Outputs) || !JSONValuesEqual(result.Items[0], completed) {
+				// The empty typed call-input map is omitted from Snapshot JSON.
+				// Preserve strict equality for every nonempty input map.
+				sameInputs := len(child.snap.Inputs) == 0 && len(plan.Items[0].Inputs) == 0 || JSONValuesEqual(child.snap.Inputs, plan.Items[0].Inputs)
+				if !ok || completed.ChildID != childID || child.snap.ReusableInvocation != nil || !sameInputs || !JSONValuesEqual(completed.Jobs, child.run.Jobs) || !JSONValuesEqual(completed.Outputs, child.run.Outputs) || !JSONValuesEqual(result.Items[0], completed) {
 					return nativePlanInvalid()
 				}
 				ancestors, _ := snap.Metadata["iteration_ancestors"].([]any)
@@ -1145,8 +1172,7 @@ func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string)
 				if !JSONValuesEqual(child.snap.Metadata["iteration_ancestors"], wantAncestors) || nativeString(child.snap.Metadata, "iteration_logical_run_id") != actionHash([]any{logical, jobID, plan.Items[0].Key}) {
 					return nativePlanInvalid()
 				}
-				ref, err := CanonicalLocalRef(job.Uses)
-				if err != nil || child.run.WorkflowRef != ref {
+				if child.run.WorkflowRef != ref {
 					return nativePlanInvalid()
 				}
 				// Item.Outputs is omitted when empty in its typed checkpoint, whereas
