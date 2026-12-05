@@ -40,6 +40,7 @@ HEX = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 HELPERS = ("agent-workflow", "agent-workflow-runtime", "agent-workflow-guardian", "workflow-conformance")
 BRIDGE_FILES = ("bridge.mjs", "isolation.mjs", "broker-stream.mjs", "native-effort.mjs", "package.json", "package-lock.json")
+MAX_ARCHIVE_MEMBERS = 100000
 
 
 class InstallError(Exception):
@@ -163,11 +164,12 @@ def validate_build(root, version, goos, arch, manifest=None):
 def extract(archive, destination, prefix):
     """Validate the entire member graph before materializing regular files ourselves."""
     with tarfile.open(archive, "r:gz") as bundle:
-        members = bundle.getmembers()
+        members = []
         seen = set()
         total = 0
-        require(bool(members), "Empty distribution archive.")
-        for item in members:
+        for item in bundle:
+            require(len(members) < MAX_ARCHIVE_MEMBERS, "Distribution exceeds extraction limits.")
+            members.append(item)
             path = PurePosixPath(item.name)
             require(not path.is_absolute() and path.parts and path.parts[0] == prefix
                     and ".." not in path.parts and "\\" not in item.name
@@ -176,7 +178,8 @@ def extract(archive, destination, prefix):
             require(path.as_posix() not in seen, "Duplicate archive member.")
             seen.add(path.as_posix())
             total += item.size
-        require(len(members) <= 100000 and total <= 2 * 1024**3, "Distribution exceeds extraction limits.")
+            require(total <= 2 * 1024**3, "Distribution exceeds extraction limits.")
+        require(bool(members), "Empty distribution archive.")
         for item in members:
             path = destination.joinpath(*PurePosixPath(item.name).parts)
             if item.isdir():

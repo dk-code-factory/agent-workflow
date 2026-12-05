@@ -16,8 +16,8 @@ FIELDS = ("reproduction", "expected", "actual", "versions", "platform", "evidenc
 
 
 def sanitize(value):
-    value = re.sub(r"(?i)(authorization\s*[:=]\s*)[^\r\n]+", r"\1[REDACTED]", value)
-    value = re.sub(r"(?i)((?:[\w-]*(?:token|password|secret|api[_-]?key))\s*[:=]\s*)[^\s,;]+", r"\1[REDACTED]", value)
+    value = re.sub(r'''(?i)(["']?authorization["']?\s*[:=]\s*)[^\r\n]+''', r"\1[REDACTED]", value)
+    value = re.sub(r'''(?i)((?:["']?[\w-]*(?:token|password|secret|api[_-]?key)["']?)\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)''', r"\1[REDACTED]", value)
     value = re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]+)\b", "[REDACTED]", value)
     return re.sub(r"/(?:home|Users)/[^/\s]+", "<HOME>", value)
 
