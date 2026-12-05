@@ -5,6 +5,7 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -23,7 +24,7 @@ func TestDispatcherRuntimeOwnsInheritedPipeChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, control := range []string{"cancel", "invalid frame", "leader exit", "completion"} {
+	for _, control := range []string{"cancel", "invalid frame", "leader exit", "completion", "caller deadline"} {
 		t.Run(control, func(t *testing.T) {
 			root, _ := dispatcherFixture(t)
 			put(t, root, "host/main.py", `import os, subprocess, sys, time
@@ -51,7 +52,7 @@ time.sleep(60)
         time.sleep(60)
     if action == 'leader exit':
         os._exit(0)
-    if action == 'cancel':
+    if action in ('cancel', 'caller deadline'):
         time.sleep(60)
     return {'completed':True}
 `)
@@ -64,6 +65,18 @@ time.sleep(60)
 			request, _ := json.Marshal(map[string]string{"pid_file": pidFile, "action": control})
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
+			var scopes []DispatchScope
+			if control == "caller deadline" {
+				tick, clockErr := dispatcherMonotonicNS()
+				if clockErr != nil { t.Fatal(clockErr) }
+				ownedCtx, ownedCancel, deadlineErr := WithDispatcherCallerEnd(ctx, strconv.FormatInt(tick+int64(3*time.Second), 10))
+				if deadlineErr != nil { t.Fatal(deadlineErr) }
+				defer ownedCancel()
+				ctx = ownedCtx
+				hash := sha256.Sum256(request)
+				scopes = []DispatchScope{{Version: 1, RequestID: "owned-deadline-fixture", RequestDigest: fmt.Sprintf("%x", hash[:]),
+					Skill: "demo", Workspace: t.TempDir(), OriginalRoot: root, OriginalDigest: p.Digest(), HostDigest: manifest.Digest()}}
+			}
 			var owned struct {
 				Child       int    `json:"child"`
 				Parent      int    `json:"parent"`
@@ -135,7 +148,7 @@ time.sleep(60)
 					cancel()
 				}
 				return json.RawMessage(`null`), nil
-			})
+			}, scopes...)
 			if elapsed := time.Since(started); elapsed > 4*time.Second {
 				t.Fatalf("inherited pipe cleanup exceeded its prompt bound: %v err=%v", elapsed, err)
 			}
