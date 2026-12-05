@@ -1,9 +1,10 @@
 import argparse
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, contextmanager, redirect_stdout
 import importlib.util
 import io
 from itertools import product
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,14 @@ from unittest.mock import patch
 SPEC=importlib.util.spec_from_file_location('managed_container',Path(__file__).with_name('codex_managed_container.py'))
 CONTAINER=importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CONTAINER)
+
+@contextmanager
+def umask(value):
+    original = os.umask(value)
+    try:
+        yield
+    finally:
+        os.umask(original)
 
 class ManagedContainerInputs(unittest.TestCase):
     def test_relative_and_absolute_output_share_caller_identity(self):
@@ -43,9 +52,9 @@ class ManagedContainerInputs(unittest.TestCase):
                 self.assertEqual(kwargs['cwd'],repo)
                 return 'b'*40
             with chdir(caller), patch.object(CONTAINER,'REPO',repo), redirect_stdout(io.StringIO()):
-                for backend,native,relative in product(('docker','podman'),(False,True),(True,False)):
-                    with self.subTest(backend=backend,native=native,relative=relative):
-                        output=caller/f'{backend} native={native} relative={relative} fixture'
+                for backend,native,relative,mask in product(('docker','podman'),(False,True),(True,False),(0o022,0o077)):
+                    with self.subTest(backend=backend,native=native,relative=relative,umask=mask), umask(mask):
+                        output=caller/f'{backend} native={native} relative={relative} umask={mask} fixture'
                         def run(argv, **kwargs):
                             if argv[0]=='go':
                                 destination=Path(argv[argv.index('-o')+1])
@@ -58,6 +67,8 @@ class ManagedContainerInputs(unittest.TestCase):
                                 self.assertIn(context,[output/'context']+([output/'aliased-native',output/'wrong-build-label'] if native else []))
                                 self.assertEqual((context/'Dockerfile').read_text().splitlines()[0],'FROM '+(image if primary else 'sha256:'+'b'*64))
                                 if primary:
+                                    for name,mode in [('production-guardian',0o755),('relay.mjs',0o644),('guardian-fixture.sh',0o755),('bridge/bridge.mjs',0o644)]:
+                                        self.assertEqual((context/name).stat().st_mode & 0o777,mode)
                                     self.assertIn('agent-workflow.codex-cli="'+('0.167.1' if native else '0.172.0')+'"', (context/'Dockerfile').read_text())
                                     self.assertIn('agent-workflow.claude-sdk="0.3.332"', (context/'Dockerfile').read_text())
                                 self.assertTrue((output/'context/production-guardian').is_file())

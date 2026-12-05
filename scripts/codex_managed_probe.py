@@ -37,6 +37,7 @@ def main():
     parser.add_argument("--permit-shape", choices=["epoch", "legacy-v12"], default="epoch")
     parser.add_argument("--denied-tool", default="exec_command")
     args = parser.parse_args()
+    args.output = args.output.absolute()
     args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
     (args.output / "harness.py").write_bytes(Path(__file__).read_bytes())
     receipt = {"scope": "local fake gateway; no production admission", "case": args.case, "harness_sha256": sha_file(__file__), "passed": False}
@@ -45,6 +46,7 @@ def main():
     stream_started, finish_stream = threading.Event(), threading.Event()
     deadline = time.monotonic() + 45
     process = None
+    error_file = None
     server = None
     binary_fd = None
     restricted_directory = None
@@ -495,6 +497,8 @@ def main():
                 pass
             process.wait(timeout=3)
             receipt["process_exit"] = process.returncode
+        if error_file is not None:
+            error_file.close()
         if binary_fd is not None:
             os.close(binary_fd)
         for fd in [cut_ready, cut_writer]:

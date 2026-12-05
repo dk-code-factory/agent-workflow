@@ -95,6 +95,16 @@ def verify_workspace_lock(original, patched):
         raise ValueError("managed lock correction changes external packages or non-version data")
 
 
+def apply_source_patch(source, patch):
+    # The extracted tree has no repository metadata. Do not discover an enclosing
+    # checkout or inherit a caller's Git directory when applying its root paths.
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    environment["GIT_CEILING_DIRECTORIES"] = str(source.parent)
+    for flags in (["--check"], []):
+        subprocess.run(["git", "apply", *flags, "--whitespace=error-all", str(patch)],
+                       cwd=source, env=environment, check=True)
+
+
 def prepare(args):
     value, patch = manifest()
     output = args.output.absolute()
@@ -119,8 +129,7 @@ def prepare(args):
         original_lock = source_lock.read_bytes()
         if hashlib.sha256(original_lock).hexdigest() != value["upstream_lock_sha256"]:
             raise ValueError("upstream source lock differs from the reviewed release pin")
-        subprocess.run(["git", "apply", "--check", "--whitespace=error-all", str(patch)], cwd=source, check=True)
-        subprocess.run(["git", "apply", "--whitespace=error-all", str(patch)], cwd=source, check=True)
+        apply_source_patch(source, patch)
         verify_workspace_lock(original_lock, source_lock.read_bytes())
         if digest(source_lock) != value["source_lock_sha256"]:
             raise ValueError("patched source lock differs from the reviewed workspace-version correction")
@@ -193,7 +202,7 @@ def group_members(group):
         try:
             # Linux process names may contain arbitrary bytes, including non-UTF-8.
             fields = (directory / "stat").read_bytes().rsplit(b")", 1)[1].split()
-        except (FileNotFoundError, ProcessLookupError):
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
         if int(fields[2]) == group:
             members.append({"pid": int(directory.name), "state": fields[0].decode("ascii")})

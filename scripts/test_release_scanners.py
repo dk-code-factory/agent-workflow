@@ -1,5 +1,6 @@
 """Offline checks for pinned scanner installation and image compression."""
 import gzip
+from contextlib import chdir
 import hashlib
 import importlib.util
 import io
@@ -61,6 +62,14 @@ class ScannerTests(unittest.TestCase):
         fetch, _ = self.install(data)
         fetch.assert_not_called()
         self.assertEqual((self.bin / 'syft').read_bytes(), b'binary')
+
+    def test_current_directory_executes_the_installed_binary_by_absolute_path(self):
+        with chdir(self.root):
+            self.bin = Path('.')
+            _, run = self.install(self.bundle())
+        run.assert_called_once_with([str(self.root / 'syft'), '--version'], check=True,
+                                    capture_output=True, text=True)
+        self.assertEqual((self.root / 'syft').read_bytes(), b'binary')
 
     def test_download_checksum_mismatch_never_installs_or_caches(self):
         data = self.bundle()
