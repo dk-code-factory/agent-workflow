@@ -39,7 +39,17 @@ func startPortableHelperWorker(t *testing.T, helper string) (*portableHelperWork
 	ctx, cancel := context.WithCancel(t.Context())
 	worker := &portableHelperWorker{cancel: cancel, done: make(chan struct{}), slot: make(chan struct{}, 1)}
 	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-u", "-c", string(source), filepath.Dir(helper))
-	process.Configure(cmd)
+	cleanup, err := process.Supervise(cmd)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			cleanup()
+		}
+	}()
 	cmd.WaitDelay = time.Second
 	cmd.Stderr = os.Stderr
 	if worker.input, err = cmd.StdinPipe(); err != nil {
@@ -60,7 +70,8 @@ func startPortableHelperWorker(t *testing.T, helper string) (*portableHelperWork
 		output.Close()
 		return nil, err
 	}
-	go func() { _ = cmd.Wait(); close(worker.done) }()
+	started = true
+	go func() { _ = cmd.Wait(); cleanup(); close(worker.done) }()
 	t.Cleanup(func() { cancel(); <-worker.done })
 	return worker, nil
 }

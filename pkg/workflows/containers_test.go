@@ -222,7 +222,11 @@ func (d *workflowDocker) command(c *fakeContainer, argv []string, input []byte, 
 		}
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	process.Configure(cmd)
+	cleanup, setupErr := process.Supervise(cmd)
+	if setupErr != nil {
+		return nil, []byte(setupErr.Error()), 127
+	}
+	defer cleanup()
 	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)

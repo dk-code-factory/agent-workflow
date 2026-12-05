@@ -556,7 +556,11 @@ func TestPortablePRFixStockEngineRetainsSessionsAndInputSensitiveCoverage(t *tes
 		defer cancelCommand()
 		command := exec.CommandContext(commandContext, "python3", "-B", filepath.Join(closure, "helpers", "action.py"), argv[len(argv)-1])
 		command.Dir, command.Env, command.Stdin = root, append(os.Environ(), environment...), bytes.NewReader(input)
-		process.Configure(command)
+		cleanup, setupErr := process.Supervise(command)
+		if setupErr != nil {
+			return nil, []byte(setupErr.Error()), 1, true
+		}
+		defer cleanup()
 		command.WaitDelay = time.Second
 		output, executeErr := command.CombinedOutput()
 		if executeErr != nil {
