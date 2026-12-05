@@ -21,7 +21,7 @@ func sdkFailureDiagnosticRunner(t *testing.T, sdk string) *Runner {
 		t.Skip("Node unavailable")
 	}
 	root := t.TempDir()
-	for _, name := range []string{"bridge.mjs", "isolation.mjs", "broker-stream.mjs"} {
+	for _, name := range []string{"bridge.mjs", "isolation.mjs", "broker-stream.mjs", "native-effort.mjs"} {
 		data, err := os.ReadFile(filepath.Join("../../bridge/claude", name))
 		if err != nil {
 			t.Fatal(err)

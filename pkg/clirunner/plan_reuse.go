@@ -126,7 +126,8 @@ func planOccurrenceReuse(base planReuseRuntimeBase, instructionIdentity string, 
 		Turns, TurnCeiling       int
 		FormattingTool           bool
 		OutputDigest             string
-	}{base.identity, instructionIdentity, occurrence.Model, occurrence.Effort, occurrence.Workspace, occurrence.NativeTools, occurrence.BrokerGrants, occurrence.NativePolicy, occurrence.Turns, occurrence.TurnCeiling, occurrence.FormattingTool, occurrence.OutputDigest})
+		EffortProfile            string `json:"effort_profile,omitempty"`
+	}{base.identity, instructionIdentity, occurrence.Model, occurrence.Effort, occurrence.Workspace, occurrence.NativeTools, occurrence.BrokerGrants, occurrence.NativePolicy, occurrence.Turns, occurrence.TurnCeiling, occurrence.FormattingTool, occurrence.OutputDigest, occurrence.EffortProfile})
 	e.WorkspaceIdentity = planReuseDigest(occurrence.Workspace)
 	if occurrence.Skill == "selected" {
 		e.SkillStatus, e.SkillIdentity = "admitted", occurrence.scopedSkillIdentity

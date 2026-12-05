@@ -138,6 +138,17 @@ func (m *WorkerManager) observeWait(ctx context.Context, req WorkerWaitRequest) 
 			return record, fmt.Errorf("%w: wait operation binding changed", ErrActionIntegrity)
 		}
 	}
+	if err = validateRetainedNativeTaskEffort(worker, message); err != nil {
+		return record, err
+	}
+	if record.Result != nil {
+		if worker.Definition != nil && worker.Definition.NativeEffortProfile != "" && (record.Result.ID != message.ID || record.Result.TaskAttemptID != message.TaskAttemptID) {
+			return record, fmt.Errorf("%w: frozen effort wait identity changed", ErrActionIntegrity)
+		}
+		if err = validateRetainedNativeTaskEffort(worker, *record.Result); err != nil {
+			return record, err
+		}
+	}
 	previous := record.Status
 	if record.Status == "pending" {
 		// A committed terminal mailbox result is authoritative, including when its

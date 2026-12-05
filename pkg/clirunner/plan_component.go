@@ -82,7 +82,7 @@ func (r *Runner) InspectNativePlanComponentControls(ctx context.Context, source 
 		return result, nil
 	}
 	result.DefinitionSHA256, result.DefinitionDigest, result.OutputDigest = o.DefinitionSHA256, o.DefinitionDigest, o.OutputDigest
-	result.EffectiveControls = &workflows.NativeComponentEffectiveControls{Model: o.Model, Effort: o.Effort, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
+	result.EffectiveControls = &workflows.NativeComponentEffectiveControls{Model: o.Model, Effort: o.Effort, EffortProfile: o.EffortProfile, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
 	if o.ReuseEvidence != nil && o.ReuseEvidence.Status == "admitted" && o.ReuseEvidence.SkillStatus == "none" {
 		result.Status, result.Scoped = "controls_admitted", o.ReuseEvidence
 	} else if o.ReuseEvidence != nil {

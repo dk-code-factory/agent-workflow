@@ -34,6 +34,7 @@ type NativeOccurrenceReuseEvidence struct {
 type NativeComponentEffectiveControls struct {
 	Model          string      `json:"model"`
 	Effort         string      `json:"effort"`
+	EffortProfile  string      `json:"effort_profile,omitempty"`
 	NativeTools    []string    `json:"native_tools"`
 	BrokerGrants   []ToolGrant `json:"broker_grants"`
 	Turns          int         `json:"turns"`

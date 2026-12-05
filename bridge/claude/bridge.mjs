@@ -1,4 +1,5 @@
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { nativeEffortControl, nativeEffortIntegrityError, isNativeEffortIntegrityError, nativeEffortAuthenticationFailure } from './native-effort.mjs';
 import { BrokerStream, brokerResultText } from './broker-stream.mjs';
 import { z } from 'zod';
 import { createInterface } from 'node:readline';
@@ -22,6 +23,16 @@ let expected = new Set();
 let batchKnown = false;
 let modelIdle = false;
 let brokerStream;
+let effortControl;
+let effortRequested = false;
+let effortFailure;
+let effortAuthenticationFailed = false;
+let effortIntegrityFailed = false;
+let settleEffort;
+const effortBound = new Promise(resolve => {
+  let settled = false;
+  settleEffort = error => { if (!settled) { settled = true; resolve(error); } };
+});
 let nativeProcess;
 let nativeExit;
 let nativeExited = false;
@@ -29,6 +40,12 @@ function invalidateOriginal(error) {
   // SDK graceful close ends stdin and waits ~2 s. A malformed original
   // response must not turn that EOF into synthetic tool results/new model work.
   // This is exclusively the exact ChildProcess returned by our SDK spawn hook.
+  if (effortRequested) {
+    if (isNativeEffortIntegrityError(error)) effortIntegrityFailed = true;
+    if (nativeEffortAuthenticationFailure(error)) effortAuthenticationFailed = true;
+    if (!effortFailure || isNativeEffortIntegrityError(error)) effortFailure = error;
+    effortControl?.invalidate(error); settleEffort(error); releasePrompt(false);
+  }
   if (nativeProcess && !nativeExited) nativeProcess.kill('SIGKILL');
   running?.close();
   return error;
@@ -42,6 +59,7 @@ let partialUsage;
 let attemptEvidence;
 let attemptTimer;
 let knownMessageUsage;
+let knownEffortTerminal;
 let isolatedInitialization = false;
 let bindModel;
 let initializedModel;
@@ -75,7 +93,11 @@ lines.on('line', line => {
     if (frame.version !== 2) throw new Error('bridge protocol version mismatch');
     if (frame.type === 'turn_start') {
       if (!start) throw new Error('duplicate turn start');
+      effortRequested = Boolean(frame.native_effort);
       const resolve = start.resolve; start = undefined; resolve(frame);
+    } else if (frame.type === 'native_effort_bound') {
+      if (!effortControl) throw new Error('Unrequested native effort acknowledgement');
+      effortControl.bind(frame); settleEffort();
     } else if (frame.type === 'model_bound') {
       if (!initializedModel || frame.model !== initializedModel) throw new Error('Controller model identity differs from initialization');
       bindModel(true);
@@ -88,7 +110,7 @@ lines.on('line', line => {
       else callback.resolve({ content: [{ type: 'text', text: brokerResultText(line) }] });
     } else if (frame.type === 'interrupt') {
       interrupted = true;
-      if (brokerStream) invalidateOriginal(new Error('turn interrupted'));
+      if (brokerStream || effortRequested) invalidateOriginal(new Error('turn interrupted'));
       rejectPending(new Error('turn interrupted'));
       if (running) void running.interrupt().then(() => emit({ type: 'interrupted', session_id: sessionID })).catch(() => {});
     } else if (frame.type === 'native_permit') {
@@ -99,14 +121,15 @@ lines.on('line', line => {
       else { nativeActive.add(frame.call_id); permit.resolve(); }
     } else throw new Error('unknown bridge control frame');
   } catch (error) {
+    if (effortRequested && error !== effortFailure) error = nativeEffortIntegrityError();
     if (start) { start.reject(error); start = undefined; }
-    if (brokerStream) invalidateOriginal(error);
+    if (brokerStream || effortRequested) invalidateOriginal(error);
     rejectPending(error); process.exitCode = 1; running?.close(); lines.close();
   }
 });
 lines.on('close', () => {
   if (start) { start.reject(new Error('controller disconnected before turn start')); start = undefined; }
-  if (!terminal) { if (brokerStream) invalidateOriginal(new Error('controller lifetime ended')); rejectPending(new Error('controller lifetime ended')); running?.close(); }
+  if (!terminal) { if (brokerStream || effortRequested) invalidateOriginal(new Error('controller lifetime ended')); rejectPending(new Error('controller lifetime ended')); running?.close(); }
 });
 
 emit({ type: 'hello', provider_version: 'claude-agent-sdk@' + sdkVersion });
@@ -114,6 +137,11 @@ try {
   const request = await requestReady;
   sessionID = request.repair_only ? '' : (request.session_id ?? '');
   const skill = request.skill;
+  if (request.native_effort) {
+    effortControl = nativeEffortControl(request.native_effort, sessionID);
+    if (effortFailure) throw effortFailure;
+    if (request.model !== request.native_effort.model || skill || request.repair_only || request.task_policy) throw nativeEffortIntegrityError();
+  }
   const taskPolicy = request.task_policy;
   const child = skill?.child;
   if (skill && (request.repair_only || !['claude-sdk@0.3.332/local-skill-v1', 'claude-sdk@0.3.332/sonnet46-one-read-child-v1'].includes(skill.profile) || Boolean(child) !== (skill.profile === 'claude-sdk@0.3.332/sonnet46-one-read-child-v1') || skill.qualified !== 'aw-' + skill.name + ':' + skill.name || typeof skill.root !== 'string' || typeof skill.arguments !== 'string')) throw new Error('Invalid admitted skill contract');
@@ -196,7 +224,7 @@ try {
       if (!callID || pending.has(callID)) throw new Error('broker callback lacks a stable tool-use identity');
       return new Promise((resolve, reject) => {
         pending.set(callID, { resolve, reject });
-        emit({ type: 'tool_request', call_id: callID, server: definition.server, tool: definition.name, arguments: args });
+        emit({ type: 'tool_request', ...(effortControl ? { session_id: sessionID } : {}), call_id: callID, server: definition.server, tool: definition.name, arguments: args });
         setImmediate(barrier);
       });
     }, { annotations: { readOnlyHint: false } });
@@ -228,17 +256,19 @@ try {
     mcpServers: customTools.length ? { broker: createSdkMcpServer({ name: 'broker', version: '2.0.0', tools: customTools, ...(brokerStream ? { alwaysLoad: true } : {}) }) } : {},
     tools: nativeTools, allowedTools: allowed, permissionMode: 'default', persistSession: !request.repair_only,
     includePartialMessages: true,
-    ...(brokerStream ? { spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
-      if (nativeProcess) throw new Error('Managed SDK attempted to replace its original process');
+    ...(brokerStream || effortControl ? { spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
+      if (nativeProcess) throw effortControl ? invalidateOriginal(nativeEffortIntegrityError()) : new Error('Managed SDK attempted to replace its original process');
       const child = spawn(command, args, { cwd, env, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       nativeProcess = child;
       nativeExit = new Promise(resolve => { child.once('exit', () => { nativeExited = true; resolve(); }); child.once('error', () => { if (!child.pid) { nativeExited = true; resolve(); } }); });
       child.stderr.on('data', () => {}); // drain; no unbounded diagnostic retention
       return child;
     } } : {}),
+    ...(effortControl ? { effort: 'high' } : {}),
     ...(child ? { effort: 'high', maxTurns: 4, includeHookEvents: true, forwardSubagentText: true } : {}),
     hooks: {
-      PreToolUse: [{ ...(skill || taskPolicy ? { onFailure: 'block' } : {}), hooks: [async input => {
+      PreToolUse: [{ ...(skill || taskPolicy || effortControl ? { onFailure: 'block' } : {}), hooks: [async input => {
+        if (effortControl) { try { effortControl.hook(input); } catch (error) { throw invalidateOriginal(error); } }
         if (attemptEvidence) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Original native attempt is uncertain' } };
         if (!isolatedInitialization) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Provider initialization is not verified' } };
         let permitEvidence;
@@ -270,7 +300,7 @@ try {
           // hook permits effects, including work scheduled after a broker wait.
           await new Promise((resolve, reject) => {
             nativePermits.set(input.tool_use_id, { resolve, reject });
-            emit({ type: 'native_request', call_id: input.tool_use_id, tool: input.tool_name, ...(permitEvidence ? { data: permitEvidence } : {}) });
+            emit({ type: 'native_request', ...(effortControl ? { session_id: input.session_id } : {}), call_id: input.tool_use_id, tool: input.tool_name, ...(permitEvidence ? { data: permitEvidence } : {}) });
           });
         }
         return {};
@@ -279,8 +309,10 @@ try {
       // End a plain terminal answer without the CLI's missing-formatter
       // reminder making another model call. Ordinary inspection tool batches
       // and the first StructuredOutput call still use the original turn.
-      ...(request.schema && !request.repair_only && !request.managed_broker ? {
+      ...(effortControl || request.schema && !request.repair_only && !request.managed_broker ? {
         Stop: [{ onFailure: 'block', hooks: [async input => {
+          if (effortControl) { try { emit({ type: 'native_effort_stop', session_id: input.session_id, data: effortControl.hook(input, true) }); } catch (error) { throw invalidateOriginal(error); } }
+          if (!(request.schema && !request.repair_only && !request.managed_broker)) return {};
           originalStopText = input.last_assistant_message;
           return { continue: false, stopReason: 'The engine validates the original structured response.' };
         }] }],
@@ -296,17 +328,25 @@ try {
         }] }],
       } : {}),
     },
-    canUseTool: async (name, input) => allowed.includes(name) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Tool is outside the engine role policy' },
+    canUseTool: async (name, input) => {
+      if (effortControl) { try { if (!isolatedInitialization) throw nativeEffortIntegrityError(); effortControl.permission(); } catch (error) { throw invalidateOriginal(error); } }
+      return allowed.includes(name) ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: 'Tool is outside the engine role policy' };
+    },
   };
   if (request.schema && !request.repair_only && !request.managed_broker) options.outputFormat = { type: 'json_schema', schema: request.schema };
   let finishInput;
   const inputDone = new Promise(resolve => { finishInput = resolve; });
   async function* prompt() {
-    if ((skill || taskPolicy || brokerStream) && !await promptReady) return;
+    if ((skill || taskPolicy || brokerStream || effortControl) && !await promptReady) return;
     yield { type: 'user', session_id: sessionID, message: { role: 'user', content: request.prompt }, parent_tool_use_id: null };
     await inputDone;
   }
   running = query({ prompt: prompt(), options });
+  if (effortControl) {
+    emit({ type: 'native_effort_ready', data: await effortControl.prepare(running) });
+    const failure = await effortBound;
+    if (failure) throw failure;
+  }
   if (skill || brokerStream) {
     const initialization = await running.initializationResult();
     if (skill) {
@@ -334,21 +374,34 @@ try {
     assertNativeTaskAcknowledgement(await running.initializationResult());
     releasePrompt(true);
   }
+  if (effortControl) releasePrompt(true);
   if (interrupted) await running.interrupt();
   try {
     for await (const message of running) {
       try {
+      // The requested resumed identity is immutable; a fresh session pins once.
+      if (effortControl && (message.session_id !== undefined || message.type === 'system' && message.subtype === 'init')) effortControl.observeSession(message.session_id);
       if (message.type === 'system' && message.subtype === 'init') {
         if (taskPolicy) assertNativeTaskInitialization(message, taskPolicy, Boolean(request.schema));
-        else if (skill) assertSelectedInitialization(message, skill); else assertIsolatedInitialization(message);
+        else if (skill) assertSelectedInitialization(message, skill); else {
+          try { assertIsolatedInitialization(message); } catch (error) { throw effortControl ? nativeEffortIntegrityError() : error; }
+        }
         isolatedInitialization = true;
         if (taskPolicy) emit({ type: 'progress', data: { type: 'native_task_policy', policy: taskPolicy, formatting_tool: Boolean(request.schema) } });
         emit({ type: 'progress', data: { type: 'discovery_isolation', plugins: message.plugins, skills: message.skills } });
       }
       if (message.session_id) { sessionID = message.session_id; emit({ type: 'session', session_id: sessionID }); }
-      if ((skill || brokerStream) && (message.type === 'system' && message.subtype === 'api_retry' || message.subagent_retry || message.type === 'assistant' && message.error)) {
+      if ((skill || brokerStream || effortControl) && (message.type === 'system' && message.subtype === 'api_retry' || message.subagent_retry || message.type === 'assistant' && message.error)) {
+        if (effortControl) {
+          if (message.type !== 'assistant' || message.subagent_retry) throw nativeEffortIntegrityError();
+          // A public SDK API-error envelope is a failed original provider turn,
+          // not evidence that its effort/model/session controls changed.
+          const error = new Error('Native effort original turn failed');
+          if (nativeEffortAuthenticationFailure(message)) effortAuthenticationFailed = true;
+          throw error;
+        }
         attemptEvidence = message;
-        if (brokerStream) invalidateOriginal(new Error('Original native attempt is uncertain'));
+        if (brokerStream || effortRequested) invalidateOriginal(new Error('Original native attempt is uncertain'));
         emit({ type: skill ? 'skill_attempt_uncertainty' : 'broker_attempt_uncertainty', session_id: sessionID, data: { key: 'retry:' + createHash('sha256').update(canonical(message)).digest('hex'), session_id: sessionID, provider: 'claude-sdk', raw: message } });
         // Cancel the same query, then drain its original terminal/accounting.
         // Never start another query or turn to recover missing usage.
@@ -413,15 +466,25 @@ try {
         if (message.event?.type === 'message_stop') { modelIdle = true; setImmediate(barrier); }
       }
       if (message.type === 'result') {
-        if (!isolatedInitialization) throw new Error('Provider omitted isolation initialization');
+        if (!isolatedInitialization) throw effortControl ? nativeEffortIntegrityError() : new Error('Provider omitted isolation initialization');
         const succeeded = !attemptEvidence && message.subtype === 'success' && !message.is_error && (!skill || message.api_error == null && message.api_error_status == null);
+        if (succeeded && effortControl) {
+          // Accounting is an observation of the original SDK terminal, independent
+          // of whether its applied-control completion is acceptable.
+          const usage = {};
+          for (const key of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']) if (message.usage?.[key] !== undefined) usage[key] = message.usage[key];
+          knownEffortTerminal = { usage, ...(message.total_cost_usd !== undefined ? { cost_usd: message.total_cost_usd } : {}) };
+          emit({ type: 'native_effort_terminal', session_id: sessionID, data: { ...knownEffortTerminal, model: request.model, provider_status: message.subtype } });
+          effortControl.complete();
+        }
         if (succeeded && brokerStream && (!brokerStream.current?.proof || brokerStream.current.remaining.size)) throw new Error('Original broker/model batch did not settle');
-        const failureEvidence = attemptEvidence ?? (brokerStream && !succeeded ? message : undefined);
+        const failureEvidence = effortControl ? undefined : attemptEvidence ?? (brokerStream && !succeeded ? message : undefined);
+        if (effortControl && !succeeded && nativeEffortAuthenticationFailure(message)) effortAuthenticationFailed = true;
         const text = message.structured_output !== undefined ? JSON.stringify(message.structured_output) : (originalStopText ?? message.result ?? '');
         if (child && childCall) childEvidence('parent_terminal', message);
         terminal = true;
-        emit({ type: 'result', session_id: sessionID, status: succeeded ? 'succeeded' : 'failed', provider_status: message.subtype, provider_version: 'claude-agent-sdk@' + sdkVersion,
-          outputs: { text, response: text, usage: message.usage, structured: message.structured_output, cost_usd: message.total_cost_usd, ...(child ? { native_child_result: message } : {}), ...(failureEvidence ? { usage_incomplete: true, native_attempt_error: failureEvidence } : {}) }, error: succeeded ? undefined : attemptEvidence ? 'Original native attempt has incomplete usage/effects' : (message.errors ?? [message.subtype]).join('; ') });
+        emit({ type: 'result', session_id: sessionID, status: succeeded ? 'succeeded' : 'failed', error_class: effortIntegrityFailed ? 'action_integrity' : effortAuthenticationFailed ? 'authentication' : undefined, provider_status: message.subtype, provider_version: 'claude-agent-sdk@' + sdkVersion,
+          outputs: { text, response: text, usage: message.usage, structured: message.structured_output, cost_usd: message.total_cost_usd, ...(child ? { native_child_result: message } : {}), ...(failureEvidence ? { usage_incomplete: true, native_attempt_error: failureEvidence } : {}) }, error: succeeded ? undefined : effortControl ? effortIntegrityFailed ? (effortAuthenticationFailed ? 'Native effort control integrity failed; authentication failed' : 'Native effort control integrity failed') : effortAuthenticationFailed ? 'Native effort original authentication failed' : 'Native effort original turn failed' : attemptEvidence ? 'Original native attempt has incomplete usage/effects' : (message.errors ?? [message.subtype]).join('; ') });
         break;
       }
       emit({ type: 'progress', session_id: sessionID, data: { type: message.type } });
@@ -430,10 +493,10 @@ try {
   } finally { finishInput(); }
   if (!terminal) throw new Error('SDK ended without terminal result');
 } catch (error) {
-  if (brokerStream) { invalidateOriginal(error); if (nativeExit) await nativeExit; }
+  if (brokerStream || effortRequested) { invalidateOriginal(error); if (nativeExit) await nativeExit; }
   terminal = true;
-  emit({ type: 'result', session_id: sessionID, status: 'failed', outputs: { usage: knownMessageUsage ?? partialUsage, usage_incomplete: true, ...(attemptEvidence ? { native_attempt_error: attemptEvidence } : {}) }, error: String(error) }); process.exitCode = 1;
-} finally { terminal = true; clearTimeout(attemptTimer); releasePrompt(false); rejectPending(new Error('provider turn ended')); running?.close(); lines.close(); }
+  emit({ type: 'result', session_id: sessionID, status: 'failed', error_class: effortIntegrityFailed || isNativeEffortIntegrityError(error) ? 'action_integrity' : effortAuthenticationFailed ? 'authentication' : undefined, outputs: { ...(knownEffortTerminal ?? { usage: knownMessageUsage ?? partialUsage }), usage_incomplete: true, ...(attemptEvidence ? { native_attempt_error: attemptEvidence } : {}) }, error: effortControl ? effortIntegrityFailed || isNativeEffortIntegrityError(error) ? (effortAuthenticationFailed ? 'Native effort control integrity failed; authentication failed' : 'Native effort control integrity failed') : effortAuthenticationFailed ? 'Native effort original authentication failed' : 'Native effort original turn failed' : String(error) }); process.exitCode = 1;
+} finally { terminal = true; clearTimeout(attemptTimer); releasePrompt(false); settleEffort(new Error('provider turn ended')); rejectPending(new Error('provider turn ended')); running?.close(); lines.close(); }
 
 function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
