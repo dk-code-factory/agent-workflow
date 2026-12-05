@@ -134,6 +134,7 @@ type Job struct {
 }
 
 type Step struct {
+	CallerDeadline          string                   `json:"caller-deadline,omitempty" yaml:"caller-deadline,omitempty"`
 	Revalidation            *ContainerRevalidation   `json:"revalidation,omitempty" yaml:"revalidation,omitempty"`
 	SkillAdmissions         map[string]*SkillBinding `json:"skill_admissions,omitempty" yaml:"-"`
 	Skill                   *SkillInvocation         `json:"skill_invocation,omitempty" yaml:"-"`
