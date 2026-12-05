@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/toolschema"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
-	"github.com/google/jsonschema-go/jsonschema"
 )
 
 var ErrUncertainTool = errors.New("external tool outcome is uncertain; inspect before explicit recovery")
@@ -216,11 +216,7 @@ func (t *toolBinding) Call(ctx context.Context, req ToolRequest) (json.RawMessag
 }
 
 func validateToolArguments(definition ToolDefinition, args any) error {
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(definition.InputSchema, &schema); err != nil {
-		return fmt.Errorf("invalid pinned tool schema: %w", err)
-	}
-	resolved, err := schema.Resolve(nil)
+	resolved, err := toolschema.Compile(definition.InputSchema)
 	if err != nil {
 		return fmt.Errorf("unsupported pinned tool schema: %w", err)
 	}
