@@ -187,15 +187,41 @@ func onlyError(err, target error) bool {
 
 // executionFailureStatus arbitrates errors before their owning step or job is
 // persisted. A canceled context cannot turn a genuine returned failure into a
-// canceled result that aggregation would discard. Deadline behavior is retained.
+// canceled result that aggregation would discard. The enclosing run still
+// publishes canceled status when its deadline expires.
 func executionFailureStatus(ctx context.Context, err error) string {
 	if errors.Is(err, process.ErrCleanup) || errors.Is(err, operational.ErrUnavailable) || errors.Is(err, ErrActionIntegrity) {
 		return RunStatusNeedsAttention
 	}
-	if ctx.Err() != nil && (ctx.Err() != context.Canceled || cancellationOnly(err)) {
+	if ctx.Err() != nil && contextFailureOnly(err) {
 		return RunStatusCanceled
 	}
 	return RunStatusFailed
+}
+
+// A joined context interruption is still cancellation-only, whereas a joined
+// provider, command, or storage error must survive job aggregation.
+func contextFailureOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		found := false
+		for _, cause := range joined.Unwrap() {
+			if cause == nil {
+				continue
+			}
+			found = true
+			if !contextFailureOnly(cause) {
+				return false
+			}
+		}
+		return found
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return contextFailureOnly(wrapped.Unwrap())
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func hardExecutionFailure(err error) bool {

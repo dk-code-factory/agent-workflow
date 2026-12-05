@@ -221,7 +221,7 @@ func (e *Executor) executeStepBlock(ctx context.Context, step Step, path string,
 					}
 					// A continued leaf failure is a completed branch. Structural
 					// branches propagate all unhandled errors from their sequences.
-					if failure != nil && !isStepBlock(child) && child.ContinueOnError && !req.ordered && !hardExecutionFailure(failure) {
+					if failure != nil && !isStepBlock(child) && child.ContinueOnError && !hardExecutionFailure(failure) && (!req.ordered || e.observedNativeTaskFailure(childCtx, child, r, childEC)) {
 						failure = nil
 					}
 					done <- branchResult{i, r, childEC.Steps, failure}
