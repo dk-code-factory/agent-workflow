@@ -111,7 +111,7 @@ func TestSkillChildUsageUsesOriginalAllModelTotalsAndPreservesKnownChargesOnErro
 }
 
 func TestSkillChildOriginalCompletionReconcilesBeforeUncertainToolHold(t *testing.T) {
-	for _, variant := range []string{"lost-completion", "uncertain-attempt", "missing-stop", "missing-parent-terminal", "error-terminal", "api-error-terminal", "accounting-model", "failed-turn", "later-turn"} {
+	for _, variant := range []string{"lost-completion", "understated-terminal", "oversized-output", "uncertain-attempt", "missing-stop", "missing-parent-terminal", "error-terminal", "api-error-terminal", "accounting-model", "failed-turn", "later-turn"} {
 		t.Run(variant, func(t *testing.T) {
 			store, run := executionStore(t)
 			owned, err := store.QueueResume(t.Context(), run.ID, "original", true, 128)
@@ -154,6 +154,11 @@ func TestSkillChildOriginalCompletionReconcilesBeforeUncertainToolHold(t *testin
 					}
 					o.Raw, _ = json.Marshal(value)
 				}
+				if variant == "understated-terminal" && o.Kind == "parent_terminal" {
+					r := childRaw(o)
+					childObject(childObject(r["modelUsage"])["claude-sonnet-4-6"])["inputTokens"] = float64(64)
+					o.Raw, _ = json.Marshal(r)
+				}
 				if variant == "accounting-model" && o.Kind == "parent_terminal" {
 					r := childRaw(o)
 					models := childObject(r["modelUsage"])
@@ -178,6 +183,9 @@ func TestSkillChildOriginalCompletionReconcilesBeforeUncertainToolHold(t *testin
 			if variant == "later-turn" {
 				w.SkillActiveMessageID = "later-message"
 			}
+			if variant == "oversized-output" {
+				w.MaxOutput = 1
+			}
 			w.Status = "closed"
 			raw, _ = json.Marshal(w)
 			if _, err = store.db.Exec("UPDATE workers SET status=?,record=? WHERE id=?", w.Status, raw, w.ID); err != nil {
@@ -189,6 +197,16 @@ func TestSkillChildOriginalCompletionReconcilesBeforeUncertainToolHold(t *testin
 			}
 			if err = store.BeginUsage(t.Context(), UsageIdentity{ID: message.ID, RunID: run.ID, WorkerID: w.ID, Kind: "worker", Provider: "claude-sdk", Model: plan.Model, SessionID: w.SessionID}); err != nil {
 				t.Fatal(err)
+			}
+			if variant == "understated-terminal" {
+				for _, observation := range w.SkillEvidence.Children {
+					if observation.Kind == "parent_terminal" {
+						identity := UsageIdentity{ID: message.ID, RunID: run.ID, WorkerID: w.ID, Kind: "worker"}
+						if err = store.ObserveUsage(t.Context(), identity, UsageUpdate{Key: "parent", Provider: "claude-sdk", Model: plan.Model, SessionID: w.SessionID, Usage: childObject(childRaw(observation)["usage"])}); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 			}
 			owned.Status = RunStatusInterrupted
 			if err = store.Save(t.Context(), owned); err != nil {
@@ -215,6 +233,16 @@ func TestSkillChildOriginalCompletionReconcilesBeforeUncertainToolHold(t *testin
 					report, e := reopened.Usage(t.Context(), run.ID)
 					if e != nil || report.Summary.Complete || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 32 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 3 {
 						t.Fatal("restart lost known child usage without parent terminal", report.Summary, e)
+					}
+				}
+				if variant == "understated-terminal" || variant == "oversized-output" {
+					report, e := reopened.Usage(t.Context(), run.ID)
+					if e != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens < 80 || report.Summary.KnownCostUSD == nil || *report.Summary.KnownCostUSD < 0.000465 {
+						t.Fatal("rejected completion discarded known usage", report, e)
+					}
+					worker, e := (&WorkerManager{Store: reopened}).Get(t.Context(), run.ID, w.ID)
+					if e != nil || !worker.SkillTurnUncertain || worker.SkillActiveMessageID != message.ID {
+						t.Fatal("rejected completion cleared uncertainty", worker, e)
 					}
 				}
 				if variant == "missing-stop" || variant == "accounting-model" || (variant == "uncertain-attempt" || variant == "error-terminal" || variant == "api-error-terminal") {

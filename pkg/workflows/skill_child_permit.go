@@ -202,9 +202,6 @@ func (s *SQLiteStore) reconcileSkillChildCompletion(ctx context.Context, workerI
 		// established. The continuation guard still rejects this worker.
 		return tx.Commit()
 	}
-	if err = completeSkillChildTx(ctx, tx, worker, message.ID); err != nil {
-		return err
-	}
 	outputs := map[string]any{"text": terminal["result"], "response": terminal["result"], "native_child_result": terminal, "native_parent_usage": terminal["usage"], "native_model_usage": terminal["modelUsage"], "usage": update.Usage, "usage_counter_basis": update.CounterBasis, "cost_usd": update.CostUSD, "provider": update.Provider, "model": update.Model, "session_id": worker.SessionID, "provider_version": "claude-agent-sdk@0.3.332", "provider_status": "success"}
 	if structured, ok := terminal["structured_output"]; ok {
 		outputs["structured"] = structured
@@ -214,7 +211,11 @@ func (s *SQLiteStore) reconcileSkillChildCompletion(ctx context.Context, workerI
 	message.Result = SessionResult{SessionID: worker.SessionID, Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", Outputs: outputs}
 	encoded, _ := json.Marshal(message.Result)
 	if worker.MaxOutput > 0 && len(encoded) > worker.MaxOutput {
-		return fmt.Errorf("original native child recovered output exceeds retained limit")
+		return errors.Join(fmt.Errorf("original native child recovered output exceeds retained limit"), tx.Commit())
+	}
+	if err = completeSkillChildTx(ctx, tx, worker, message.ID); err != nil {
+		// Accounting is authoritative even when it cannot authorize completion.
+		return errors.Join(err, tx.Commit())
 	}
 	message.Status, message.Error, message.FailureClass, message.UnsafeFailureClass = RunStatusSucceeded, "", "", ""
 	message.FinishedAt = time.Now().UTC()
