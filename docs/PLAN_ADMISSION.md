@@ -593,6 +593,35 @@ requirement; unrelated workspace configuration in the native capture does not
 become package source. The proof grants no execution authority and does not
 establish provider execution, actual container mounting or workflow readiness.
 
+The separate `TestAuthenticatedRetainedSourceCFConsumer` component joins the real
+configured runner, native binding, executor/action journal and authenticated
+task-state service to CF's original Python source/control reader. It uses a
+fixed helper caller and unchanged staged package. Its skipped native source scope
+receives the complete original call inputs for component inspection. A declared
+test boundary replaces container execution with the pinned local Python reader;
+it refuses arbitrary commands and skips the native source scope before
+execution, so no native task is dispatched. The engine
+generates the original helper deadline from the fixed caller's 15-second context.
+The Python reader retains its existing shorter inspection cap.
+
+This component requires separately supplied immutable CF source/reader fixtures
+via `AW_CF_SOURCE_REQUEST` and `AW_CF_SOURCE_WRAPPER`, and a clean engine build
+with truthful recorded commit/source metadata. Their SHA256 values are pinned in
+the test. A source-owned catalog can supply freshly generated immutable fixtures
+with explicit `AW_CF_SOURCE_REQUEST_SHA` and `AW_CF_SOURCE_WRAPPER_SHA`; the test
+compares those hashes and emits them with the actual build metadata. Without
+those prerequisites the ordinary test suite skips this external
+component; that skip is not qualification evidence. Run the explicit test with
+`-count=1 -timeout=90s` and those prerequisites to qualify it. An optional
+`AW_CF_SOURCE_EVIDENCE` directory receives read-only summaries with actual engine,
+root/action/owner and caller-deadline identities. No capability token is retained.
+The fixture proves local consumer/transport/configured-control composition only;
+actual container mounting, native execution and public whole-procedure acceptance
+remain separate required checks.
+The unchanged CF workflows use workspace-relative reusable references, so this
+fixture retains their original source paths; it does not qualify relocated
+physical prefixes that would require source specialization.
+
 ## Deterministic acceptance evidence
 
 | Contract | Regression evidence |
