@@ -191,7 +191,7 @@ func (r *Runtime) Register(registry *workflows.ActionRegistry) error {
 	for _, name := range names {
 		name := name
 		effect := workflows.ActionExternalMutation
-		if name == "task_prepare" || name == "cycle" || name == "status" || name == "intents" || name == "completion" || name == "candidates" || name == "ci" || name == "ci_classify" || name == "turn_state" || name == "check_prepare" || name == "review_request_inspect" || name == "reply_inspect" {
+		if readOnlyAction(name) {
 			effect = workflows.ActionReadOnly
 		}
 		spec := workflows.ActionSpec[ActionInput, ActionOutput]{Implementation: Implementation + "/" + name, Effect: effect}
@@ -257,7 +257,7 @@ func (r *Runtime) Register(registry *workflows.ActionRegistry) error {
 				}
 				return nil
 			}
-			if proof.Artifact != r.actionPath(name, ac, cp.Input) {
+			if proof.Artifact != r.actionEvidencePath(name, ac, cp.Input, cp.Result.Output) && proof.Artifact != r.actionPath(name, ac, cp.Input) {
 				return fmt.Errorf("action evidence identity differs")
 			}
 			var saved ActionOutput
@@ -308,9 +308,37 @@ func jsonBytes(v any) json.RawMessage {
 func (r *Runtime) actionPath(name string, ac workflows.ActionContext, in ActionInput) string {
 	return filepath.Join(r.Root, ".agent-workflow", "pr-fix", "operations", digest([]any{name, ac.OperationKey, in})+".json")
 }
+func readOnlyAction(name string) bool {
+	switch name {
+	case "task_prepare", "cycle", "status", "intents", "completion", "candidates", "ci", "ci_classify", "turn_state", "check_prepare", "review_request_inspect", "reply_inspect":
+		return true
+	}
+	return false
+}
+func actionEvidenceValue(out ActionOutput) any {
+	// Dynamic output objects can contain structs before encoding and maps after
+	// checkpoint decoding. Normalize object ordering without rounding numbers.
+	var value any
+	if err := decodeJSON(bytes.NewReader(jsonBytes(out)), &value); err != nil {
+		panic(err)
+	}
+	return value
+}
+func (r *Runtime) actionEvidencePath(name string, ac workflows.ActionContext, in ActionInput, out ActionOutput) string {
+	if readOnlyAction(name) {
+		// An interrupted read may observe changed state after resume. Each result
+		// has immutable evidence; completed checkpoints still bind their own bytes.
+		return filepath.Join(r.Root, ".agent-workflow", "pr-fix", "operations", digest([]any{name, ac.OperationKey, in, actionEvidenceValue(out)})+".json")
+	}
+	return r.actionPath(name, ac, in)
+}
 func (r *Runtime) saveAction(name string, ac workflows.ActionContext, in ActionInput, out ActionOutput) (string, error) {
-	path := r.actionPath(name, ac, in)
-	return path, writeImmutable(path, jsonBytes(out))
+	path := r.actionEvidencePath(name, ac, in, out)
+	data := jsonBytes(out)
+	if readOnlyAction(name) {
+		data = jsonBytes(actionEvidenceValue(out))
+	}
+	return path, writeImmutable(path, data)
 }
 func (r *Runtime) origin(ctx context.Context, ac workflows.ActionContext) (string, error) {
 	if r.Store == nil {
