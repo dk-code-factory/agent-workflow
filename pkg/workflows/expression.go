@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	expressionPattern    = regexp.MustCompile(`\$\{\{\s*([^}]+?)\s*\}\}`)
+	expressionPattern    = regexp.MustCompile(`(?s)\$\{\{\s*((?:[^}'"]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+?)\s*\}\}`)
 	decimalNumberPattern = regexp.MustCompile(
 		`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`,
 	)
@@ -172,51 +172,63 @@ func evalIf(expr string, ctx expressionContext) (bool, error) {
 }
 
 func evalExpression(expr string, ctx expressionContext) (any, error) {
-	expr = strings.TrimSpace(expr)
-	if terms, ok := splitExpressionLogical(expr, " or "); ok {
-		for _, term := range terms {
-			value, err := evalExpression(term, ctx)
+	nodes, root := parseExpression(expr)
+	type frame struct {
+		index int
+		phase byte
+		left  any
+	}
+	stack := []frame{{index: root}}
+	var value any
+	for len(stack) > 0 {
+		f := &stack[len(stack)-1]
+		n := nodes[f.index]
+		if n.operator == "" {
+			atom := strings.TrimSpace(expr[n.start:n.end])
+			body, negations := expressionNegations(atom)
+			var err error
+			// Decimal operands retain exact precision; whole numeric values keep
+			// their existing float representation.
+			comparison := len(stack) > 1 && isComparisonOperator(nodes[stack[len(stack)-2].index].operator)
+			if comparison && negations == 0 && decimalNumberPattern.MatchString(body) {
+				value = json.Number(body)
+			} else {
+				value, err = evalExpressionAtom(body, ctx)
+			}
 			if err != nil {
 				return nil, err
 			}
-			if truthy(value) {
-				return true, nil
+			if negations > 0 {
+				value = truthy(value) != (negations%2 == 1)
 			}
+			stack = stack[:len(stack)-1]
+			continue
 		}
-		return false, nil
-	}
-	if terms, ok := splitExpressionLogical(expr, " and "); ok {
-		for _, term := range terms {
-			value, err := evalExpression(term, ctx)
-			if err != nil {
-				return nil, err
+		switch f.phase {
+		case 0:
+			f.phase = 1
+			stack = append(stack, frame{index: n.left})
+		case 1:
+			if n.operator == " or " && truthy(value) || n.operator == " and " && !truthy(value) {
+				value = truthy(value)
+				stack = stack[:len(stack)-1]
+				continue
 			}
-			if !truthy(value) {
-				return false, nil
+			f.left, f.phase = value, 2
+			stack = append(stack, frame{index: n.right})
+		case 2:
+			if isComparisonOperator(n.operator) {
+				value = compareValues(f.left, strings.TrimSpace(n.operator), value)
+			} else {
+				value = truthy(value)
 			}
-		}
-		return true, nil
-	}
-	for _, op := range []string{" == ", " != ", " >= ", " <= ", " > ", " < "} {
-		if idx := strings.Index(expr, op); idx >= 0 {
-			left, err := evalComparisonOperand(expr[:idx], ctx)
-			if err != nil {
-				return nil, err
-			}
-			right, err := evalComparisonOperand(expr[idx+len(op):], ctx)
-			if err != nil {
-				return nil, err
-			}
-			return compareValues(left, strings.TrimSpace(op), right), nil
+			stack = stack[:len(stack)-1]
 		}
 	}
-	if strings.HasPrefix(expr, "not ") {
-		value, err := evalExpression(strings.TrimSpace(strings.TrimPrefix(expr, "not ")), ctx)
-		if err != nil {
-			return nil, err
-		}
-		return !truthy(value), nil
-	}
+	return value, nil
+}
+
+func evalExpressionAtom(expr string, ctx expressionContext) (any, error) {
 	if strings.HasPrefix(expr, "'") && strings.HasSuffix(expr, "'") && len(expr) >= 2 {
 		return strings.Trim(expr, "'"), nil
 	}
@@ -235,56 +247,6 @@ func evalExpression(expr string, ctx expressionContext) (any, error) {
 		return n, nil
 	}
 	return lookupPath(expr, ctx)
-}
-
-// splitExpressionLogical ignores operators inside quoted operands. Splitting OR
-// before AND gives AND precedence, and evaluation short-circuits both operators.
-func splitExpressionLogical(expression, operator string) ([]string, bool) {
-	var (
-		parts   []string
-		start   int
-		quote   byte
-		escaped bool
-	)
-	for index := 0; index < len(expression); index++ {
-		character := expression[index]
-		if quote != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if character == '\\' {
-				escaped = true
-				continue
-			}
-			if character == quote {
-				quote = 0
-			}
-			continue
-		}
-		if character == '\'' || character == '"' {
-			quote = character
-			continue
-		}
-		if strings.HasPrefix(expression[index:], operator) {
-			parts = append(parts, strings.TrimSpace(expression[start:index]))
-			index += len(operator) - 1
-			start = index + 1
-		}
-	}
-	if len(parts) == 0 {
-		return nil, false
-	}
-	parts = append(parts, strings.TrimSpace(expression[start:]))
-	return parts, true
-}
-
-func evalComparisonOperand(expr string, ctx expressionContext) (any, error) {
-	expr = strings.TrimSpace(expr)
-	if decimalNumberPattern.MatchString(expr) {
-		return json.Number(expr), nil
-	}
-	return evalExpression(expr, ctx)
 }
 
 func lookupPath(path string, ctx expressionContext) (any, error) {

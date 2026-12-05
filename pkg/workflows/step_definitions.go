@@ -521,44 +521,33 @@ func rewriteDefinitionReferences(step *yaml.Node, ids map[string]string) error {
 
 func rewriteDefinitionExpression(body string, ids map[string]string) (string, error) {
 	body = strings.TrimSpace(body)
-	for _, op := range []string{" or ", " and "} {
-		if terms, ok := splitExpressionLogical(body, op); ok {
-			for i, term := range terms {
-				next, err := rewriteDefinitionExpression(term, ids)
-				if err != nil {
-					return "", err
-				}
-				terms[i] = next
-			}
-			return strings.Join(terms, op), nil
+	nodes, _ := parseExpression(body)
+	var out strings.Builder
+	out.Grow(len(body))
+	cursor := 0
+	for _, node := range nodes {
+		if node.operator != "" {
+			continue
 		}
-	}
-	for _, op := range []string{" == ", " != ", " >= ", " <= ", " > ", " < "} {
-		if i := strings.Index(body, op); i >= 0 {
-			left, err := rewriteDefinitionExpression(body[:i], ids)
-			if err != nil {
-				return "", err
-			}
-			right, err := rewriteDefinitionExpression(body[i+len(op):], ids)
-			return left + op + right, err
+		atom, _ := expressionNegations(body[node.start:node.end])
+		parts := strings.Split(atom, ".")
+		if len(parts) < 2 || parts[0] != "steps" {
+			continue
 		}
-	}
-	// Flatten not prefixes rather than using input-sized recursion.
-	prefix := ""
-	for strings.HasPrefix(body, "not ") {
-		prefix += "not "
-		body = strings.TrimSpace(body[4:])
-	}
-	parts := strings.Split(body, ".")
-	if len(parts) > 1 && parts[0] == "steps" {
 		replacement, ok := ids[parts[1]]
 		if !ok {
 			return "", fmt.Errorf("definition-local step %q not found; pass caller results through parameters", parts[1])
 		}
-		parts[1] = replacement
-		body = strings.Join(parts, ".")
+		// Locate the path after any whitespace and not prefixes, retaining the
+		// source spelling of literals and operators around it.
+		start := node.start + strings.Index(body[node.start:node.end], atom)
+		idStart := start + len("steps.")
+		out.WriteString(body[cursor:idStart])
+		out.WriteString(replacement)
+		cursor = idStart + len(parts[1])
 	}
-	return prefix + body, nil
+	out.WriteString(body[cursor:])
+	return out.String(), nil
 }
 
 func substituteParameters(n *yaml.Node, lookup func(string) (*yaml.Node, error)) (*yaml.Node, error) {
