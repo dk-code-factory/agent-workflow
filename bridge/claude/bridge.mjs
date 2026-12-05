@@ -1,6 +1,6 @@
 import { query, tool, createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { nativeEffortControl, nativeEffortIntegrityError, isNativeEffortIntegrityError, nativeEffortAuthenticationFailure } from './native-effort.mjs';
-import { BrokerStream } from './broker-stream.mjs';
+import { BrokerStream, brokerResultText } from './broker-stream.mjs';
 import { z } from 'zod';
 import { createInterface } from 'node:readline';
 import { readFile } from 'node:fs/promises';
@@ -107,7 +107,7 @@ lines.on('line', line => {
       brokerStream?.settle(frame.call_id);
       pending.delete(frame.call_id);
       if (frame.error) callback.resolve({ content: [{ type: 'text', text: frame.error }], isError: true });
-      else callback.resolve({ content: [{ type: 'text', text: JSON.stringify(frame.result) }] });
+      else callback.resolve({ content: [{ type: 'text', text: brokerResultText(line) }] });
     } else if (frame.type === 'interrupt') {
       interrupted = true;
       if (brokerStream || effortRequested) invalidateOriginal(new Error('turn interrupted'));

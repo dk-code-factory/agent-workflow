@@ -1,5 +1,16 @@
 // This validator is specific to the locked native 2.1.332 streaming executor.
 // The serial MCP callback stays held; a message_stop alone grants no authority.
+// Keep numeric source tokens through the bridge's JSON serialization. The
+// controller compares original arguments against the SDK callback before effects.
+export function parseBrokerJSON(text) {
+  return JSON.parse(text, (key, value, context) => {
+    if (typeof value !== 'number') return value;
+    if (typeof context?.source !== 'string') throw new Error('Exact broker JSON requires numeric source tokens');
+    return JSON.rawJSON(context.source);
+  });
+}
+export const brokerResultText = line => JSON.stringify(parseBrokerJSON(line).result);
+
 export class BrokerStream {
   constructor(names) { this.names = names; this.seen = new Set(); this.current = undefined; }
   event(event) {
@@ -19,6 +30,7 @@ export class BrokerStream {
       const block = event.content_block;
       if (!block || !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(block.type)) throw new Error('Unsupported original content block');
       if (block.type === 'tool_use' && (typeof block.id !== 'string' || !block.id || block.id.length > 256 || !this.names.has(block.name))) throw new Error('Original model planned an unadmitted tool');
+      if (block.type === 'tool_use' && (!block.input || Array.isArray(block.input) || typeof block.input !== 'object' || Object.keys(block.input).length)) throw new Error('Original broker input must arrive as raw JSON deltas');
       batch.blocks.set(event.index, { ...block, json: '', stopped: false });
     } else if (event.type === 'content_block_delta') {
       const block = batch.blocks.get(event.index);
@@ -46,8 +58,8 @@ export class BrokerStream {
       const calls = [];
       for (const block of batch.blocks.values()) if (block.type === 'tool_use') {
         if (batch.remaining.has(block.id)) throw new Error('Duplicate original broker identity');
-        const args = block.json ? JSON.parse(block.json) : block.input;
-        if (!args || Array.isArray(args) || typeof args !== 'object') throw new Error('Original broker arguments must be an object');
+        const args = block.json ? parseBrokerJSON(block.json) : block.input;
+        if (!args || Array.isArray(args) || typeof args !== 'object' || JSON.isRawJSON(args)) throw new Error('Original broker arguments must be an object');
         batch.remaining.add(block.id); calls.push({ id: block.id, name: block.name, arguments: args });
       }
       if (Boolean(calls.length) !== (batch.final === 'tool_use')) throw new Error('Original stop reason differs from planned tools');
