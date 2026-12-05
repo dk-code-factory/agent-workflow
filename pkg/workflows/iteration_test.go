@@ -922,3 +922,83 @@ jobs:
 		t.Fatal(run, err)
 	}
 }
+
+type iterationAdmissionCancelStore struct {
+	*SQLiteStore
+	cancel context.CancelFunc
+}
+
+func (s *iterationAdmissionCancelStore) AppendIteration(ctx context.Context, run, job string, result IterationItemResult) error {
+	if err := s.SQLiteStore.AppendIteration(ctx, run, job, result); err != nil {
+		return err
+	}
+	if result.Status == "pending" && s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	return nil
+}
+
+func TestOrderedIterationCanceledBeforeChildAdmissionCanResume(t *testing.T) {
+	for _, scenario := range []string{"canceled", "unsafe-failure", "retained-output"} {
+		t.Run(scenario, func(t *testing.T) {
+			var calls atomic.Int32
+			e, store := iterationExecutor(t, agentFunc(func(context.Context, AgentRequest) (map[string]any, error) {
+				calls.Add(1)
+				return map[string]any{"text": "completed"}, nil
+			}))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			wrapper := &iterationAdmissionCancelStore{SQLiteStore: store, cancel: cancel}
+			e.Store = wrapper
+			run, err := e.Run(ctx, iterationRequest("work"))
+			if err == nil || run == nil || calls.Load() != 0 {
+				t.Fatal("admission boundary not interrupted", run, calls.Load(), err)
+			}
+			records, err := store.IterationAttempts(context.Background(), run.ID, "review")
+			if err != nil || len(records) != 2 {
+				t.Fatal(records, err)
+			}
+			interrupted := records[len(records)-1]
+			if interrupted.Status != "interrupted" || interrupted.FailureClass != "canceled" {
+				t.Fatal(interrupted)
+			}
+			if _, _, err = store.Load(context.Background(), interrupted.ChildID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("child was admitted", err)
+			}
+			if scenario != "canceled" {
+				if scenario == "unsafe-failure" {
+					interrupted.FailureClass = "cleanup"
+					interrupted.Error = process.ErrCleanup.Error()
+				} else {
+					interrupted.Outputs = map[string]any{"unexpected": "retained-result"}
+				}
+				interrupted.Fingerprint = iterationResultHash(interrupted)
+				raw, _ := json.Marshal(interrupted)
+				if _, err = store.db.Exec("UPDATE iteration_attempts SET record=? WHERE run_id=? AND phase='result'", raw, run.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = e.Resume(context.Background(), run.ID, nil, true); err == nil || calls.Load() != 0 {
+					t.Fatal("unqualified missing child replayed", calls.Load(), err)
+				}
+				return
+			}
+			// An unsuccessful unacknowledged resume must not poison later recovery.
+			if _, err = e.Resume(context.Background(), run.ID, nil, false); err == nil || calls.Load() != 0 {
+				t.Fatal("retry acknowledgement bypassed", calls.Load(), err)
+			}
+			resumed, err := e.Resume(context.Background(), run.ID, nil, true)
+			if err != nil || resumed.Status != RunStatusSucceeded || calls.Load() != 1 {
+				t.Fatal("missing child blocked retry", resumed, calls.Load(), err)
+			}
+			records, err = store.IterationAttempts(context.Background(), run.ID, "review")
+			if err != nil || records[len(records)-1].Attempt != 2 || records[len(records)-1].Status != "completed" {
+				t.Fatal(records, err)
+			}
+			// Validation still traverses the original missing-child observation after success.
+			if _, err = e.Resume(context.Background(), run.ID, nil, false); err != nil || calls.Load() != 1 {
+				t.Fatal("historical admission poisoned completed run", calls.Load(), err)
+			}
+		})
+	}
+}

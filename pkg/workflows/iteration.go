@@ -863,7 +863,13 @@ func (e *Executor) validateIterationRecovery(ctx context.Context, run *Run, snap
 						return fmt.Errorf("%w: retained iteration identity changed", ErrActionIntegrity)
 					}
 					child, childSnap, err := j.Load(ctx, record.ChildID)
-					if errors.Is(err, sql.ErrNoRows) && record.Status == "pending" {
+					// Cancellation can follow item admission but precede child
+					// admission. Keep that empty, exactly bound historical attempt
+					// recoverable; dispatch still requires guardIterationRetry.
+					notAdmitted := record.Status == "pending" || record.Status == "interrupted" && len(record.Jobs) == 0 && len(record.Outputs) == 0 && (record.FailureClass == "canceled" && record.Error == context.Canceled.Error() ||
+						record.FailureClass == "timeout" && record.Error == context.DeadlineExceeded.Error() ||
+						record.FailureClass == "owner_loss" && record.Error == "child completion was not committed")
+					if errors.Is(err, sql.ErrNoRows) && notAdmitted {
 						continue
 					}
 					if err != nil {
