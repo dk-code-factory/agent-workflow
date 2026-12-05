@@ -50,18 +50,18 @@ func validateMCPIDs(ids ...string) error {
 	return nil
 }
 
-func serveMCP(ctx context.Context, dir string, _ io.Writer) error {
-	return newMCPServer(controller.NewClient(dir)).Run(ctx, &mcp.StdioTransport{})
+func serveMCP(ctx context.Context, dir string, _ io.Writer, configPaths ...string) error {
+	return newMCPServer(controller.NewClient(dir), configPaths...).Run(ctx, &mcp.StdioTransport{})
 }
 
-func newMCPServer(client *controller.Client) *mcp.Server {
+func newMCPServer(client *controller.Client, configPaths ...string) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-workflow", Version: buildinfo.Version}, nil)
 	for _, operation := range []string{"backup", "restore", "bundle"} {
 		op := operation
 		mcp.AddTool(server, &mcp.Tool{Name: "database_" + op, Description: "Database " + op + " requires a stopped controller and exclusive workspace ownership; no model calls."}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 			Path string `json:"path"`
 		}) (*mcp.CallToolResult, map[string]any, error) {
-			out, err := databaseMaintenance(ctx, client.Dir, op, in.Path)
+			out, err := databaseMaintenance(ctx, client.Dir, op, in.Path, configPaths...)
 			return nil, out, err
 		})
 	}

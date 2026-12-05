@@ -417,6 +417,13 @@ agent-workflow bundle --workspace . /private/backups/recovery.tar.gz
 agent-workflow restore --workspace . /private/backups/state.db
 ```
 
+Maintenance verifies retained native-plan families with the matching engine
+configuration selected by `--config` (default `agents.yml`). This pure comparison
+uses owned captures without provider calls, credential loading or runtime
+startup. Missing or changed native configuration blocks maintenance; legacy-only
+databases do not require agent configuration. MCP maintenance retains the
+configuration path selected when its server starts.
+
 Backup captures committed WAL records consistently. Restore validates integrity
 and supported schema, preserves a pre-restore database, and installs atomically.
 Runnable/failed/canceled restored records are quarantined as `needs_attention`;
