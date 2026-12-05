@@ -26,6 +26,8 @@ const nativeDependencySource = `jobs:
           input: {exact: 9007199254740993}
           output: {schema: {type: object}, repair-attempts: 0}
   accept:
+    container:
+      files: [helpers/]
     needs: [native]
     steps:
       - id: accept
