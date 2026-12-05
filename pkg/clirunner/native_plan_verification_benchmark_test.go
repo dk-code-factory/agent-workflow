@@ -173,3 +173,54 @@ func (r *verificationReadOnlyRunner) Preflight(context.Context, []string) error 
 func (r *verificationReadOnlyRunner) RunnerForRoles(json.RawMessage) (workflows.AgentRunner, error) {
 	return nil, r.deny()
 }
+
+// Compare the controller's former two-pass sequence with its request-scoped
+// verified read on one actual configured, retained ten-member family. This is
+// an independent captured-source measurement, not a public-workflow result.
+func BenchmarkNativePlanControllerVerifiedRead(b *testing.B) {
+	family := actualEnvelopeFamilyFixture(b, 9, 256<<10, func(request *PlanAdmissionRequest) {
+		request.Workspace = "/native-plan-controller-verified-read-benchmark"
+		replacePlanSource(request, "workflows/reviewer.yaml", func(source string) string {
+			return strings.Replace(source, "Inspect the proposal", strings.Repeat("Captured instructions. ", 10240), 1)
+		})
+	})
+	root := family.members[0]
+	raw, err := json.Marshal(root.snap)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Logf("measurement-build=%v family=%d snapshot-bytes=%d snapshot-sha256=%x source-identity=%s", buildinfo.Metadata(), len(family.members), len(raw), sha256.Sum256(raw), family.bound.Capture.Record().Identity)
+	calls := 0
+	family.executor.Agents = &verificationReadOnlyRunner{Runner: family.runner, calls: &calls}
+	if err = family.executor.ConfigureNativePlanVerification(); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if calls != 0 {
+			b.Fatal("read measurement entered effects", calls)
+		}
+	})
+	for _, mode := range []string{"precheck-and-load", "verified-read"} {
+		b.Run(mode, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ctx, cancel := context.WithTimeout(b.Context(), 3*time.Second)
+				var run *workflows.Run
+				var snap workflows.Snapshot
+				var err error
+				if mode == "precheck-and-load" {
+					err = family.executor.VerifyNativePlan(ctx, root.run.ID)
+					if err == nil {
+						run, snap, err = family.store.Load(ctx, root.run.ID)
+					}
+				} else {
+					run, snap, err = family.executor.ReadVerifiedRun(ctx, root.run.ID)
+				}
+				cancel()
+				if err != nil || run.ID != root.run.ID || snap.NativePlan == nil || run.NativePlanSHA != family.bound.ExpectedIdentity {
+					b.Fatal("verified observation changed", run, err)
+				}
+			}
+		})
+	}
+}
