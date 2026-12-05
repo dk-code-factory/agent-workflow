@@ -87,7 +87,7 @@ func TestNativeEnvelopeInitialAdmissionRejectsBeforeSetupAndPersistence(t *testi
 					}
 					return
 				}
-				if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent != 0 {
+				if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent.Load() != 0 {
 					t.Fatal("invalid initial authority crossed setup/effect boundary", run, err, observed, boundary, engine.preflights.Load(), engine.secretReads.Load())
 				}
 				for _, table := range []string{"runs", "helper_assets", "run_helper_assets", "executions"} {
@@ -145,7 +145,7 @@ func TestNativeEnvelopePendingModelCannotAdmitChecklist(t *testing.T) {
 			} else {
 				run, err = e.Prepare(t.Context(), req)
 			}
-			if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent != 0 {
+			if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent.Load() != 0 {
 				t.Fatal("pending checklist reached setup or dispatch", run, err, observed, boundary)
 			}
 			var runs, assets int
@@ -188,7 +188,7 @@ func TestNativeEnvelopePendingModelCannotHideInvalidTurns(t *testing.T) {
 			} else {
 				run, err = e.Prepare(t.Context(), req)
 			}
-			if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent != 0 {
+			if err == nil || run != nil || observed.pins != 0 || observed.discoveries != 0 || observed.factories != 0 || boundary.pins != 0 || boundary.calls != 0 || engine.preflights.Load() != 0 || engine.secretReads.Load() != 0 || engine.imminent.Load() != 0 {
 				t.Fatal("pending turns reached setup or dispatch", run, err, observed, boundary)
 			}
 			var runs, assets int

@@ -18,7 +18,7 @@ import (
 type envelopeExecutionEngine struct {
 	boundExecutionEngine
 	target   *nativeTaskFixture
-	imminent int
+	imminent atomic.Int64
 }
 
 func (r *envelopeExecutionEngine) RunAgent(ctx context.Context, request AgentRequest) (map[string]any, error) {
@@ -27,7 +27,7 @@ func (r *envelopeExecutionEngine) RunAgent(ctx context.Context, request AgentReq
 func (r *envelopeExecutionEngine) NativePlanControls(ctx context.Context, c *NativePlanCapture, raw json.RawMessage) (NativePlanStructuralControls, json.RawMessage, runtimeexec.Policy, error) {
 	controls, roles, policy, err := r.boundExecutionEngine.NativePlanControls(ctx, c, raw)
 	controls.Occurrence = func(request AgentRequest) (AgentRequest, error) {
-		r.imminent++
+		r.imminent.Add(1)
 		if request.Model != "captured" || request.Turns != 3 || !JSONValuesEqual(request.Input, map[string]any{"exact": json.Number("9007199254740993")}) {
 			return request, errors.New("imminent controls rejected")
 		}
@@ -131,8 +131,8 @@ func TestNativeEnvelopeAdmitsActualPendingOccurrenceAndRetainsWitness(t *testing
 					run, err = e.Resume(t.Context(), run.ID, nil, false)
 				}
 			}
-			if err != nil || run == nil || run.Status != RunStatusSucceeded || boundary.calls != 1 || engine.imminent != 1 {
-				t.Fatal(run, err, boundary.calls, engine.imminent)
+			if err != nil || run == nil || run.Status != RunStatusSucceeded || boundary.calls != 1 || engine.imminent.Load() != 1 {
+				t.Fatal(run, err, boundary.calls, engine.imminent.Load())
 			}
 			_, snap, err := store.Load(t.Context(), run.ID)
 			if err != nil || snap.NativePlan == nil || snap.NativePlan.Occurrence == nil {
