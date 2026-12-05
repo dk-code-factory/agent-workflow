@@ -656,17 +656,20 @@ func (s *SQLiteStore) Recover(ctx context.Context) error {
 	}
 	return s.recoverInputWaits(ctx)
 }
+
+// Delete retires one terminal record. Origins with retained descendants must
+// use family-aware DeleteOrigin or retention so dependent bindings stay valid.
 func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 	if err := s.CheckInvocationCleanup(ctx, id); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, retentionDeleteRun+" AND NOT EXISTS(SELECT 1 FROM runs origin WHERE origin.id=runs.origin_id AND origin.status IN ('waiting','interrupted'))", id, id)
+	res, err := s.db.ExecContext(ctx, retentionDeleteRun+" AND NOT EXISTS(SELECT 1 FROM runs child WHERE child.origin_id=runs.id AND child.id<>runs.id) AND NOT EXISTS(SELECT 1 FROM runs origin WHERE origin.id=runs.origin_id AND origin.status IN ('waiting','interrupted'))", id, id)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
 	if n != 1 {
-		return fmt.Errorf("run is absent or still needs recovery")
+		return fmt.Errorf("run is absent, has retained descendants, or still needs recovery")
 	}
 	return nil
 }

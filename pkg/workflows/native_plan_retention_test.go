@@ -626,3 +626,22 @@ func TestNativePlanRetentionInvalidAdmissionIsAtomicAndCancellationIsReadOnly(t 
 		t.Fatal("cancellation reached engine", err)
 	}
 }
+
+func TestNativePlanOriginDeletionPreservesRetainedFamily(t *testing.T) {
+	f := nativeRetentionFixture(t)
+	if err := f.store.Delete(t.Context(), f.root.ID); err == nil {
+		t.Fatal("origin deleted with retained descendants")
+	}
+	for _, id := range []string{f.root.ID, f.child.ID} {
+		if err := f.store.verifyNativePlan(t.Context(), id, f.engine); err != nil {
+			t.Fatal("deletion attempt stranded native family", id, err)
+		}
+	}
+	// Individual child retirement remains possible, followed by its origin.
+	if err := f.store.Delete(t.Context(), f.child.ID); err != nil {
+		t.Fatal("terminal child could not be deleted", err)
+	}
+	if err := f.store.Delete(t.Context(), f.root.ID); err != nil {
+		t.Fatal("childless origin could not be deleted", err)
+	}
+}
