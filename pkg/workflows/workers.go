@@ -215,7 +215,7 @@ func (m *WorkerManager) saveWorker(ctx context.Context, w Worker) error {
 }
 
 // Producer failures obey the same owner fence as progress and completion.
-func (m *WorkerManager) saveWorkerOwned(ctx context.Context, w Worker) error {
+func (m *WorkerManager) saveWorkerOwned(ctx context.Context, w Worker, expectedStatus string) error {
 	tx, err := m.Store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -224,11 +224,27 @@ func (m *WorkerManager) saveWorkerOwned(ctx context.Context, w Worker) error {
 	if err = checkFence(ctx, tx); err != nil {
 		return err
 	}
-	b, err := json.Marshal(w)
+	var raw []byte
+	if err = tx.QueryRowContext(ctx, "SELECT record FROM workers WHERE id=? AND run_id=? AND status=?", w.ID, w.RunID, expectedStatus).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+		// Cancellation or another admission already changed this worker.
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var current Worker
+	if err = decodeJSONWithNumbers(raw, &current); err != nil {
+		return err
+	}
+	// Child admission can debit Remaining without changing status. Preserve
+	// those budgets and all other concurrently retained evidence.
+	current.Status, current.Error = w.Status, w.Error
+	current.FailureClass, current.FailureGeneration = w.FailureClass, w.FailureGeneration
+	current.FailureAcknowledgement = w.FailureAcknowledgement
+	b, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE workers SET status=?,record=? WHERE id=?", w.Status, b, w.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE workers SET status=?,record=? WHERE id=?", current.Status, b, current.ID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err == nil {
@@ -875,6 +891,7 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 	// Provider progress and terminal publication share the original execution
 	// owner even for legacy workers without a native definition.
 	ctx = fenceContext(ctx, origin)
+	admissionStatus := w.Status
 	w.FailureAcknowledgement = nil
 	runner, _, secrets, err := m.Factory(ctx, w.RunID, w.Role, w.Tools)
 	secrets = m.taskRedactions(w.RunID, secrets)
@@ -889,7 +906,7 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 		w.Error = Redact(err.Error(), secrets)
 		w.FailureClass = classifyFailure(err)
 		w.FailureGeneration = origin.Generation
-		_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w)
+		_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w, admissionStatus)
 		return
 	}
 	var tx *sql.Tx
@@ -917,14 +934,14 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 			_ = tx.Rollback()
 			w.Status = RunStatusNeedsAttention
 			w.Error = err.Error()
-			_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w)
+			_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w, admissionStatus)
 			return
 		}
 		if err = managedWorkerHold(ctx, tx, w.ID); err != nil {
 			_ = tx.Rollback()
 			w.Status = RunStatusNeedsAttention
 			w.Error = err.Error()
-			_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w)
+			_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w, admissionStatus)
 			return
 		}
 		if w.Remaining <= 0 {
@@ -932,7 +949,7 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 			w.Status = RunStatusNeedsAttention
 			w.FailureAcknowledgement = nil
 			w.Error = "worker turn budget exhausted"
-			_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w)
+			_ = m.saveWorkerOwned(context.WithoutCancel(ctx), w, admissionStatus)
 			return
 		}
 		if err = checkFence(ctx, tx); err != nil {
@@ -1448,8 +1465,17 @@ func (m *WorkerManager) Resume(ctx context.Context, run, id string) error {
 	if _, active := m.active[id]; active {
 		return fmt.Errorf("worker is active")
 	}
-	w, err := m.Get(ctx, run, id)
+	tx, err := m.Store.db.BeginTx(ctx, nil)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var w Worker
+	var raw []byte
+	if err = tx.QueryRowContext(ctx, "SELECT record FROM workers WHERE id=? AND run_id=?", id, run).Scan(&raw); err != nil {
+		return err
+	}
+	if err = decodeJSONWithNumbers(raw, &w); err != nil {
 		return err
 	}
 	if w.Status != RunStatusNeedsAttention {
@@ -1458,15 +1484,27 @@ func (m *WorkerManager) Resume(ctx context.Context, run, id string) error {
 	if err = w.validateSkillContinuation(); err != nil {
 		return err
 	}
-	messages, err := m.Messages(ctx, run, id)
+	rows, err := tx.QueryContext(ctx, "SELECT record FROM messages WHERE worker_id=?", id)
 	if err != nil {
 		return err
 	}
-	tx, err := m.Store.db.BeginTx(ctx, nil)
+	var messages []WorkerMessage
+	for rows.Next() {
+		var message WorkerMessage
+		if err = rows.Scan(&raw); err == nil {
+			err = decodeJSONWithNumbers(raw, &message)
+		}
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		messages = append(messages, message)
+	}
+	err = rows.Err()
+	rows.Close()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
 	if err = managedWorkerHold(ctx, tx, w.ID); err != nil {
 		return err
 	}
