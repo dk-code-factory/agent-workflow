@@ -557,17 +557,18 @@ func TestTerminalDrainCancellationReturnsError(t *testing.T) {
 }
 
 func TestTerminalDrainReportsDestinationEIO(t *testing.T) {
-	master, input, _ := terminalPair(t)
+	_, input, _ := terminalPair(t)
+	master, output, _ := terminalPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", "printf control >&2")
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, input, input
-	finish, err := bridgeTerminal(ctx, cancel, cmd, input, input)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, output
+	finish, err := bridgeTerminal(ctx, cancel, cmd, input, output)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer finish()
-	master.Close() // Only the owned input/control relay destination now fails.
+	master.Close() // Fail output independently so input cancellation cannot preempt it.
 	_ = cmd.Run()
 	done := make(chan error, 1)
 	go func() { done <- finish() }()
@@ -1515,5 +1516,57 @@ func TestTerminalDirectStdoutBackpressure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTerminalInputHangupCancelsBlockedWorkload(t *testing.T) {
+	inputMaster, input, _ := terminalPair(t)
+	_, output, _ := terminalPair(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "cat")
+	finish, err := bridgeTerminal(ctx, cancel, cmd, input, output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	// stdin is not the frontend's controlling terminal; stdout stays alive.
+	inputMaster.Close()
+	select {
+	case err := <-waited:
+		if err == nil || ctx.Err() == nil {
+			t.Fatal("hangup did not cancel workload", err, ctx.Err())
+		}
+	case <-time.After(3 * time.Second):
+		cancel()
+		<-waited
+		t.Fatal("input hangup left workload blocked on the private PTY")
+	}
+}
+
+func TestTerminalNormalRestorationDoesNotCancel(t *testing.T) {
+	_, input, _ := terminalPair(t)
+	_, output, _ := terminalPair(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "true")
+	finish, err := bridgeTerminal(ctx, cancel, cmd, input, output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("normal restoration canceled invocation", ctx.Err())
 	}
 }

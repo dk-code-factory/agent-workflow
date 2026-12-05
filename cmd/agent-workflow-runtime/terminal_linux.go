@@ -222,15 +222,27 @@ func bridgeTerminal(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cm
 		for {
 			if _, e := unix.Poll(fds, -1); e == unix.EINTR {
 				continue
-			} else if e != nil || fds[1].Revents != 0 || fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+			} else if fds[1].Revents != 0 {
+				return // Normal restoration wakes the input relay without canceling.
+			} else if e != nil || fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+				cancel()
 				return
 			}
 			if fds[0].Revents&unix.POLLIN != 0 {
 				n, e := unix.Read(terminalFD(input), buf)
+				if e == unix.EINTR || e == unix.EAGAIN {
+					continue
+				}
 				if e != nil || n == 0 {
+					cancel()
 					return
 				}
 				if e = terminalInput(master, wakeR, buf[:n]); e != nil {
+					select {
+					case <-done: // Restoration owns this wakeup.
+					default:
+						cancel()
+					}
 					return
 				}
 			}
