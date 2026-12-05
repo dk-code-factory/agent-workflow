@@ -390,6 +390,12 @@ opens. It creates no attestations and invokes no providers. Missing/expired or
 ambiguous artifacts or provenance fail closed. Existing draft asset bytes must
 match; published releases cannot be repaired.
 
+Recovery accepts the two recovery-only jobs skipped by the original tag run;
+all execution, validation and certification prerequisites must still succeed.
+It selects the latest retained certification artifact from that run and uses the
+signed report's origin to select its exact successful E2E attempt, including
+evidence preserved across a certification retry.
+
 The protected `release-certification` environment must allow the exact `main`
 branch in addition to its existing `v*` tag policy for this recovery mode. Keep
 its required reviewers and other protections intact. Recovery preparation checks

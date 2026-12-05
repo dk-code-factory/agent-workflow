@@ -48,8 +48,10 @@ def validate_run(run, jobs, tag, commit):
     required = {'validate', 'checks / Pre-release Required', 'archives', 'CI fixture image (amd64)',
                 'CI fixture image (arm64)', 'provider-e2e', 'certify', 'publish'}
     require(required <= {j['name'] for j in jobs}, 'original release prerequisites are missing')
+    recovery_jobs = {'recovery-prepare', 'recovery-publish'}
     require(all(j.get('status') == 'completed' and
-                j.get('conclusion') == ('failure' if j['name'] == 'publish' else 'success') for j in jobs),
+                j.get('conclusion') == ('skipped' if j['name'] in recovery_jobs else
+                                        'failure' if j['name'] == 'publish' else 'success') for j in jobs),
             'only the original publication job may have failed')
 
 
@@ -125,19 +127,41 @@ def publisher():
     return result
 
 
+def select_artifact(artifacts, name, run):
+    selected = [row for row in artifacts if row['name'] == name]
+    require(len(selected) == 1, 'missing or ambiguous original artifact: ' + name)
+    artifact = selected[0]
+    require(artifact.get('workflow_run', {}).get('head_sha') == run['head_sha']
+            and artifact.get('workflow_run', {}).get('id') == run['id'], 'artifact candidate/run mismatch')
+    return artifact
+
+
+def certification_artifact(artifacts, run):
+    prefix = 'certified-evidence-' + str(run['id']) + '-'
+    attempts = [int(row['name'][len(prefix):]) for row in artifacts
+                if row['name'].startswith(prefix)
+                and re.fullmatch(r'[1-9]\d*', row['name'][len(prefix):])
+                and int(row['name'][len(prefix):]) <= int(run['run_attempt'])]
+    require(attempts, 'missing original certification artifact')
+    return select_artifact(artifacts, prefix + str(max(attempts)), run)
+
+
 def prepare(tag, run_id, candidate, output):
     run = validate_origin(tag, run_id, candidate)
     output.mkdir(mode=0o700)
-    names = ['archives', 'provider-e2e-' + str(run_id) + '-' + str(run['run_attempt']),
-             'certified-evidence-' + str(run_id) + '-' + str(run['run_attempt'])]
     artifacts = pages('actions/runs/' + str(run_id) + '/artifacts', 'artifacts')
     allowed = release_asset_names(tag) - {'archive-provenance.jsonl'}
-    for name in names:
-        selected = [row for row in artifacts if row['name'] == name]
-        require(len(selected) == 1, 'missing or ambiguous original artifact: ' + name)
-        require(selected[0].get('workflow_run', {}).get('head_sha') == run['head_sha']
-                and selected[0].get('workflow_run', {}).get('id') == run['id'], 'artifact candidate/run mismatch')
-        download_artifact(selected[0], output, allowed)
+    for artifact in [select_artifact(artifacts, 'archives', run), certification_artifact(artifacts, run)]:
+        download_artifact(artifact, output, allowed)
+    # Certification can reuse successful E2E from an earlier attempt. The signed
+    # report identifies those exact bytes; signature/coverage validation below
+    # still runs before any original provenance or publication is accepted.
+    report = json.loads((output / 'conformance-evidence.json').read_text())
+    origin = report.get('origin', {})
+    attempt = str(origin.get('run_attempt', ''))
+    require(str(origin.get('run_id')) == str(run_id) and re.fullmatch(r'[1-9]\d*', attempt)
+            and int(attempt) <= int(run['run_attempt']), 'certification E2E run/attempt mismatch')
+    download_artifact(select_artifact(artifacts, 'provider-e2e-' + str(run_id) + '-' + attempt, run), output, allowed)
     m = publisher()
     m.validate_certified(output, tag, candidate, run_id)
     native = output / ('agent-workflow-' + tag[1:] + '-linux-amd64.tar.gz')
