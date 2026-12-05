@@ -315,6 +315,9 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 			}
 			return encode(v)
 		case "cleanup":
+			if err := configureMaintenanceStore(store, root, *configPath); err != nil {
+				return err
+			}
 			lock, err := controller.Own(dir)
 			if err != nil {
 				return err

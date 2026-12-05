@@ -100,7 +100,7 @@ func (r *Runtime) CleanupOwned(ctx context.Context, id string, owner *ownership.
 	} else {
 		return err
 	}
-	if _, err = r.Store.OriginRuns(ctx, id); err != nil {
+	if _, err = r.Store.RetentionRuns(ctx, id, owner); err != nil {
 		return err
 	}
 	for index := range plan.Removals {

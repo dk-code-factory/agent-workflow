@@ -3,6 +3,8 @@ package workflows
 import (
 	"context"
 	"fmt"
+
+	"github.com/dk-code-factory/agent-workflow/internal/ownership"
 )
 
 // Input history belongs to its originating execution even when a physical
@@ -45,7 +47,32 @@ func (s *SQLiteStore) OriginRuns(ctx context.Context, id string) ([]Run, error) 
 	if origin != id {
 		return nil, fmt.Errorf("cleanup originating run %s", origin)
 	}
-	if err = s.checkInputRetention(ctx, id); err != nil {
+	return s.retentionCandidates(ctx, origin)
+}
+
+// RetentionRuns reads terminal family records under an already admitted deletion
+// journal. BeginRetention verified the captured native assets before admitting
+// that journal; subsequent deletion must not require reopening removed assets.
+// This receipt authorizes retirement only and never execution or recovery.
+func (s *SQLiteStore) RetentionRuns(ctx context.Context, id string, owner *ownership.Lock) ([]Run, error) {
+	if !owner.Holds(s.Dir) {
+		return nil, fmt.Errorf("retention requires exclusive workspace ownership")
+	}
+	plan, err := s.Retention(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if plan.OriginID != id || plan.Root == "" || (plan.State != "planned" && plan.State != "removing" && plan.State != "database") {
+		return nil, fmt.Errorf("origin has no admitted retention journal")
+	}
+	return s.retentionCandidates(ctx, id)
+}
+
+func (s *SQLiteStore) retentionCandidates(ctx context.Context, id string) ([]Run, error) {
+	if err := s.CheckInvocationCleanup(ctx, id); err != nil {
+		return nil, err
+	}
+	if err := s.checkInputRetention(ctx, id); err != nil {
 		return nil, err
 	}
 	runs, err := s.listRecords(ctx, "SELECT record,generation,owner FROM runs WHERE origin_id=? OR id=? ORDER BY rowid", id, id)
