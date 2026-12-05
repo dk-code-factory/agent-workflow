@@ -57,6 +57,12 @@ previously prepared runtimes: stop and re-prepare with `--socket-boundary`.
 `status.socket_enforcement` must report `bpf-lsm-unix-v1`; older launch services
 without this capability cannot admit new work.
 
+Btrfs authentication sockets use the subvolume anonymous device identity exposed
+by `stat`, including when other subvolumes reuse the same inode number. Their
+kernel layout must be available in kernel BTF or the already loaded `btrfs`
+module's BTF. Startup reports missing subvolume identity metadata before admitting
+an enrolled Btrfs socket; it never loads kernel modules implicitly.
+
 The host also needs `/usr/bin/podman`, `/usr/bin/slirp4netns`, `/usr/bin/nsenter`,
 `/usr/bin/setpriv`, `/usr/sbin/ip`, and namespace/mount privileges. Rootless
 Podman, Docker, and macOS are outside this runtime's compatibility boundary.
