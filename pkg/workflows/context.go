@@ -189,6 +189,7 @@ type SessionRequest struct {
 	SessionID string
 }
 type SessionResult struct {
+	TaskEffort      *NativeTaskEffortEvidence `json:"task_effort,omitempty"`
 	TaskPolicy      *NativeTaskPolicyEvidence `json:"task_policy,omitempty"`
 	ProviderStatus  string                    `json:"provider_status,omitempty"`
 	ProviderVersion string                    `json:"provider_version,omitempty"`

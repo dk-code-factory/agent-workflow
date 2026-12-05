@@ -1310,3 +1310,23 @@ workflow interpretation and automatic publication remain outside this rollout.
 The sole release publication path remains release.yml with all automated
 prerequisites, protected pre-release provider phases, same-run signed evidence,
 release-certification and retained successful artifacts unchanged.
+
+### Native Claude high effort
+
+Native definitions can declare `reasoning-effort: high` with the pinned local
+Claude SDK 0.3.332, CLI 2.1.332 and canonical `claude-sonnet-4-6` model. The engine
+retains profile `claude-sdk@0.3.332/cli-2.1.332/sonnet46-native-high-v1` internally.
+Every catalog member must pass admission, including unselected high definitions.
+Use `output.repair-attempts: 0`; supplied skills, child flows, read-only policy
+composition, other effort values and model aliases are outside this profile.
+Configured tools, broker grants, authentication and turn ceilings are preserved.
+
+Before every original prompt the bridge checks the exact CLI, blocking hooks,
+model capability and applied high effort through the guarded pinned runtime
+`getSettings()` boundary. Missing or mismatched readback refuses the prompt.
+Tool and Stop hooks must retain high effort and the original session. A successful
+native session result adds only the optional typed `effort` receipt, bound to its
+definition, worker, invocation, task attempt and session fingerprint. Raw SDK
+settings and hooks are excluded; application outputs cannot supply this receipt.
+Absent effort retains its existing contract. This capability does not certify
+organization cap enforcement or live provider/workflow conformance.

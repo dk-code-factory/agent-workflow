@@ -138,7 +138,7 @@ func TestNativeTaskControlsKeepRuntimePrerequisiteOrdering(t *testing.T) {
 				copy.NativePolicy = &workflows.NativeTaskPolicy{Profile: "changed"}
 			case "effort":
 				copy.ReasoningEffort = "high"
-				want = "do not support definition reasoning-effort"
+				want = "requires the pinned local Sonnet 4.6 high profile"
 			case "declaration":
 				copy.ToolPolicy = "unknown"
 				want = "requires the pinned local Claude SDK runtime"

@@ -89,6 +89,12 @@ func (e *Executor) executeAgentTask(ctx context.Context, step Step, ec expressio
 	if request.Skill != nil && request.Skill.Workspace != "" && request.Workspace != request.Skill.Workspace {
 		return nil, fmt.Errorf("%w: admitted skill workspace changed", ErrActionIntegrity)
 	}
+	if err := validateNativeTaskEffort(request.Definition); err != nil {
+		return nil, err
+	}
+	if request.Definition != nil && request.Definition.NativeEffortProfile != "" && (request.Skill != nil || request.RepairOnly || request.Output != nil && request.Output.RepairAttempts > 0 || request.Model != "" && request.Model != request.Definition.Model) {
+		return nil, fmt.Errorf("native high effort requires its original model, no skills or repairs")
+	}
 	if err := validateNativeTaskPolicy(request.Definition); err != nil {
 		return nil, err
 	}
@@ -215,6 +221,9 @@ func (e *Executor) executeAgentTask(ctx context.Context, step Step, ec expressio
 			cancel()
 		}
 		if outcome.ID != "" {
+			if err := validateRetainedNativeTaskEffort(worker, outcome); err != nil {
+				return nil, err
+			}
 			if policyErr := validateRetainedNativeTaskPolicy(worker, outcome); policyErr != nil {
 				return nil, policyErr
 			}

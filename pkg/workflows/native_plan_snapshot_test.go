@@ -242,3 +242,41 @@ func TestNativeSnapshotHydrationChargesRepeatedPolicyCopies(t *testing.T) {
 		t.Fatal("bounded hydration shared mutable policy state")
 	}
 }
+
+func TestNativeSnapshotHydrationChargesRepeatedHighEffortDefinitions(t *testing.T) {
+	worker, _ := highEffortFixture()
+	definition := worker.Definition
+	steps := make([]Step, 1024)
+	for i := range steps {
+		steps[i] = Step{Uses: "agent/run", Definition: definition}
+	}
+	defs, err := compactNativeDefinitions(t.Context(), map[string]*Workflow{"main.yml": {Jobs: map[string]Job{"review": {Steps: steps}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowance := int64(maxNativeSnapshotBytes)
+	if !nativeSnapshotWeight(reflect.ValueOf(defs), &allowance, 0) {
+		t.Fatal("compact fixture exceeds budget")
+	}
+	compactCost := int64(maxNativeSnapshotBytes) - allowance
+	if _, err := defs.hydrateCanonicalWithin(compactCost + (16 << 10)); err == nil || err.Error() != "native_plan_storage_materialization_limit" {
+		t.Fatal("high effort definitions bypassed per-occurrence allocation debit", err)
+	}
+	job := defs.Workflows["main.yml"].Jobs["review"]
+	job.Steps = job.Steps[:2]
+	defs.Workflows["main.yml"].Jobs["review"] = job
+	hydrated, err := defs.hydrateCanonicalWithin(compactCost + (16 << 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := hydrated.workflows["main.yml"].Jobs["review"].Steps
+	for _, step := range restored {
+		if !reflect.DeepEqual(step.Definition, definition) {
+			t.Fatal("hydration changed high effort controls", step.Definition)
+		}
+	}
+	restored[0].Definition.NativeEffortProfile = "changed"
+	if restored[1].Definition.NativeEffortProfile != ClaudeNativeHighProfile || definition.NativeEffortProfile != ClaudeNativeHighProfile {
+		t.Fatal("high effort definitions share mutable state")
+	}
+}
