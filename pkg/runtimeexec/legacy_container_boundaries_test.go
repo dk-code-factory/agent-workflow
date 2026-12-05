@@ -20,8 +20,12 @@ import (
 )
 
 func TestLegacyContainerMasksControllerStateAliases(t *testing.T) {
-	for _, writable := range []bool{false, true} {
-		t.Run(fmt.Sprint(writable), func(t *testing.T) {
+	for _, fixture := range []struct {
+		runtime  string
+		writable bool
+	}{{"", false}, {"", true}, {"podman", false}, {"podman", true}, {"docker", false}, {"docker", true}} {
+		t.Run(fmt.Sprintf("%s/writable=%v", fixture.runtime, fixture.writable), func(t *testing.T) {
+			writable := fixture.writable
 			workspace := t.TempDir()
 			engine := filepath.Join(workspace, "custom-control")
 			state := filepath.Join(engine, "providers", "current")
@@ -36,7 +40,7 @@ func TestLegacyContainerMasksControllerStateAliases(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := ContainerOptions{Workspace: alias, State: state, EngineState: engine}
-			args, err := BuildContainer(exec.Command("echo", "fixture"), Policy{Mode: "container", Image: "fixture", Writable: writable}, options, containerapi.Owner{}, lifetime)
+			args, err := BuildContainer(exec.Command("echo", "fixture"), Policy{Mode: "container", Runtime: fixture.runtime, Image: "fixture", Writable: writable}, options, containerapi.Owner{}, lifetime)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -47,7 +51,11 @@ func TestLegacyContainerMasksControllerStateAliases(t *testing.T) {
 				}
 			}
 			for _, path := range []string{"/workspace/.agent-workflow", "/workspace/custom-control"} {
-				if !masks[path+":ro,nosuid,nodev,noexec,size=4096,mode=000"] {
+				mask := path + ":ro,nosuid,nodev,noexec,size=4096,mode=000"
+				if fixture.runtime != "docker" {
+					mask += ",notmpcopyup"
+				}
+				if !masks[mask] {
 					t.Fatalf("controller state alias exposed with writable=%v: %q", writable, args)
 				}
 			}
