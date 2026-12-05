@@ -539,12 +539,61 @@ prove native execution, required child completion, continuation, independent
 verification or a mounted consumer's complete source closure. Consumers must
 keep execution holds until those separate checks pass.
 
+## Authenticated retained source closure
+
+The supplied-control consumer must associate its compact helper mount with the
+complete original staged source before using a component result. The bounded
+`get_current_source_closure_v1` task-state operation supplies that missing
+association. Its request accepts exactly `{"operation":"get_current_source_closure_v1"}`;
+there is no source path, root, identity, offset or other caller selector.
+
+The engine verifies the active capability's original admission and current
+configured engine, then selects the original physical `action-v1` helper's
+captured file declarations. It requires the independently retained, root-owned
+helper bundle to match those declarations and verifies its owned files. Missing
+or unpinned bundles, unsupported nested/foreach helper coordinates and ordinary
+commands cannot supply this proof. After projection, admission and the current
+owner/generation are verified again. Recovery keeps the original physical helper
+coordinate and bundle while reporting the active runtime owner.
+
+The version-1 response has kind `helper-source-closure-v1`,
+`execution_authority: "none"`, the existing `current_run`, opaque
+`capture_identity`, and these three source fields:
+
+- `source_manifest` is the original complete `AssetBundle` inventory, with exact
+  source paths, original permission bits, file sizes/SHA256 and explicit directory
+  entries. Directory kinds carry size zero and no SHA256. Its ID is the existing
+  SHA256 of the Go JSON struct `{version,entries}`.
+- `helper_capture` contains the original physical `workflow`, the retained
+  `bundle` and ordered `{source_path,mount_path}` aliases. Aliases use the bundle's
+  mount-path order. Bundle ownership is the original root, including for nested
+  helpers. File modes are the materialized read-only modes, `0444` or `0555`.
+  Its ID retains the existing SHA256 of the Go JSON `HelperFile` array.
+- `sources` contains every non-mounted regular source as `{path,data}`, in source
+  manifest order. Data is exact base64, including an empty string for empty files.
+  Mounted files and directories are absent from this complement.
+
+The entire response must fit the existing 1 MiB task-state ceiling. The engine
+accounts for base64 and metadata before copying complement bytes and refuses an
+oversized closure in full. There is no partial success or pagination. Every
+source was explicitly classified nonsecret at original native admission; this
+operation reads only that immutable capture and its owned helper bundle.
+
+A consumer must check the actual compact mount's aliases, normalized modes and
+bytes against this inventory before combining those bytes with the complement
+and original modes. Package-specific closure validation remains a consumer
+requirement; unrelated workspace configuration in the native capture does not
+become package source. The proof grants no execution authority and does not
+establish provider execution, actual container mounting or workflow readiness.
+
 ## Deterministic acceptance evidence
 
 | Contract | Regression evidence |
 | --- | --- |
 | Authenticated selected-component controls match the actual configured engine; original source mappings and ordinary siblings stay strict | `TestRetainedSelectedComponentActualConfiguredControls`, `TestRetainedSelectedComponentRejectsSourceRemapAndEngineDrift`, `TestRetainedSelectedComponentKeepsOrdinarySiblingStrict` (recorded clean build metadata required) |
 | Closed selected queries retain read-only phase, capability and owner fencing | `TestHelperSelectedComponentAuthenticatedPhasesAndClosedQuery`, existing helper component ownership and schema regression tests |
+| Original full source can be reconstructed from the authenticated retained helper mount and bounded complement, including modes, explicit directories, empty files and recovery ownership | `TestHelperSourceClosureAuthenticatesCompleteOriginalInventory` (actual executor/SQLite/action journal and owned helper bundle; deterministic declared container boundary) |
+| Source reads reject selectors, revocation, stale/finalizing owners, changed admission/engine/helper files, incomplete helper associations and oversized closures | `TestHelperSourceClosureRejectsSelectorsAndChangedAuthority`, `TestHelperSourceClosureRefusesIncompleteAndOversizedProjection` |
 | Unchanged assessment/configuration leaves; typed/numeric defaults/overrides agree with imminent controls | `TestInspectPlanUnchangedConsumerLeavesResolveEffectiveControls`, `TestNativeOccurrenceControlsAgreeWithInspectedDefaults`; original consumer files retained under `pkg/clirunner/testdata/captured-consumer` |
 | Configured selection available before catalog; independent same-provider native/broker grants; Claude effort rejection | `TestInspectPlanRuntimeSelectionPrecedesCatalogAdmission`, `TestActualRuntimeSelectionRejectsChangedConfigBeforeGraphAdmission`, `TestInspectPlanEngineBrokerRoleGrantsAreIndependent`, `TestInspectPlanParameterizedClaudeEffortRejected` |
 | Unknown native controls/conditional/reusable/item occurrences stay pending until actual admission | `TestInspectPlanEnvelopePendingDoesNotAdmitRuntimeBranches`, `TestNativeEnvelopeAdmitsActualPendingOccurrenceAndRetainsWitness`, `TestNativeEnvelopeDynamicReusableInputsAndConditionRemainCaptured`, `TestNativeEnvelopeOrderedItemsAreIndependentlyAdmitted` |
