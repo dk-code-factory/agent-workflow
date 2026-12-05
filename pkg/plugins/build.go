@@ -411,7 +411,6 @@ func writeDistributionUsing(output string, files map[string]file, disk authorIO)
 			return err
 		}
 	}
-	var err error
 	root, err = os.OpenRoot(output)
 	if err != nil {
 		return err
