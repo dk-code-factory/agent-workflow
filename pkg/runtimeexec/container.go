@@ -181,7 +181,12 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 		return nil, err
 	}
 	for _, target := range private {
-		args = append(args, "--tmpfs", target+":ro,nosuid,nodev,noexec,size=4096,mode=000")
+		mask := target + ":ro,nosuid,nodev,noexec,size=4096,mode=000"
+		if policy.Runtime != "docker" {
+			// Podman otherwise copies the hidden state into this small mask.
+			mask += ",notmpcopyup"
+		}
+		args = append(args, "--tmpfs", mask)
 	}
 	if err = bind(options.State, "/state", false); err != nil {
 		return nil, err
