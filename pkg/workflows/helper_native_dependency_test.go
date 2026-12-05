@@ -186,3 +186,316 @@ func TestHelperNativeDependencyOriginalDispatch(t *testing.T) {
 		t.Fatal("ordinary enclosing workflow session result guard widened")
 	}
 }
+
+// This test-only engine keeps actual source/envelope verification, but its
+// low-level occurrence admission does not impose envelopeBoundFixture's single
+// hard-coded model/turn tuple. It is not a provider conformance implementation.
+type nativeDependencyOccurrenceEngine struct{ *envelopeExecutionEngine }
+
+func (e *nativeDependencyOccurrenceEngine) AdmitNativePlanOccurrence(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, request AgentRequest) (AgentRequest, error) {
+	_, _, _, err := e.boundExecutionEngine.NativePlanControls(ctx, c, raw)
+	return request, err
+}
+
+func TestHelperNativeDependencyDistinctAndAbsent(t *testing.T) {
+	for _, model := range []string{"explicit-one", "explicit-two", ""} {
+		t.Run("model-"+model, func(t *testing.T) {
+			source := strings.Replace(nativeDependencySource, "model: captured", "model: "+model, 1)
+			if model == "" {
+				source = strings.Replace(source, "          model: \n", "", 1)
+			}
+			e, _, engine, _, req := nativeDependencyFixture(t, source, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+				var first string
+				for _, phase := range []string{"bindings", "execute", "validate_checkpoint", "reconcile"} {
+					d, revoke, err := s.capability(ctx, phase, ac)
+					if err != nil {
+						return err
+					}
+					code, raw, err := nativeDependencyRPC(ctx, s, d.Token, nativeDependencyQuery)
+					revoke()
+					if err != nil || code != 200 {
+						return fmt.Errorf("phase %s: %d %s %v", phase, code, raw, err)
+					}
+					var proof HelperNativeDependencyEvidence
+					if err = json.Unmarshal(raw, &proof); err != nil {
+						return err
+					}
+					want := model
+					if want == "" {
+						want = "fixture-model"
+					}
+					if proof.Delivery.Model != want || proof.Delivery.Turns != 3 || proof.Effort != nil || proof.ProviderModelObservation != nil {
+						return fmt.Errorf("configuration became observation: %s", raw)
+					}
+					if first != "" && first != proof.InvocationID {
+						return fmt.Errorf("re-read created another invocation")
+					}
+					first = proof.InvocationID
+					if code, _, err = nativeDependencyRPC(ctx, s, d.Token, nativeDependencyQuery); err != nil || code != 401 {
+						return fmt.Errorf("revoked read: %d %v", code, err)
+					}
+				}
+				return nil
+			})
+			e.Agents = &nativeDependencyOccurrenceEngine{engine}
+			engine.target.respond = func(SessionRequest) (map[string]any, error) {
+				return map[string]any{"structured": map[string]any{"original": true}}, nil
+			}
+			run, err := e.Run(t.Context(), req)
+			if err != nil || run.Status != RunStatusSucceeded || len(engine.target.requests) != 1 {
+				t.Fatal(run, err)
+			}
+		})
+	}
+}
+
+func TestHelperNativeDependencySchemaAssociationsAndNoEffects(t *testing.T) {
+	e, _, engine, _, req := nativeDependencyFixture(t, nativeDependencySource, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+		d, revoke, err := s.capability(ctx, "execute", ac)
+		if err != nil {
+			return err
+		}
+		defer revoke()
+		counts := func() string {
+			var v []int
+			for _, table := range []string{"events", "task_groups", "attempts", "workers", "messages", "action_attempts"} {
+				var count int
+				if err := s.store.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				v = append(v, count)
+			}
+			return fmt.Sprint(v)
+		}
+		before := counts()
+		for _, body := range []string{`{"operation":"get_current_native_dependency_v1","run_id":"foreign"}`, `{"operation":"get_current_native_dependency_v1","component":{}}`, `{"operation":"get_current_native_dependency_v1","operation":"get_current_native_dependency_v1"}`, `{"Operation":"get_current_native_dependency_v1"}`, nativeDependencyQuery + `{}`} {
+			code, raw, err := nativeDependencyRPC(ctx, s, d.Token, body)
+			if err != nil || code != 400 {
+				return fmt.Errorf("untrusted selector: %d %s %v", code, raw, err)
+			}
+		}
+		attempts, err := s.store.Attempts(ctx, ac.RunID)
+		if err != nil {
+			return err
+		}
+		var selected Attempt
+		for _, a := range attempts {
+			if a.JobID == "native" {
+				selected = a
+			}
+		}
+		manager := &WorkerManager{Store: s.store}
+		worker, err := manager.Get(ctx, ac.RunID, selected.AgentTask.Reference)
+		if err != nil {
+			return err
+		}
+		messages, err := manager.Messages(ctx, ac.RunID, worker.ID)
+		if err != nil || len(messages) != 1 {
+			return fmt.Errorf("original messages: %v", err)
+		}
+		message := messages[0]
+		originalRun, _, err := s.store.Load(ctx, ac.RunID)
+		if err != nil {
+			return err
+		}
+		originalRunRaw, _ := json.Marshal(originalRun)
+		// Only negative mutations below touch SQL. Every positive row was produced
+		// by the original Executor/WorkerManager, and every injury is restored.
+		write := func(table, id string, value any) error {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				return err
+			}
+			_, err = s.store.db.Exec("UPDATE "+table+" SET record=? WHERE id=?", raw, id)
+			return err
+		}
+		for _, injury := range []string{"reference", "operation", "attempt", "message-worker", "message-attempt", "session", "definition", "skill", "workspace", "role", "repair", "unrequested-effort", "observation-extra", "observation-model-type", "observation-session", "observation-version", "observation-provider-version", "observation-too-large", "job-output-only", "committed-attempt", "iteration", "no-completed-step", "current-action"} {
+			copyAttempt := selected
+			copyDispatch := *selected.AgentTask
+			copyAttempt.AgentTask = &copyDispatch
+			copyWorker := worker
+			copyMessage := message
+			copyResult := message.Result
+			copyResult.Outputs = cloneJSONMap(message.Result.Outputs)
+			copyMessage.Result = copyResult
+			observation := cloneJSONMap(message.Result.Outputs["provider_model_observation"].(map[string]any))
+			copyMessage.Result.Outputs["provider_model_observation"] = observation
+			action := ac
+			switch injury {
+			case "reference":
+				copyDispatch.Reference = "agent_foreign"
+			case "operation":
+				copyDispatch.Operation = "foreign-operation"
+			case "attempt":
+				copyAttempt.RunID = "foreign-run"
+			case "message-worker":
+				copyMessage.WorkerID = "agent_foreign"
+			case "message-attempt":
+				copyMessage.TaskAttemptID = "foreign-attempt"
+			case "session":
+				copyMessage.Result.SessionID = "foreign-session"
+			case "definition":
+				definition := *worker.Definition
+				definition.Bytes += "\n# substituted"
+				copyWorker.Definition = &definition
+			case "skill":
+				copyWorker.Skill = &SkillInvocation{ID: "foreign-skill"}
+			case "workspace":
+				copyWorker.TaskWorkspace = "/foreign"
+			case "role":
+				copyWorker.Role = "claude"
+			case "repair":
+				copyMessage.RepairOnly = true
+			case "unrequested-effort":
+				copyMessage.Result.TaskEffort = &NativeTaskEffortEvidence{Applied: "high"}
+			case "observation-extra":
+				observation["accepted"] = true
+			case "observation-model-type":
+				observation["model"] = true
+			case "observation-session":
+				observation["session_id"] = "foreign-session"
+			case "observation-version":
+				observation["version"] = 2
+			case "observation-provider-version":
+				observation["provider_version"] = "foreign-version"
+			case "observation-too-large":
+				observation["model"] = strings.Repeat("x", 2049)
+			case "current-action":
+				action.JobID = "native"
+			default:
+				var changed Run
+				if err := json.Unmarshal(originalRunRaw, &changed); err != nil {
+					return err
+				}
+				job := changed.Jobs["native"]
+				switch injury {
+				case "job-output-only":
+					job.Steps = nil
+					job.Outputs = map[string]any{"structured": map[string]any{"original": true}}
+				case "committed-attempt":
+					step := job.Steps["review"]
+					step.AttemptID = "uncommitted"
+					job.Steps["review"] = step
+				case "iteration":
+					job.Iterations[0].Number = 2
+				case "no-completed-step":
+					step := job.Steps["review"]
+					step.Status = RunStatusSkipped
+					job.Steps["review"] = step
+					job.Iterations[0].Steps = job.Steps
+				}
+				changed.Jobs["native"] = job
+				if err := write("runs", changed.ID, changed); err != nil {
+					return err
+				}
+			}
+			if err := write("attempts", selected.ID, copyAttempt); err != nil {
+				return err
+			}
+			if err := write("workers", worker.ID, copyWorker); err != nil {
+				return err
+			}
+			if err := write("messages", message.ID, copyMessage); err != nil {
+				return err
+			}
+			token := d.Token
+			var undo func()
+			if injury == "current-action" {
+				other, close, err := s.capability(ctx, "execute", action)
+				if err != nil {
+					return err
+				}
+				token = other.Token
+				undo = close
+			}
+			code, raw, readErr := nativeDependencyRPC(ctx, s, token, nativeDependencyQuery)
+			if undo != nil {
+				undo()
+			}
+			for _, restore := range []struct {
+				table, id string
+				value     any
+			}{{"runs", originalRun.ID, originalRun}, {"attempts", selected.ID, selected}, {"workers", worker.ID, worker}, {"messages", message.ID, message}} {
+				if err := write(restore.table, restore.id, restore.value); err != nil {
+					return err
+				}
+			}
+			if readErr != nil || code != 409 {
+				return fmt.Errorf("injury %s accepted: %d %s %v", injury, code, raw, readErr)
+			}
+		}
+		if before != counts() {
+			return fmt.Errorf("reader created effects: %s -> %s", before, counts())
+		}
+		return nil
+	})
+	run, err := e.Run(t.Context(), req)
+	if err != nil || run == nil || run.Status != RunStatusSucceeded || len(engine.target.requests) != 1 {
+		t.Fatal(run, err)
+	}
+}
+
+func TestHelperNativeDependencyCurrentOwnership(t *testing.T) {
+	for _, injury := range []string{"no-action", "stale", "cancel", "finalizing", "admission", "native-plan"} {
+		t.Run(injury, func(t *testing.T) {
+			e, _, engine, _, req := nativeDependencyFixture(t, nativeDependencySource, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+				args := []ActionContext{ac}
+				if injury == "no-action" {
+					args = nil
+				}
+				d, revoke, err := s.capability(ctx, "reconcile", args...)
+				if err != nil {
+					return err
+				}
+				defer revoke()
+				var restore func() error
+				switch injury {
+				case "stale":
+					_, err = s.store.db.Exec("UPDATE runs SET generation=generation+1 WHERE id=?", ac.RunID)
+					restore = func() error {
+						_, err := s.store.db.Exec("UPDATE runs SET generation=generation-1 WHERE id=?", ac.RunID)
+						return err
+					}
+				case "cancel":
+					_, err = s.store.db.Exec("INSERT INTO cancellations(run_id,requested_at) VALUES(?,0)", ac.RunID)
+					restore = func() error {
+						_, err := s.store.db.Exec("DELETE FROM cancellations WHERE run_id=?", ac.RunID)
+						return err
+					}
+				case "finalizing":
+					_, err = s.store.db.Exec("UPDATE executions SET finalizing=1 WHERE run_id=?", ac.RunID)
+					restore = func() error {
+						_, err := s.store.db.Exec("UPDATE executions SET finalizing=0 WHERE run_id=?", ac.RunID)
+						return err
+					}
+				case "admission":
+					_, err = s.store.db.Exec("UPDATE admission_requests SET request_id='foreign' WHERE run_id=?", ac.RunID)
+					restore = func() error {
+						_, err := s.store.db.Exec("UPDATE admission_requests SET request_id='native-dependency-request' WHERE run_id=?", ac.RunID)
+						return err
+					}
+				case "native-plan":
+					engine.denied = true
+					restore = func() error { engine.denied = false; return nil }
+				}
+				if err != nil {
+					return err
+				}
+				code, raw, err := nativeDependencyRPC(ctx, s, d.Token, nativeDependencyQuery)
+				if restore != nil {
+					if restoreErr := restore(); restoreErr != nil {
+						return restoreErr
+					}
+				}
+				if err != nil || code != 409 {
+					return fmt.Errorf("owner %s accepted: %d %s %v", injury, code, raw, err)
+				}
+				return nil
+			})
+			run, err := e.Run(t.Context(), req)
+			if err != nil || run == nil || run.Status != RunStatusSucceeded || len(engine.target.requests) != 1 {
+				t.Fatal(run, err)
+			}
+		})
+	}
+}
