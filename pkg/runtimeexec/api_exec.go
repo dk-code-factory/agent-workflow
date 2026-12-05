@@ -78,7 +78,11 @@ func (s *ContainerSession) Exec(ctx context.Context, q containerapi.ExecRequest,
 				returned = errors.Join(returned, err)
 			}
 		}
-		returned = errors.Join(returned, i.Save(context.WithoutCancel(ctx), state))
+		saveErr := i.Save(context.WithoutCancel(ctx), state)
+		returned = errors.Join(returned, saveErr)
+		if state == "cleaned" && saveErr == nil {
+			containerapi.ReleaseExec(s.Runtime, i.Record.ExecID)
+		}
 	}()
 	q.Command = append([]string{MountedGuardian, "__container_exec_guardian_v1", "/engine-lifetime/commands/" + i.Record.ID + "/lease", i.Record.Token, "--"}, q.Command...)
 	if err = i.StartHeartbeat(); err != nil {

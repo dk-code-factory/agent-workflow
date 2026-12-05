@@ -89,6 +89,9 @@ func TestSelectedCleanupLostCreateResponseAndFailureBoundaries(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				if r.Method == "DELETE" {
+					if r.URL.Query().Get("v") != "1" {
+						t.Error("anonymous volume removal was not requested")
+					}
 					deletes++
 					if mode == "remove-error" {
 						http.Error(w, "failed", 500)
