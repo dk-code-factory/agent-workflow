@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
 	"github.com/dk-code-factory/agent-workflow/pkg/process"
@@ -185,7 +187,8 @@ func (r *Runner) codexTurn(ctx context.Context, agent Agent, req workflows.Sessi
 		return result, err
 	}
 	var thread struct {
-		ModelProvider string `json:"modelProvider"`
+		ModelProvider string          `json:"modelProvider"`
+		Model         json.RawMessage `json:"model"`
 		Thread        struct {
 			ID string `json:"id"`
 		} `json:"thread"`
@@ -228,7 +231,20 @@ func (r *Runner) codexTurn(ctx context.Context, agent Agent, req workflows.Sessi
 		return result, fmt.Errorf("app-server returned no turn identity")
 	}
 	control.setTurn(started.Turn.ID)
+	var observedModel string
+	var modelObservation map[string]any
+	if utf8.Valid(thread.Model) && json.Unmarshal(thread.Model, &observedModel) == nil && providerModelLiteral(observedModel, 512) && providerModelLiteral(result.SessionID, 256) && providerModelLiteral(started.Turn.ID, 256) && len(result.ProviderVersion) <= 256 {
+		// Upstream ThreadStart/ResumeResponse reports server-resolved thread
+		// configuration, independently of the requested model or token routing.
+		modelObservation = map[string]any{"version": 1, "provider": "codex-app-server", "scope": "thread_configuration", "source": method + ".model", "model": observedModel, "provider_version": result.ProviderVersion, "session_id": result.SessionID, "turn_id": started.Turn.ID}
+		if raw, err := json.Marshal(modelObservation); err != nil || len(raw) > 2048 {
+			modelObservation = nil
+		}
+	}
 	result.Outputs = map[string]any{"text": "", "response": "", "provider": "codex-app-server", "provider_version": result.ProviderVersion, "session_id": result.SessionID}
+	if modelObservation != nil {
+		result.Outputs["provider_model_observation"] = modelObservation
+	}
 	text := ""
 	var usage any
 	for {
@@ -325,6 +341,9 @@ func (r *Runner) codexTurn(ctx context.Context, agent Agent, req workflows.Sessi
 			}
 			result.Status = workflows.RunStatusSucceeded
 			result.Outputs = map[string]any{"text": text, "response": text, "usage": usage, "provider": "codex-app-server", "provider_status": status, "provider_version": result.ProviderVersion, "session_id": result.SessionID}
+			if modelObservation != nil {
+				result.Outputs["provider_model_observation"] = modelObservation
+			}
 			return result, nil
 		}
 		if emit != nil && frame.Method != "" && len(frame.ID) == 0 {
@@ -340,4 +359,18 @@ func codexSessionArgs(selected bool) []string {
 		args = append(args, codexSkillRetryArgs()...)
 	}
 	return args
+}
+
+// The optional observation is a bounded literal, never an expression or a
+// substitute for absent provider evidence. This also bounds receipt identities.
+func providerModelLiteral(value string, limit int) bool {
+	if value == "" || len(value) > limit || !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }
