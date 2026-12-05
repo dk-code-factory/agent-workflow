@@ -112,21 +112,10 @@ func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected
 	if err != nil {
 		return nil, err
 	}
-	var selectedMessage *WorkerMessage
-	for _, m := range messages {
-		if m.RequestID != selected.AgentTask.Operation || m.RepairOnly {
-			continue
-		}
-		if selectedMessage != nil {
-			return nil, fmt.Errorf("ambiguous dispatcher native message")
-		}
-		copy := m
-		selectedMessage = &copy
+	message, err := completedDispatchMessage(selected.AgentTask.Operation, messages)
+	if err != nil {
+		return nil, err
 	}
-	if selectedMessage == nil || selectedMessage.Status != RunStatusSucceeded {
-		return nil, fmt.Errorf("dispatcher result lacks completed native message")
-	}
-	message := *selectedMessage
 	if message.TaskAttemptID != selected.ID && message.TaskAttemptID != selected.TaskAttemptID {
 		return nil, fmt.Errorf("dispatcher native attempt differs")
 	}
@@ -136,9 +125,9 @@ func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected
 	if provenance.Purpose == "validation" && message.Result.TaskPolicy == nil {
 		return nil, fmt.Errorf("validation result requires independent native policy receipt")
 	}
-	value, ok := message.Result.Outputs["structured"]
-	if !ok {
-		return nil, fmt.Errorf("dispatcher native result lacks structured output")
+	value, err := dispatchStructuredOutput(message, selected.AgentTask)
+	if err != nil {
+		return nil, err
 	}
 	out.Structured, err = json.Marshal(value)
 	if err != nil {
@@ -219,4 +208,50 @@ type DispatchGateProjection struct {
 	Session      *DispatchProjection `json:"session"`
 	PlanIdentity string              `json:"plan_identity"`
 	Gates        []ExternalInputGate `json:"gates"`
+}
+
+// Follow only the deterministic continuation chain rooted in the admitted
+// operation. Unrelated later successes cannot supply a dispatcher result.
+func completedDispatchMessage(operation string, messages []WorkerMessage) (WorkerMessage, error) {
+	byOperation := make(map[string]WorkerMessage, len(messages))
+	for _, message := range messages {
+		if _, exists := byOperation[message.RequestID]; exists {
+			return WorkerMessage{}, fmt.Errorf("ambiguous dispatcher native message")
+		}
+		byOperation[message.RequestID] = message
+	}
+	for remaining := len(messages); remaining > 0; remaining-- {
+		message, ok := byOperation[operation]
+		if !ok {
+			break
+		}
+		if message.Status == RunStatusSucceeded {
+			// An admitted repair operation is just as authoritative as an
+			// original turn; read-only validation still requires its receipt.
+			return message, nil
+		}
+		if message.ID == "" || message.Status != RunStatusFailed || message.UnsafeFailureClass != "" && message.UnsafeFailureClass != "canceled" {
+			break
+		}
+		operation = actionHash([]any{message.ID, "explicit-session-continuation"})
+	}
+	return WorkerMessage{}, fmt.Errorf("dispatcher result lacks completed native message")
+}
+
+func dispatchStructuredOutput(message WorkerMessage, dispatch *AgentTaskDispatch) (any, error) {
+	value, ok := message.Result.Outputs["structured"]
+	if !ok {
+		// Repairs can return raw text: the step validates it after the worker
+		// commits its message. Recheck that original value with the admitted
+		// contract instead of trusting a workflow output or another message.
+		if dispatch.Input.Output == nil {
+			return nil, fmt.Errorf("dispatcher native result lacks structured output")
+		}
+		validated := ValidateAgentStructuredOutput(nativeString(message.Result.Outputs, "text"), dispatch.Input.Output)
+		if !validated.Valid {
+			return nil, fmt.Errorf("dispatcher native result lacks valid structured output")
+		}
+		value = validated.Structured
+	}
+	return value, nil
 }

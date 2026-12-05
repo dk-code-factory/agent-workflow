@@ -149,12 +149,22 @@ func testManagedSDKKnownTerminalCost(t *testing.T, annotated bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Finalization closes effect admission before it joins this producer.
+	if _, err := store.db.Exec(`UPDATE executions SET finalizing=1 WHERE run_id=?`, id.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkManagedProviderAuthority(ctx, id.RunID, id.ID, "claude-sdk"); err == nil {
+		t.Fatal("finalization allowed SDK effects")
+	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	for range 2 {
 		if err := RecordManagedSDKTerminalCost(cancelled, id.RunID, id.ID, result); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := store.db.Exec(`UPDATE executions SET finalizing=0 WHERE run_id=?`, id.RunID); err != nil {
+		t.Fatal(err)
 	}
 	var knownRaw []byte
 	if err = store.db.QueryRow(`SELECT record FROM usage_observations WHERE invocation_id=? AND observation_key='final'`, id.ID).Scan(&knownRaw); err != nil {

@@ -201,7 +201,7 @@ func RecordManagedSDKTerminalCost(ctx context.Context, run, inv string, result S
 		return err
 	}
 	defer tx.Rollback()
-	if err = managedCodexUsageFence(commitCtx, tx, binding); err != nil {
+	if err = managedCodexAccountingFence(commitCtx, tx, binding); err != nil {
 		return err
 	}
 	id, err := managedProviderUsageIdentity(commitCtx, tx, run, inv, "claude-sdk")
