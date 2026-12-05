@@ -361,10 +361,28 @@ func writeDistributionUsing(output string, files map[string]file, disk authorIO)
 		return fmt.Errorf("plugin build requires an output directory")
 	}
 	var created []createdPath
+	var root *os.Root
 	undo := func() error { return nil }
 	defer func() {
 		if returned != nil {
-			returned = errors.Join(returned, undo(), rollbackPaths(created))
+			returned = errors.Join(returned, undo())
+			if root != nil {
+				var children []createdPath
+				for _, entry := range created[1:] {
+					name, err := filepath.Rel(output, entry.name)
+					if err != nil {
+						returned = errors.Join(returned, err)
+						continue
+					}
+					children = append(children, createdPath{name, entry.info})
+				}
+				returned = errors.Join(returned, rollbackRootPaths(root, children), rollbackPaths(created[:1]))
+			} else {
+				returned = errors.Join(returned, rollbackPaths(created))
+			}
+		}
+		if root != nil {
+			returned = errors.Join(returned, root.Close())
 		}
 	}()
 	if err := reserveBuildDirectory(output, &created); err != nil {
@@ -387,11 +405,11 @@ func writeDistributionUsing(output string, files map[string]file, disk authorIO)
 			return err
 		}
 	}
-	root, err := os.OpenRoot(output)
+	var err error
+	root, err = os.OpenRoot(output)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
 	info, err := root.Stat(".")
 	if err != nil || !os.SameFile(created[0].info, info) {
 		return errors.Join(err, fmt.Errorf("output directory changed identity"))
@@ -400,8 +418,8 @@ func writeDistributionUsing(output string, files map[string]file, disk authorIO)
 	// substituted after writing must never redirect permission changes elsewhere.
 	create := disk.create
 	ownedFiles := map[string]fs.FileInfo{}
-	disk.create = func(name string, mode fs.FileMode) (authorFile, error) {
-		f, err := create(name, mode)
+	disk.create = func(view *os.Root, name string, mode fs.FileMode) (authorFile, error) {
+		f, err := create(view, name, mode)
 		if err != nil {
 			return nil, err
 		}
@@ -417,7 +435,7 @@ func writeDistributionUsing(output string, files map[string]file, disk authorIO)
 		ownedFiles[relative] = info
 		return &buildOutputFile{authorFile: f, mode: mode.Perm(), root: root, name: relative}, nil
 	}
-	undo, err = disk.writeFiles(output, regular)
+	undo, err = disk.writeFiles(root, regular)
 	if err != nil {
 		return err
 	}
