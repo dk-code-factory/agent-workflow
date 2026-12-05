@@ -52,9 +52,12 @@ func TestExternalInputGateCrashProcess(t *testing.T) {
 
 func TestExternalInputGateCrashSameChild(t *testing.T) {
 	for _, guard := range []string{"none", "missing", "step", "evidence", "payload", "uncertain", "missing-repeat-bound", "changed-repeat-bound"} {
-		for _, composition := range []string{"ordered", "ordered/reusable", "ordered/ordered", "ordered/repeat", "ordered/expression-repeat", "ordered/expression-input-repeat", "ordered/expression-late-input"} {
+		for _, composition := range []string{"ordered", "ordered/step-output", "ordered/reusable", "ordered/ordered", "ordered/repeat", "ordered/expression-repeat", "ordered/expression-input-repeat", "ordered/expression-late-input"} {
 			for _, checkpoint := range []bool{false, true} {
 				for _, retry := range []bool{false, true} {
+					if strings.Contains(composition, "step-output") && !checkpoint {
+						continue
+					}
 					if strings.Contains(composition, "expression-late-input") && checkpoint {
 						continue
 					}
@@ -101,6 +104,9 @@ func TestExternalInputGateCrashSameChild(t *testing.T) {
 							source += "      - {uses: input/wait, if: 'iteration.number == 2', with: {prompt: question, evidence-id: pinned}}\n"
 						} else {
 							source += "      - {uses: input/wait, with: {prompt: question, evidence-id: pinned}}\n"
+						}
+						if strings.Contains(composition, "step-output") {
+							source = strings.Replace(source, "prompt: question", "prompt: '${{ steps.before.outputs.value }}', payload: {prior: '${{ steps.before.outputs.value }}'}", 1)
 						}
 						writeWorkflow(t, root, fmt.Sprint("layer", len(nodes), ".yml"), source)
 						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

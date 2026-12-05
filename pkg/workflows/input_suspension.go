@@ -154,7 +154,28 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 				for _, dep := range definition.Needs {
 					needs[dep] = run.Jobs[dep]
 				}
-				args, err := renderMap(step.With, expressionContext{Package: e.packageContext(), Inputs: inputs, Secrets: req.Secrets, Event: snapshot.Event, Needs: needs, Metadata: snapshot.Metadata, Iteration: map[string]any{"number": gate.Iteration}})
+				// Step completions are committed before a dependent gate is created,
+				// even when no enclosing job checkpoint survived. Restore only this
+				// physical job/iteration's latest completed declaration results.
+				attempts, err := lifecycleAttempts(ctx, e.Store, run.ID)
+				if err != nil {
+					return false, err
+				}
+				latest := map[string]Attempt{}
+				for _, attempt := range attempts {
+					if attempt.RunID == run.ID && attempt.JobID == gate.JobID && attempt.Iteration == gate.Iteration {
+						if previous, ok := latest[attempt.StepID]; !ok || attempt.Number >= previous.Number {
+							latest[attempt.StepID] = attempt
+						}
+					}
+				}
+				completed := map[string]StepExecution{}
+				for id, attempt := range latest {
+					if _, declared := steps[gate.JobID][id]; declared && !attempt.FinishedAt.IsZero() && (attempt.Status == RunStatusSucceeded || attempt.Status == RunStatusFailed || attempt.Status == RunStatusSkipped) && attempt.Result.Status == attempt.Status {
+						completed[id] = attempt.Result
+					}
+				}
+				args, err := renderMap(step.With, expressionContext{Package: e.packageContext(), Inputs: inputs, Secrets: req.Secrets, Event: snapshot.Event, Needs: needs, Steps: completed, Metadata: snapshot.Metadata, Iteration: map[string]any{"number": gate.Iteration}})
 				if err != nil {
 					return false, err
 				}
