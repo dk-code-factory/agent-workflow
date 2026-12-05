@@ -28,6 +28,11 @@ func fakeGitHub(t *testing.T, r *Runtime, run, sha string, lost bool) string {
 	if _, err = r.git(context.Background(), r.Root, "remote", "add", "origin", remote); err != nil {
 		t.Fatal(err)
 	}
+	// The fake advertises an allowlisted URL. Its transport stays entirely local
+	// when publication pins that checked URL instead of using the remote name.
+	if _, err = r.git(context.Background(), r.Root, "config", "url."+remote+".insteadOf", "https://github.com/owner/repository.git"); err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(dir, "bin")
 	_ = os.Mkdir(bin, 0700)
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }

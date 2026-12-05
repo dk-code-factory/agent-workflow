@@ -111,7 +111,7 @@ func (r *Runtime) publish(ctx context.Context, req workflows.ActionRequest) (map
 	if _, err := r.git(ctx, r.Root, "check-ref-format", "refs/heads/"+policy.Base); err != nil {
 		return nil, err
 	}
-	path, err := r.managed(origin(req), str(req.With, "path"))
+	path, err := r.managed(ctx, origin(req), str(req.With, "path"))
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +155,16 @@ func (r *Runtime) publish(ctx context.Context, req workflows.ActionRequest) (map
 	if remoteRepository(remoteURL) != policy.Repository {
 		return nil, fmt.Errorf("Git remote does not match allowlisted repository")
 	}
+	pushURLs, err := r.git(ctx, r.Root, "remote", "get-url", "--push", "--all", remote)
+	if err != nil {
+		return nil, err
+	}
+	urls := strings.Split(pushURLs, "\n")
+	if len(urls) != 1 || remoteRepository(urls[0]) != policy.Repository {
+		return nil, fmt.Errorf("Git push destination must be the single allowlisted repository")
+	}
+	// Pin the checked URL so Git cannot fan out through a remote's pushurl list.
+	pushURL := urls[0]
 	base, err := r.remoteHead(ctx, remote, policy.Base)
 	if err != nil {
 		return nil, err
@@ -202,7 +212,7 @@ func (r *Runtime) publish(ctx context.Context, req workflows.ActionRequest) (map
 		if err = r.Store.PutIntent(ctx, intent); err != nil {
 			return nil, err
 		}
-		if err = r.pushNewBranch(ctx, remote, branch, sha); err != nil {
+		if err = r.pushNewBranch(ctx, pushURL, branch, sha); err != nil {
 			return nil, err
 		}
 		remoteSHA, err = r.remoteHead(ctx, remote, branch)
