@@ -157,8 +157,18 @@ func (m *WorkerManager) observeWait(ctx context.Context, req WorkerWaitRequest) 
 			if !time.Now().Before(record.Deadline) {
 				record.Status = "timed_out"
 			} else if worker.Status == "closed" || worker.Status == RunStatusNeedsAttention || (worker.Status == "idle" && worker.Remaining == 0) {
-				record.Status = "stopped"
-				record.Error = worker.Error
+				var recovering bool
+				if worker.Status == RunStatusNeedsAttention && message.Status == RunStatusRunning {
+					candidate, proofErr := managedReadCandidate(ctx, tx, worker)
+					if proofErr != nil && !errors.Is(proofErr, sql.ErrNoRows) {
+						return record, proofErr
+					}
+					recovering = candidate != nil && candidate.message.ID == message.ID
+				}
+				if !recovering {
+					record.Status = "stopped"
+					record.Error = worker.Error
+				}
 			}
 		}
 	}
