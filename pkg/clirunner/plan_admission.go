@@ -66,6 +66,7 @@ type PlanOccurrenceEvidence struct {
 	DefinitionDigest string                      `json:"definition_digest,omitempty"`
 	Model            string                      `json:"model,omitempty"`
 	Effort           string                      `json:"effort,omitempty"`
+	EffortProfile    string                      `json:"effort_profile,omitempty"`
 	NativePolicy     *workflows.NativeTaskPolicy `json:"native_policy,omitempty"`
 	NativeTools      []string                    `json:"native_tools"`
 	BrokerGrants     []workflows.ToolGrant       `json:"broker_grants"`
@@ -458,7 +459,7 @@ func planOccurrenceWorkspace(base, roleWorkspace string, task workflows.NativePl
 func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflows.NativePlanTask) PlanOccurrenceEvidence {
 	for _, member := range task.CatalogMembers {
 		admitted, err := admitNativeTaskControls(role, member)
-		if err != nil || workflows.ValidateNativePlanOutput(admitted, task.Output) != nil {
+		if err != nil || workflows.ValidateNativePlanOutput(admitted, task.Output) != nil || admitted != nil && admitted.NativeEffortProfile != "" && task.Skill != nil {
 			e.Reason = "unsupported_catalog_member_controls"
 			return e
 		}
@@ -483,7 +484,7 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 		return e
 	}
 	if task.Skill != nil {
-		if definition.ToolPolicy != "" {
+		if definition.ToolPolicy != "" || definition.NativeEffortProfile != "" {
 			e.Reason = "unsupported_skill_policy"
 			return e
 		}
@@ -523,6 +524,11 @@ func inspectNativeOccurrence(e PlanOccurrenceEvidence, role Agent, task workflow
 		return e
 	}
 	e.NativeTools, e.BrokerGrants = append([]string{}, role.Tools...), append([]workflows.ToolGrant{}, role.MCPGrants...)
+	e.EffortProfile = definition.NativeEffortProfile
+	if e.EffortProfile != "" && e.Model != workflows.ClaudeNativeHighModel {
+		e.Reason = "native_effort_model_changed"
+		return e
+	}
 	e.NativePolicy, e.Effort = definition.NativePolicy, definition.ReasoningEffort
 	if definition.NativePolicy != nil {
 		e.NativeTools, e.BrokerGrants = append([]string{}, definition.NativePolicy.NativeTools...), []workflows.ToolGrant{}

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/pkg/process"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 	"golang.org/x/sys/unix"
 )
@@ -367,5 +368,139 @@ func TestSDKCancellationRetainsGuardianCleanupBudget(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only a fixture SDK module is loaded. The maintained bridge and production
+// guardian own pending readback cancellation and reap the fake original CLI.
+func TestNativeHighRunnerPendingReadbackCancellation(t *testing.T) {
+	for _, phase := range []string{"initialization", "settings"} {
+		t.Run(phase, func(t *testing.T) {
+			sdk := `import {writeFileSync} from 'node:fs';
+export const tool=()=>{};export const createSdkMcpServer=()=>{};
+export function query({prompt,options}) {
+ let reject;
+ const original=options.spawnClaudeCodeProcess({command:process.execPath,args:['-e','setInterval(()=>{},1000)'],env:{PATH:process.env.PATH}});
+ original.once('exit',(code,signal)=>writeFileSync('original-exit',JSON.stringify({code,signal})));
+ const pending=()=>{process.stdout.write(JSON.stringify({version:2,type:'progress',data:{type:'pending-readback',guardian_pid:process.ppid,bridge_pid:process.pid,original_pid:original.pid}})+'\n');return new Promise((resolve,r)=>{reject=r;});};
+ return {
+ initializationResult:async()=>PHASE==='initialization'?pending():({claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
+ getSettings:async()=>pending(), close(){reject?.(Error('RAW_SECRET pendingControlResponse rejected'));},interrupt:async()=>{},
+ async *[Symbol.asyncIterator](){const row=await prompt[Symbol.asyncIterator]().next();if(!row.done)writeFileSync('prompted','unexpected');}
+ };}`
+			runner := sdkFailureDiagnosticRunner(t, strings.ReplaceAll(sdk, "PHASE", strconv.Quote(phase)))
+			runner.Config.AgentRuntime = "role"
+			role := runner.Config.Agents["role"]
+			role.Tools = []string{"Read"}
+			runner.Config.Agents["role"] = role
+			definition, err := runner.AdmitNativeTask(&workflows.AgentDefinition{Name: "task", ReasoningEffort: "high"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var owner sdkCancelOwnership
+			var original *sdkCancelProcess
+			var pinErr error
+			result, err := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "role", Definition: definition, Prompt: "original", ParentWorkerID: "worker", InvocationID: "message"}}, func(event workflows.ProviderEvent) {
+				if event.Type != "progress" || event.Data["type"] != "pending-readback" {
+					return
+				}
+				owner.publish(int(event.Data["guardian_pid"].(float64)), int(event.Data["bridge_pid"].(float64)))
+				original, pinErr = sdkCancelPin(int(event.Data["original_pid"].(float64)), int(event.Data["bridge_pid"].(float64)))
+				cancel()
+			})
+			// RunTurn has joined the guardian and every callback before releasing pins.
+			defer func() {
+				// The invocation has joined. Cleanup only pinned fixture-owned
+				// handles if an assertion exposes a production cleanup failure.
+				if original != nil {
+					if !original.absent() {
+						_ = original.signal(unix.SIGKILL)
+					}
+					_ = unix.Close(original.fd)
+				}
+				owner.shutdown()
+				if err := owner.release(); err != nil {
+					t.Error(err)
+				}
+			}()
+			if !errors.Is(err, context.Canceled) || errors.Is(err, workflows.ErrActionIntegrity) || strings.Contains(err.Error(), "RAW_SECRET") || result.TaskEffort != nil {
+				t.Fatal("pending control cancellation became integrity", result, err)
+			}
+			if pinErr != nil || owner.err != nil || owner.child == nil || owner.guardian == nil || original == nil {
+				t.Fatal("fixture ownership missing", pinErr, owner.err)
+			}
+			if !original.absent() || !owner.child.absent() || !owner.guardian.absent() {
+				t.Fatal("pending-readback descendants survived")
+			}
+			if _, err := os.Stat(filepath.Join(runner.Workspace, "prompted")); !os.IsNotExist(err) {
+				t.Fatal("cancellation released prompt", err)
+			}
+			raw, e := os.ReadFile(filepath.Join(runner.Workspace, "original-exit"))
+			if e != nil || !strings.Contains(string(raw), "SIGKILL") {
+				t.Fatal("original not killed and joined", string(raw), e)
+			}
+		})
+	}
+}
+
+func TestNativeHighRunnerCleanupKeepsIndependentControlFailure(t *testing.T) {
+	const sdk = `export const tool=()=>{};export const createSdkMcpServer=()=>{};
+export function query(){return {
+ initializationResult:async()=>({claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
+ getSettings:async()=>{process.stdout.write(JSON.stringify({version:2,type:'progress',data:{type:'owned-cleanup',guardian_pid:process.ppid,bridge_pid:process.pid}})+'\n');return {applied:{model:'claude-sonnet-4-6',effort:'medium'}};},close(){},interrupt:async()=>{},async *[Symbol.asyncIterator](){}
+ };}`
+	runner := sdkFailureDiagnosticRunner(t, sdk)
+	bridge := runner.Config.Agents["role"].Bridge
+	// Terminate this owned fixture bridge with the guardian's reserved failure
+	// status only AFTER its real maintained-bridge integrity frame is written.
+	wrapper := `import {readFileSync} from 'node:fs';
+const write=process.stdout.write.bind(process.stdout);
+process.stdout.write=(chunk,...args)=>{
+ const frame=JSON.parse(String(chunk));
+ if(frame.type==='result')return write(chunk,()=>process.exit(125));
+ return write(chunk,...args);
+};await import(IMPORT);`
+	wrapper = strings.ReplaceAll(wrapper, "IMPORT", strconv.Quote("file://"+bridge))
+	wrapperPath := filepath.Join(runner.Workspace, "cleanup-wrapper.mjs")
+	if err := os.WriteFile(wrapperPath, []byte(wrapper), 0600); err != nil {
+		t.Fatal(err)
+	}
+	role := runner.Config.Agents["role"]
+	role.Bridge = wrapperPath
+	role.Tools = []string{"Read"}
+	runner.Config.Agents["role"] = role
+	runner.Config.AgentRuntime = "role"
+	definition, err := runner.AdmitNativeTask(&workflows.AgentDefinition{Name: "task", ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var owner sdkCancelOwnership
+	result, err := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "role", Definition: definition, Prompt: "original", ParentWorkerID: "worker", InvocationID: "message"}}, func(event workflows.ProviderEvent) {
+		if event.Type != "progress" || event.Data["type"] != "owned-cleanup" {
+			return
+		}
+		owner.publish(int(event.Data["guardian_pid"].(float64)), int(event.Data["bridge_pid"].(float64)))
+		// Pin and observe the exact published leader. Let its already buffered
+		// terminal/exit complete before Go parses it and requests interruption.
+		until := time.Now().Add(time.Second)
+		for owner.err == nil && owner.child != nil && !owner.child.absent() && time.Now().Before(until) {
+			time.Sleep(time.Millisecond)
+		}
+	})
+	defer func() {
+		owner.shutdown()
+		if err := owner.release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if !errors.Is(err, workflows.ErrActionIntegrity) || !errors.Is(err, process.ErrCleanup) || result.TaskEffort != nil {
+		t.Fatal("guardian exit erased independent control cause", result, err)
+	}
+	if owner.err != nil || owner.child == nil || owner.guardian == nil || !owner.child.absent() || !owner.guardian.absent() {
+		t.Fatal("owned cleanup fixture survived", owner.err)
 	}
 }

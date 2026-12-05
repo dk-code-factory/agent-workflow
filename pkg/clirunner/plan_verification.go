@@ -424,3 +424,22 @@ func planEngineBrokerCatalog(cfg Config) ([]workflows.ToolDefinition, error) {
 	})
 	return out, nil
 }
+
+// PrepareNativePlanHistory reconstructs only an owned completed family's read
+// verifier. Store completion validation and separate CURRENT effect gates are
+// mandatory; this does not change nativePlanControls or runtime inspection.
+func (r *Runner) PrepareNativePlanHistory(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, origin string) (workflows.NativePlanVerifier, error) {
+	if r == nil || source == nil || r.Workspace != source.Record().Selection.Workspace {
+		return nil, invalidPlanVerification()
+	}
+	capture, err := restorePlanVerification(ctx, source, raw)
+	if err != nil {
+		return nil, err
+	}
+	bound := &workflows.NativePlanExecution{Capture: source, Engine: raw, Entry: capture.request.Workflow, ExpectedIdentity: capture.identity}
+	pinned, err := NativePlanRunner(ctx, bound)
+	if err != nil {
+		return nil, err
+	}
+	return pinned.PrepareNativePlanVerification(ctx, source, raw, origin)
+}

@@ -25,6 +25,7 @@ type DispatchSessionResult struct {
 	Agent            string                    `json:"agent,omitempty"`
 	Model            string                    `json:"model,omitempty"`
 	Structured       json.RawMessage           `json:"structured,omitempty"`
+	Effort           *NativeTaskEffortEvidence `json:"effort,omitempty"`
 	Policy           *NativeTaskPolicyEvidence `json:"policy,omitempty"`
 }
 
@@ -130,6 +131,12 @@ func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected
 	if message.TaskAttemptID != selected.ID && message.TaskAttemptID != selected.TaskAttemptID {
 		return nil, fmt.Errorf("dispatcher native attempt differs")
 	}
+	if d := selected.AgentTask.Input.Definition; (d != nil && d.NativeEffortProfile != "" || worker.Definition != nil && worker.Definition.NativeEffortProfile != "") && (d == nil || NativeTaskDefinitionIdentity(d) != NativeTaskDefinitionIdentity(worker.Definition)) {
+		return nil, fmt.Errorf("%w: dispatcher native effort definition differs", ErrActionIntegrity)
+	}
+	if err = validateRetainedNativeTaskEffort(worker, message); err != nil {
+		return nil, err
+	}
 	if err = validateRetainedNativeTaskPolicy(worker, message); err != nil {
 		return nil, err
 	}
@@ -163,6 +170,7 @@ func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected
 	if provenance.NativeRole != "" && worker.Role != provenance.NativeRole {
 		return nil, fmt.Errorf("dispatcher native result role differs")
 	}
+	out.Effort = message.Result.TaskEffort
 	out.Policy = message.Result.TaskPolicy
 	if provenance.NativeRole != "" && out.Policy != nil && out.Policy.NativeRole != provenance.NativeRole {
 		return nil, fmt.Errorf("dispatcher native policy role differs")
@@ -172,6 +180,9 @@ func (s *SQLiteStore) DispatchSessionResult(ctx context.Context, runID, expected
 	out.Model = selected.AgentTask.Input.Model
 	if out.Model == "" && selected.AgentTask.Input.Definition != nil {
 		out.Model = selected.AgentTask.Input.Definition.Model
+	}
+	if out.Effort != nil && out.Effort.Model != out.Model {
+		return nil, fmt.Errorf("dispatcher effort model differs")
 	}
 	if out.Model == "" {
 		return nil, fmt.Errorf("dispatcher result lacks admitted model identity")

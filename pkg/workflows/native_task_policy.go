@@ -17,6 +17,9 @@ type NativeTaskPolicy struct {
 }
 
 func validateWorkerNativePolicy(worker Worker, runner SessionRunner) error {
+	if err := validateWorkerNativeEffort(worker, runner); err != nil {
+		return err
+	}
 	if err := validateNativeTaskPolicy(worker.Definition); err != nil {
 		return err
 	}
@@ -155,7 +158,10 @@ func (e *Executor) validateNativeTaskPolicies(all map[string]*Workflow) error {
 					if err := validateNativeTaskPolicy(definition); err != nil {
 						return err
 					}
-					if definition == nil || definition.ToolPolicy == "" {
+					if err := validateNativeTaskEffort(definition); err != nil {
+						return err
+					}
+					if definition == nil || definition.ToolPolicy == "" && definition.NativeEffortProfile == "" {
 						continue
 					}
 					if step.Skill != nil {
@@ -193,8 +199,11 @@ func (e *Executor) validateNativeTaskPolicies(all map[string]*Workflow) error {
 // ValidateNativePlanOutput shares the read-only task/output restriction used by
 // execution admission. It neither inspects runtime availability nor runs repair.
 func ValidateNativePlanOutput(definition *AgentDefinition, contract *AgentOutputContract) error {
-	if definition != nil && definition.ToolPolicy != "" && contract != nil && contract.RepairAttempts > 0 {
-		return fmt.Errorf("native read-only tasks require output.repair-attempts: 0")
+	if definition != nil && (definition.ToolPolicy != "" || definition.NativeEffortProfile != "") && contract != nil && contract.RepairAttempts > 0 {
+		if definition.ToolPolicy != "" {
+			return fmt.Errorf("native read-only tasks require output.repair-attempts: 0")
+		}
+		return fmt.Errorf("native high effort requires output.repair-attempts: 0")
 	}
 	return nil
 }

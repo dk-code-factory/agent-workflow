@@ -30,15 +30,16 @@ type nativeSnapshotDefinitions struct {
 	Skills    *NativePlanSkillBindings           `json:"skills,omitempty"`
 }
 type nativeSnapshotAgent struct {
-	Name         string            `json:"name"`
-	Description  string            `json:"description"`
-	Instructions string            `json:"instructions"`
-	Model        string            `json:"model"`
-	Reasoning    string            `json:"reasoning"`
-	ToolPolicy   string            `json:"tool_policy"`
-	Source       string            `json:"source"`
-	Bytes        string            `json:"bytes"`
-	NativePolicy *NativeTaskPolicy `json:"native_policy,omitempty"`
+	Name                string            `json:"name"`
+	Description         string            `json:"description"`
+	Instructions        string            `json:"instructions"`
+	Model               string            `json:"model"`
+	Reasoning           string            `json:"reasoning"`
+	ToolPolicy          string            `json:"tool_policy"`
+	Source              string            `json:"source"`
+	Bytes               string            `json:"bytes"`
+	NativePolicy        *NativeTaskPolicy `json:"native_policy,omitempty"`
+	NativeEffortProfile string            `json:"native_effort_profile,omitempty"`
 }
 type nativeSnapshotWorkflow struct {
 	*Workflow
@@ -134,7 +135,10 @@ func (b *nativeSnapshotBuilder) agent(d *AgentDefinition) (string, error) {
 	if !nativeSnapshotWeight(reflect.ValueOf(d.NativePolicy), &policyAllowance, 0) {
 		return "", nativeSnapshotLimit()
 	}
-	a := nativeSnapshotAgent{NativePolicy: cloneNativeSnapshotPolicy(d.NativePolicy)}
+	if err := validateNativeTaskEffort(d); err != nil {
+		return "", err
+	}
+	a := nativeSnapshotAgent{NativePolicy: cloneNativeSnapshotPolicy(d.NativePolicy), NativeEffortProfile: d.NativeEffortProfile}
 	for _, pair := range []struct {
 		source string
 		target *string
@@ -390,6 +394,10 @@ func nativeSnapshotWeight(v reflect.Value, remaining *int64, depth int) bool {
 		*remaining -= n
 	case reflect.Struct:
 		for _, i := range nativeSnapshotTypes.metadata(v.Type()).fields {
+			// This optional capability must not consume legacy absent-profile allowance.
+			if (v.Type() == reflect.TypeFor[AgentDefinition]() || v.Type() == reflect.TypeFor[nativeSnapshotAgent]()) && v.Type().Field(i).Name == "NativeEffortProfile" && v.Field(i).Len() == 0 {
+				continue
+			}
 			if !nativeSnapshotWeight(v.Field(i), remaining, depth+1) {
 				return false
 			}
@@ -449,7 +457,7 @@ func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration
 		if err != nil || nativeSnapshotID(raw) != id {
 			return nil, nativePlanInvalid()
 		}
-		v := &AgentDefinition{NativePolicy: cloneNativeSnapshotPolicy(a.NativePolicy)}
+		v := &AgentDefinition{NativePolicy: cloneNativeSnapshotPolicy(a.NativePolicy), NativeEffortProfile: a.NativeEffortProfile}
 		for _, pair := range []struct {
 			id     string
 			target *string
@@ -459,6 +467,9 @@ func (d *nativeSnapshotDefinitions) hydrateCanonical() (*nativeSnapshotHydration
 				return nil, nativePlanInvalid()
 			}
 			*pair.target = s
+		}
+		if err := validateNativeTaskEffort(v); err != nil {
+			return nil, err
 		}
 		agents[id] = v
 	}

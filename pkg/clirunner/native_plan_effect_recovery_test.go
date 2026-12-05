@@ -2,6 +2,7 @@ package clirunner
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -161,9 +162,10 @@ func (r *actualEffectRunner) RunAgent(context.Context, workflows.AgentRequest) (
 }
 
 type actualEffectBoundary struct {
-	calls int
-	deny  bool
-	after func(int) error
+	calls  int
+	deny   bool
+	after  func(int) error
+	result map[string]any
 }
 
 func (*actualEffectBoundary) NativePlanBoundaryIdentity() string                    { return "actual-effect-fixture-v1" }
@@ -178,6 +180,9 @@ func (b *actualEffectBoundary) RunCommand(context.Context, workflows.CommandRequ
 	}
 	if b.deny {
 		return nil, fmt.Errorf("fixture acknowledgement lost")
+	}
+	if b.result != nil {
+		return b.result, nil
 	}
 	return map[string]any{"stdout": "fixture-completed"}, nil
 }
@@ -304,5 +309,233 @@ func TestNativeExecutionActualReplacementRunnerRejectsBeforeRestoreOrQueue(t *te
 				})
 			}
 		}
+	}
+}
+
+func terminalNestedHistoryFixture(t *testing.T) (*workflows.Executor, *workflows.SQLiteStore, *Runner, *actualEffectBoundary, *workflows.NativePlanExecution, *workflows.Run) {
+	t.Helper()
+	source := `jobs:
+  prepare:
+    steps: [{id: fixed, run: fixture-command, shell: sh}]
+    outputs: {stages: '${{ steps.fixed.outputs.stages }}'}
+  stage:
+    needs: prepare
+    uses: workflows/stage.yml
+    for-each: {items: '${{ needs.prepare.outputs.stages }}', key: '${{ item.id }}', concurrency: 1}
+    with: {stage: '${{ item }}'}
+`
+	e, store, engine, boundary, bound := actualEffectSourceFixture(t, source, 64, func(r *PlanAdmissionRequest) {
+		addPlanSource(r, "workflows/stage.yml", `on: {workflow_call: {inputs: {stage: {type: object, required: true}}}}
+jobs:
+  group:
+    uses: workflows/group.yml
+    for-each: {items: '${{ inputs.stage.groups }}', key: '${{ item.id }}', concurrency: 1}
+    with: {group: '${{ item }}'}
+`)
+		addPlanSource(r, "workflows/group.yml", `on: {workflow_call: {inputs: {group: {type: object, required: true}}}}
+jobs:
+  task:
+    uses: workflows/task.yml
+    for-each: {items: '${{ inputs.group.tasks }}', key: '${{ item.id }}', concurrency: 1}
+    with: {task: '${{ item.id }}'}
+`)
+		addPlanSource(r, "workflows/task.yml", `on: {workflow_call: {inputs: {task: {type: string, required: true}}}}
+jobs:
+  native: {uses: workflows/leaf.yml}
+  skipped: {if: '${{ false }}', steps: [{id: absent, run: never, shell: sh}]}
+`)
+		addPlanSource(r, "workflows/leaf.yml", `on: {workflow_call: {}}
+jobs: {work: {steps: [{id: fixed, run: fixture-command, shell: sh}]}}`)
+	})
+	boundary.result = map[string]any{"stages": []any{map[string]any{"id": "stage", "groups": []any{map[string]any{"id": "group", "tasks": []any{map[string]any{"id": "task"}}}}}}}
+	run, err := e.Run(t.Context(), workflows.RunRequest{Ref: bound.Entry, NativePlan: bound})
+	if err != nil || run.Status != workflows.RunStatusSucceeded {
+		t.Fatal(run, err)
+	}
+	if boundary.calls != 2 || engine.probe.providers != 0 {
+		t.Fatal("not deterministic command-only completion", boundary.calls)
+	}
+	dir := store.Dir
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := workflows.OpenSQLite(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = replacement.Close() })
+	current, err := NativePlanRunner(t.Context(), bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling := current.Config.Agents["writer"]
+	sibling.Model = "unused-B-model"
+	current.Config.Agents["writer"] = sibling
+	next := &workflows.Executor{Store: replacement, Agents: current, CommandExecution: current.Config.CommandExecutionPolicy(), Boundary: boundary, Workers: &workflows.WorkerManager{}, WorkspaceDir: e.WorkspaceDir, MaxParallel: 4}
+	if err := next.ConfigureNativePlanVerification(); err != nil {
+		t.Fatal(err)
+	}
+	return next, replacement, current, boundary, bound, run
+}
+
+func TestNativeTerminalHistoryNestedCurrentIsolation(t *testing.T) {
+	next, store, current, boundary, bound, run := terminalNestedHistoryFixture(t)
+	db := terminalHistoryDB(t, store)
+	before := terminalHistoryRows(t, db, run.ID)
+	loaded, _, err := store.Load(t.Context(), run.ID)
+	if err != nil {
+		t.Fatal("genuine completed nested family rejected under current unused-role delta", err)
+	}
+	// A successful historical read cannot authorize even an otherwise successful
+	// no-op resume, or transfer ownership using a forged caller status.
+	oldOwner := loaded.Owner
+	loaded.Status = workflows.RunStatusRunning
+	if err := store.Claim(t.Context(), loaded, workflows.RunStatusSucceeded); err == nil || loaded.Owner != oldOwner {
+		t.Fatal("history authorized direct Claim or mutated caller owner", err)
+	}
+	if _, err := store.QueueResume(t.Context(), run.ID, "", false, 8); err == nil {
+		t.Fatal("history authorized succeeded no-op resume")
+	}
+	if _, err := next.Resume(t.Context(), run.ID, nil, false); err == nil {
+		t.Fatal("history authorized executor resume")
+	}
+	if boundary.calls != 2 || terminalHistoryRows(t, db, run.ID) != before {
+		t.Fatal("read or rejected mutation changed A records/effects")
+	}
+	// Fresh B is actually inspected and admitted using B's complete configuration,
+	// while A remains an independently readable, immutable captured family.
+	original, err := restorePlanVerification(t.Context(), bound.Capture, bound.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := original.request
+	replacePlanSource(&request, "agents.yml", func(s string) string { return strings.Replace(s, "model: writer-model", "model: unused-B-model", 1) })
+	selection := current.InspectPlanRuntime(t.Context(), request)
+	if selection.SelectionBinding != "actual-configured-runner" {
+		t.Fatal("B did not authenticate current config", selection)
+	}
+	report := InspectPlan(t.Context(), request)
+	if !report.Bound || report.Identity == bound.ExpectedIdentity {
+		t.Fatal("B did not capture distinct global config", report)
+	}
+	fresh, err := BindNativePlan(t.Context(), request, report.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := next.Prepare(t.Context(), workflows.RunRequest{Ref: fresh.Entry, NativePlan: fresh})
+	if err != nil || b.Status != workflows.RunStatusQueued || b.NativePlanSHA != report.Identity {
+		t.Fatal("CURRENT B fresh admission rejected", b, err)
+	}
+	if _, _, err := store.Load(t.Context(), run.ID); err != nil {
+		t.Fatal("A lost history after B admission", err)
+	}
+	if terminalHistoryRows(t, db, run.ID) != before || boundary.calls != 2 {
+		t.Fatal("B admission changed original A or launched work")
+	}
+	replacePlanSource(&request, "agents.yml", func(s string) string { return strings.Replace(s, "model: unused-B-model", "model: forged-B-model", 1) })
+	if selection := current.InspectPlanRuntime(t.Context(), request); selection.SelectionBinding == "actual-configured-runner" {
+		t.Fatal("tampered B captured current authority")
+	}
+	tamperedReport := InspectPlan(t.Context(), request)
+	tampered, err := BindNativePlan(t.Context(), request, tamperedReport.Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beforeRuns, afterRuns int
+	if err := db.QueryRow("SELECT count(*) FROM runs").Scan(&beforeRuns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.Prepare(t.Context(), workflows.RunRequest{Ref: tampered.Entry, NativePlan: tampered}); err == nil {
+		t.Fatal("tampered B passed CURRENT fresh admission")
+	}
+	if err := db.QueryRow("SELECT count(*) FROM runs").Scan(&afterRuns); err != nil || beforeRuns != afterRuns || boundary.calls != 2 {
+		t.Fatal("tampered B created a root or effects", err)
+	}
+}
+
+func terminalHistoryDB(t *testing.T, store *workflows.SQLiteStore) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(store.Dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+func terminalHistoryRows(t *testing.T, db *sql.DB, origin string) string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), "SELECT id,status,record,snapshot,generation,owner FROM runs WHERE id=? OR origin_id=? ORDER BY id", origin, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []any
+	for rows.Next() {
+		var id, status, owner string
+		var record, snapshot []byte
+		var generation int64
+		if err := rows.Scan(&id, &status, &record, &snapshot, &generation, &owner); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, []any{id, status, string(record), string(snapshot), generation, owner})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"events", "executions", "workers"} {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM "+table+" WHERE run_id IN (SELECT id FROM runs WHERE id=? OR origin_id=?)", origin, origin).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, count)
+	}
+	var messages int
+	if err := db.QueryRow("SELECT count(*) FROM messages WHERE worker_id IN (SELECT id FROM workers WHERE run_id IN (SELECT id FROM runs WHERE id=? OR origin_id=?))", origin, origin).Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	out = append(out, messages)
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func TestNativeTerminalHistoryCompletionRefusals(t *testing.T) {
+	mutations := map[string]string{
+		"root-sql-status":          `UPDATE runs SET status='running' WHERE id=?`,
+		"child-sql-status":         `UPDATE runs SET status='running' WHERE origin_id=? AND id!=origin_id`,
+		"unfinished-root":          `UPDATE runs SET record=json_set(CAST(record AS TEXT),'$.finished_at','0001-01-01T00:00:00Z') WHERE id=?`,
+		"active-root":              `UPDATE runs SET status='running',record=json_set(CAST(record AS TEXT),'$.status','running') WHERE id=?`,
+		"active-child":             `UPDATE runs SET status='running',record=json_set(CAST(record AS TEXT),'$.status','running') WHERE origin_id=? AND json_extract(CAST(record AS TEXT),'$.workflow_ref')='workflows/task.yml'`,
+		"missing-job":              `UPDATE runs SET record=json_remove(CAST(record AS TEXT),'$.jobs.prepare') WHERE id=?`,
+		"missing-step":             `UPDATE runs SET record=json_remove(CAST(record AS TEXT),'$.jobs.prepare.steps.fixed','$.jobs.prepare.iterations[0].steps.fixed') WHERE id=?`,
+		"wrong-ordinary-iteration": `UPDATE runs SET record=json_set(CAST(record AS TEXT),'$.jobs.prepare.iterations[0].number',2) WHERE id=?`,
+		"missing-ordered-result":   `DELETE FROM iteration_attempts WHERE run_id=? AND phase='result'`,
+		"unexpected-ordered-phase": `UPDATE iteration_attempts SET phase='recovered' WHERE run_id=? AND phase='result'`,
+		"second-physical-attempt":  `UPDATE iteration_attempts SET number=2 WHERE run_id=?`,
+		"wrong-plan-fingerprint":   `UPDATE iteration_plans SET record=json_set(CAST(record AS TEXT),'$.fingerprint','forged') WHERE run_id=?`,
+		"wrong-plan-input":         `UPDATE iteration_plans SET record=json_set(CAST(record AS TEXT),'$.items[0].inputs.stage.id','forged') WHERE run_id=?`,
+		"extra-plan":               `INSERT INTO iteration_plans SELECT run_id,'unexpected',record FROM iteration_plans WHERE run_id=?`,
+		"missing-child":            `DELETE FROM runs WHERE id=(SELECT json_extract(CAST(record AS TEXT),'$.child_id') FROM iteration_attempts WHERE run_id=? AND phase='result')`,
+	}
+	for name, mutation := range mutations {
+		t.Run(name, func(t *testing.T) {
+			_, store, _, boundary, _, run := terminalNestedHistoryFixture(t)
+			db := terminalHistoryDB(t, store)
+			if _, _, err := store.Load(t.Context(), run.ID); err != nil {
+				t.Fatal("valid history refused before stimulus", err)
+			}
+			if _, err := db.ExecContext(t.Context(), mutation, run.ID); err != nil {
+				t.Fatal(err)
+			}
+			before := terminalHistoryRows(t, db, run.ID)
+			if _, _, err := store.Load(t.Context(), run.ID); err == nil {
+				t.Fatal("mutated historical completion accepted")
+			}
+			if terminalHistoryRows(t, db, run.ID) != before || boundary.calls != 2 {
+				t.Fatal("rejected read changed source state or ran effects")
+			}
+		})
 	}
 }

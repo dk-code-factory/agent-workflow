@@ -29,7 +29,7 @@ func verifyNativePolicyPrerequisites(role Agent, definition *workflows.AgentDefi
 	if err := validateNativePolicyDeclaration(role, definition); err != nil {
 		return err
 	}
-	if definition.ToolPolicy != "" {
+	if definition.ToolPolicy != "" || definition.NativeEffortProfile != "" || role.Provider == "claude-sdk" && definition.ReasoningEffort == "high" {
 		return verifySDKBridge(role)
 	}
 	return nil
