@@ -220,3 +220,35 @@ func TestManagedCodexUsageTotalsRejectsOverflow(t *testing.T) {
 		t.Fatal("overflow became complete usage")
 	}
 }
+
+func TestManagedCodexKnownUsageSurvivesFinalizationWithoutEffectAuthority(t *testing.T) {
+	store, ctx, id := managedUsageFixture(t)
+	if _, err := store.db.Exec(`UPDATE executions SET finalizing=1 WHERE run_id=?`, id.RunID); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	witness := managedUsageWitness("completed-during-join", 10)
+	if err := RecordManagedCodexUsage(canceled, id.RunID, id.ID, witness); err != nil {
+		t.Fatal("finalization lost known charge", err)
+	}
+	if err := CheckManagedCodexAuthority(ctx, id.RunID, id.ID); err == nil {
+		t.Fatal("finalization allowed effects")
+	}
+	if err := BeginManagedCodexInvocation(ctx, id.RunID, id.ID, "build", "policy", "fixture"); err == nil {
+		t.Fatal("finalization allowed new admission")
+	}
+	report, err := store.Usage(context.Background(), id.RunID)
+	if err != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 10 {
+		t.Fatal(report, err)
+	}
+	for _, change := range []string{`UPDATE runs SET generation=generation+1 WHERE id=?`, `UPDATE runs SET status='succeeded' WHERE id=?`} {
+		store, ctx, id := managedUsageFixture(t)
+		if _, err := store.db.Exec(change, id.RunID); err != nil {
+			t.Fatal(err)
+		}
+		if err := RecordManagedCodexUsage(ctx, id.RunID, id.ID, managedUsageWitness("late", 20)); err == nil {
+			t.Fatal("stale or terminal owner recorded usage")
+		}
+	}
+}

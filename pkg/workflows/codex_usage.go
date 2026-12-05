@@ -55,8 +55,18 @@ func managedCodexUsageOwner(ctx context.Context, run, invocation string) (*SQLit
 }
 
 func managedCodexUsageFence(ctx context.Context, tx *sql.Tx, binding runtimeexec.Binding) error {
+	return managedCodexFence(ctx, tx, binding, false)
+}
+
+// Accounting may settle already admitted work while finalization joins its
+// producers. Effect and admission callers must keep using the stricter fence.
+func managedCodexAccountingFence(ctx context.Context, tx *sql.Tx, binding runtimeexec.Binding) error {
+	return managedCodexFence(ctx, tx, binding, true)
+}
+
+func managedCodexFence(ctx context.Context, tx *sql.Tx, binding runtimeexec.Binding, accounting bool) error {
 	var count int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM runs r WHERE r.id=? AND r.owner=? AND r.generation=? AND r.status='running' AND EXISTS(SELECT 1 FROM executions e WHERE e.run_id=r.id AND e.generation=r.generation AND e.finalizing=0)`, binding.RunID, binding.Owner, binding.Generation).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM runs r WHERE r.id=? AND r.owner=? AND r.generation=? AND r.status='running' AND EXISTS(SELECT 1 FROM executions e WHERE e.run_id=r.id AND e.generation=r.generation AND (e.finalizing=0 OR ?))`, binding.RunID, binding.Owner, binding.Generation, accounting).Scan(&count); err != nil {
 		return err
 	}
 	if count != 1 {
@@ -128,7 +138,7 @@ func RecordManagedCodexUsage(ctx context.Context, run, invocation string, witnes
 		return err
 	}
 	defer tx.Rollback()
-	if err = managedCodexUsageFence(commitCtx, tx, binding); err != nil {
+	if err = managedCodexAccountingFence(commitCtx, tx, binding); err != nil {
 		return err
 	}
 	identity, err := managedCodexUsageIdentity(commitCtx, tx, run, invocation)
