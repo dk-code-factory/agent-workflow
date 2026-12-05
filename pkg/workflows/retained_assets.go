@@ -566,7 +566,7 @@ func (s *SQLiteStore) RemoveRetainedAssetOrigin(ctx context.Context, origin stri
 	if !admitted {
 		return fmt.Errorf("asset origin removal is not journaled")
 	}
-	if _, err := s.OriginRuns(ctx, origin); err != nil {
+	if _, err := s.RetentionRuns(ctx, origin, owner); err != nil {
 		return err
 	}
 	if err := s.checkAssetAncestors(filepath.Dir(directory)); err != nil {

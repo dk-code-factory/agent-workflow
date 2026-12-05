@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/dk-code-factory/agent-workflow/internal/ownership"
 )
 
 // This test-only engine checks the exact source-derived admitted snapshots.
@@ -699,5 +701,95 @@ func TestNativePlanOriginDeletionRejectsDamagedFamily(t *testing.T) {
 				t.Fatal("rejected deletion changed the journal", before, after, err)
 			}
 		})
+	}
+}
+
+// A journal admitted while every asset is intact remains a deletion receipt
+// after its own asset-removal boundary. It never authorizes ordinary reads.
+func TestNativeRetentionCompletesAfterInterruptedAssetRemoval(t *testing.T) {
+	f := nativeRetentionFixture(t)
+	f.store.configureNativePlanVerifier(f.engine)
+	owner, err := ownership.Own(f.store.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	ctx := t.Context()
+	if _, err := f.store.RetentionRuns(ctx, f.root.ID, owner); err == nil {
+		t.Fatal("unadmitted retirement accepted")
+	}
+	directory := filepath.Join(f.store.Dir, "assets", f.root.ID)
+	record, err := f.store.BeginRetention(ctx, Retention{OriginID: f.root.ID, Root: filepath.Dir(f.store.Dir), Removals: []Removal{{Kind: "directory", Path: directory, State: "planned"}}}, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.State, record.Removals[0].State = "removing", "removing"
+	if err := f.store.SaveRetention(ctx, record, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.RemoveRetainedAssetOrigin(ctx, f.root.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(directory); !os.IsNotExist(err) {
+		t.Fatal("assets remain", err)
+	}
+	if _, _, err := f.store.Load(ctx, f.root.ID); err == nil {
+		t.Fatal("retirement enabled ordinary native reads without assets")
+	}
+	// A retry sees the pre-removal journal, even though removal already happened.
+	record, err = f.store.BeginRetention(ctx, record, owner)
+	if err != nil {
+		t.Fatal("resume admitted retirement", err)
+	}
+	if err := f.store.RemoveRetainedAssetOrigin(ctx, f.root.ID, owner); err != nil {
+		t.Fatal("repeat asset removal", err)
+	}
+	if _, err := f.store.RetentionRuns(ctx, f.root.ID, nil); err == nil {
+		t.Fatal("unowned retirement accepted")
+	}
+	// Recheck live family state even after admission; a receipt cannot erase work.
+	if _, err := f.store.db.Exec("UPDATE runs SET status='running', record=json_set(CAST(record AS TEXT),'$.status','running') WHERE id=?", f.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.RetentionRuns(ctx, f.root.ID, owner); err == nil {
+		t.Fatal("active descendant erased")
+	}
+	if _, err := f.store.db.Exec("UPDATE runs SET status='succeeded', record=json_set(CAST(record AS TEXT),'$.status','succeeded') WHERE id=?", f.child.ID); err != nil {
+		t.Fatal(err)
+	}
+	record.State, record.Removals[0].State = "database", "removed"
+	if err := f.store.SaveRetention(ctx, record, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.FinishRetention(ctx, record, owner); err != nil {
+		t.Fatal(err)
+	}
+	tombstone, err := f.store.Retention(ctx, f.root.ID)
+	if err != nil || tombstone.State != "complete" {
+		t.Fatal(tombstone, err)
+	}
+	var remaining int
+	if err := f.store.db.QueryRow("SELECT count(*) FROM runs WHERE id=? OR origin_id=?", f.root.ID, f.root.ID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatal("family remains", remaining, err)
+	}
+}
+
+func TestNativeRetentionAdmissionRequiresIntactVerifiedAssets(t *testing.T) {
+	f := nativeRetentionFixture(t)
+	f.store.configureNativePlanVerifier(f.engine)
+	owner, err := ownership.Own(f.store.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	f.engine.deny = true
+	if _, err := f.store.BeginRetention(t.Context(), Retention{OriginID: f.root.ID, Root: filepath.Dir(f.store.Dir)}, owner); err == nil {
+		t.Fatal("unverified assets admitted")
+	}
+	if _, err := f.store.Retention(t.Context(), f.root.ID); err == nil {
+		t.Fatal("failed admission retained receipt")
+	}
+	if _, err := os.Stat(filepath.Join(f.store.Dir, "assets", f.root.ID)); err != nil {
+		t.Fatal("failed admission removed assets", err)
 	}
 }

@@ -22,20 +22,8 @@ func databaseMaintenance(ctx context.Context, dir, operation, path string, confi
 		return nil, fmt.Errorf("%s requires a stopped controller and exclusive workspace ownership: %w", operation, err)
 	}
 	defer owner.Close()
-	root := filepath.Dir(dir)
-	configPath := "agents.yml"
-	if len(configPaths) > 0 && configPaths[0] != "" {
-		configPath = configPaths[0]
-	}
-	if !filepath.IsAbs(configPath) {
-		configPath = filepath.Join(root, configPath)
-	}
 	configure := func(store *workflows.SQLiteStore) error {
-		executor := &workflows.Executor{WorkspaceDir: root, Store: store,
-			Agents:  &maintenancePlanEngine{root: root, configPath: configPath},
-			Workers: &workflows.WorkerManager{Store: store},
-		}
-		return executor.ConfigureNativePlanVerification()
+		return configureMaintenanceStore(store, filepath.Dir(dir), configPaths...)
 	}
 	if operation == "restore" {
 		if _, statErr := os.Stat(filepath.Join(dir, "state.db")); statErr == nil {
@@ -93,6 +81,18 @@ func databaseMaintenance(ctx context.Context, dir, operation, path string, confi
 		return nil, err
 	}
 	return map[string]any{"database": path, "scope": "database-only; managed workspaces and provider state are separate"}, nil
+}
+
+func configureMaintenanceStore(store *workflows.SQLiteStore, root string, configPaths ...string) error {
+	configPath := "agents.yml"
+	if len(configPaths) > 0 && configPaths[0] != "" {
+		configPath = configPaths[0]
+	}
+	if !filepath.IsAbs(configPath) {
+		configPath = filepath.Join(root, configPath)
+	}
+	executor := &workflows.Executor{WorkspaceDir: root, Store: store, Agents: &maintenancePlanEngine{root: root, configPath: configPath}, Workers: &workflows.WorkerManager{Store: store}}
+	return executor.ConfigureNativePlanVerification()
 }
 
 // Load only the configured pure comparison engine when a native family is

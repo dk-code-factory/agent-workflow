@@ -145,6 +145,25 @@ func TestDatabaseMaintenanceNativePlansUseConfiguredPureVerifier(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Make the restored origin terminal using the actual retained verifier.
+	store, err = workflows.OpenSQLite(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configureMaintenanceStore(store, root, "maintenance-agents.yml"); err != nil {
+		t.Fatal(err)
+	}
+	terminal, _, err := store.Load(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal.Status, terminal.FailureClass = workflows.RunStatusCanceled, ""
+	if err := store.Save(ctx, terminal); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(root, "maintenance-agents.yml")
 	config, err := os.ReadFile(configPath)
 	if err != nil {
@@ -160,6 +179,36 @@ func TestDatabaseMaintenanceNativePlansUseConfiguredPureVerifier(t *testing.T) {
 	}
 	if _, err := os.Stat(invalid); !os.IsNotExist(err) {
 		t.Fatal("unverified backup was created", err)
+	}
+	if err := command(ctx, []string{"cleanup", "--workspace", root, "--config", "maintenance-agents.yml", run.ID}, &out, &diagnostic); err == nil {
+		t.Fatal("cleanup admitted changed engine configuration")
+	}
+	assets := filepath.Join(dir, "assets", run.ID)
+	if _, err := os.Stat(assets); err != nil {
+		t.Fatal("failed cleanup removed assets", err)
+	}
+	if err := os.WriteFile(configPath, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for retry := 0; retry < 2; retry++ {
+		if err := command(ctx, []string{"cleanup", "--workspace", root, "--config", "maintenance-agents.yml", run.ID}, &out, &diagnostic); err != nil {
+			t.Fatal("native cleanup", retry, err, diagnostic.String())
+		}
+	}
+	if _, err := os.Stat(assets); !os.IsNotExist(err) {
+		t.Fatal("cleanup retained assets", err)
+	}
+	view, err := workflows.OpenSQLiteInspection(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	tombstone, err := view.Retention(ctx, run.ID)
+	if err != nil || tombstone.State != "complete" {
+		t.Fatal("missing completed cleanup", tombstone, err)
+	}
+	if _, _, err := view.Load(ctx, run.ID); err == nil {
+		t.Fatal("cleanup retained origin")
 	}
 }
 

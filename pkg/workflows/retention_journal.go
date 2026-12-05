@@ -45,7 +45,7 @@ func (s *SQLiteStore) BeginRetention(ctx context.Context, record Retention, owne
 			return record, fmt.Errorf("retention workspace identity changed")
 		}
 		if existing.State != "complete" {
-			if _, err := s.OriginRuns(ctx, record.OriginID); err != nil {
+			if _, err := s.RetentionRuns(ctx, record.OriginID, owner); err != nil {
 				return record, err
 			}
 		}
@@ -93,7 +93,7 @@ func (s *SQLiteStore) FinishRetention(ctx context.Context, record Retention, own
 			return fmt.Errorf("filesystem removal is incomplete")
 		}
 	}
-	runs, err := s.OriginRuns(ctx, record.OriginID)
+	runs, err := s.RetentionRuns(ctx, record.OriginID, owner)
 	if err != nil {
 		return err
 	}
