@@ -379,8 +379,17 @@ func (i *Invocation) Supervise(ctx context.Context, cmd *exec.Cmd, cleanup []str
 func (i *Invocation) superviseDescriptors(ctx context.Context, cmd *exec.Cmd, cleanup []string, descriptors []int) (func(), error) {
 	stop, err := process.SuperviseWithOptions(cmd, process.SupervisionOptions{Cleanup: cleanup, CompletionPath: i.Record.CompletionPath, Token: i.Record.Token, InheritDescriptors: append([]int(nil), descriptors...)})
 	if err != nil {
-		_ = i.Save(context.WithoutCancel(ctx), "cleaned")
-		return nil, err
+		// Container creation and network reservation can precede guardian
+		// setup. Reconcile those owned resources before recording cleanup.
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if i.Record.Container != nil || i.Record.Network != nil {
+			i.StopHeartbeat()
+			updated, cleanupErr := Reconcile(finish, i.Record)
+			i.Record = updated
+			return nil, errors.Join(err, cleanupErr, i.Save(finish, updated.State))
+		}
+		return nil, errors.Join(err, i.Save(finish, "cleaned"))
 	}
 	if err = i.Save(ctx, "launching"); err != nil {
 		stop()

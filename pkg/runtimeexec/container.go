@@ -26,6 +26,7 @@ const ContainerBridge = "/opt/agent-workflow/bridge/bridge.mjs"
 
 type ContainerOptions struct {
 	Workspace, State, Root string
+	EngineState            string
 	Bridge                 bool
 	CredentialFile         string
 	CredentialEnv          string
@@ -137,19 +138,7 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 	if policy.Network == nil && (policy.Runtime == "" || policy.Runtime == "podman") {
 		args = append(args, "--userns=keep-id")
 	}
-	uid, gid := os.Getuid(), os.Getgid()
-	if uid == 0 {
-		uid = 65532
-	}
-	if gid == 0 {
-		gid = 65532
-	}
-	if policy.UID != nil {
-		uid = *policy.UID
-	}
-	if policy.GID != nil {
-		gid = *policy.GID
-	}
+	uid, gid := containerIdentity(policy)
 	args = append(args, "--user", strconv.Itoa(uid)+":"+strconv.Itoa(gid))
 	bind := func(source, target string, readonly bool) error {
 		source, err = filepath.Abs(source)
@@ -186,6 +175,13 @@ func BuildContainer(cmd *exec.Cmd, policy Policy, options ContainerOptions, owne
 	}
 	if err = bind(workspace, "/workspace", !policy.Writable); err != nil {
 		return nil, err
+	}
+	private, err := privateWorkspacePaths(workspace, options.EngineState, filepath.Join(workspace, ".agent-workflow"), options.State, lifetimeDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range private {
+		args = append(args, "--tmpfs", target+":ro,nosuid,nodev,noexec,size=4096,mode=000")
 	}
 	if err = bind(options.State, "/state", false); err != nil {
 		return nil, err
@@ -291,10 +287,28 @@ func PrepareContainer(ctx context.Context, cmd *exec.Cmd, policy Policy, options
 	if err = i.Save(ctx, "intent"); err != nil {
 		return nil, err
 	}
+	options.EngineState = i.binding.Dir
 	args, err := BuildContainer(cmd, policy, options, owner, i.Directory())
 	if err != nil {
 		_ = i.Save(context.WithoutCancel(ctx), "cleaned")
 		return nil, err
+	}
+	uid, gid := containerIdentity(policy)
+	if err = i.setLifetimeOwner(uid, gid); err != nil {
+		_ = i.Save(context.WithoutCancel(ctx), "cleaned")
+		return nil, err
+	}
+	if err = os.MkdirAll(filepath.Join(options.State, "home"), 0700); err != nil {
+		_ = i.Save(context.WithoutCancel(ctx), "cleaned")
+		return nil, err
+	}
+	if os.Getuid() == 0 {
+		for _, path := range []string{options.State, filepath.Join(options.State, "home")} {
+			if err = os.Chown(path, uid, gid); err != nil {
+				_ = i.Save(context.WithoutCancel(ctx), "cleaned")
+				return nil, err
+			}
+		}
 	}
 	if err = i.StartHeartbeat(); err != nil {
 		_ = i.Save(context.WithoutCancel(ctx), "cleaned")

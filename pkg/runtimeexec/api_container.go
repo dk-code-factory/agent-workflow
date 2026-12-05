@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,44 +106,10 @@ func BuildRequest(o LaunchOptions, owner containerapi.Owner, lifetime string) (c
 			return q, fmt.Errorf("container runtime socket must be outside the workspace mount")
 		}
 	}
-	private := map[string]bool{}
-	for _, directory := range []string{o.EngineState, filepath.Join(workspace, ".agent-workflow")} {
-		if directory == "" {
-			continue
-		}
-		absolute, err := filepath.Abs(directory)
-		if err != nil {
-			return q, err
-		}
-		if real, err := filepath.EvalSymlinks(absolute); err == nil {
-			absolute = real
-		} else if !os.IsNotExist(err) {
-			return q, err
-		}
-		if rel, ok := inside(workspace, absolute); ok {
-			if rel == "." {
-				return q, fmt.Errorf("workspace cannot be the engine state directory")
-			}
-			if _, err := os.Lstat(absolute); err == nil {
-				private[filepath.ToSlash(filepath.Join("/workspace", rel))] = true
-			} else if !os.IsNotExist(err) {
-				return q, err
-			}
-		}
+	q.PrivatePaths, err = privateWorkspacePaths(workspace, o.EngineState, filepath.Join(workspace, ".agent-workflow"))
+	if err != nil {
+		return q, err
 	}
-	for target := range private {
-		covered := false
-		for ancestor := range private {
-			if ancestor != target && strings.HasPrefix(target, ancestor+"/") {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			q.PrivatePaths = append(q.PrivatePaths, target)
-		}
-	}
-	sort.Strings(q.PrivatePaths)
 	if err := ValidatePersistentStateMounts(o.PersistentState, workspace, o.EngineState, o.State, lifetime, o.Actions, o.TaskStateDir, filepath.Dir(o.Guardian.Path)); err != nil {
 		return q, err
 	}
