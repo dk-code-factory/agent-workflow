@@ -98,6 +98,15 @@ export function expressionSuggestions(workflow?: Workflow, jobID?: string, stepI
   }
   return result;
 }
+// CodeMirror normalizes CRLF into one code unit before the first edit. YAML
+// ranges still refer to the imported source until that edit commits normalized text.
+function sourceOffset(source: string, position: number): number {
+  let offset = 0;
+  for (let normalized = 0; offset < source.length && normalized < position; normalized++, offset++) {
+    if (source[offset] === '\r' && source[offset + 1] === '\n') offset++;
+  }
+  return offset;
+}
 export function SourceEditor({ store, jobID, stepIndex, navigationKey, target }: { store: WorkflowDocument; jobID?: string; stepIndex?: number; navigationKey?: number; target?: { from: number; to: number; revision: number } }) {
   const element = useRef<HTMLDivElement>(null);
   const selection = useRef({ jobID, stepIndex, target }); selection.current = { jobID, stepIndex, target };
@@ -106,12 +115,12 @@ export function SourceEditor({ store, jobID, stepIndex, navigationKey, target }:
     const complete = (context: CompletionContext) => {
       const word = context.matchBefore(/[\w.-]*/);
       if (!word || (!context.explicit && word.from === word.to)) return null;
-      const path = store.getPathAtOffset(context.pos);
+      const path = store.getPathAtOffset(sourceOffset(store.getSnapshot().source, context.pos));
       if (path.length && !hasExpressionReferences(path)) return null;
       const jobID = path[0] === 'jobs' ? String(path[1]) : path.length ? undefined : selection.current.jobID;
       const stepIndex = path[2] === 'steps' && typeof path[3] === 'number' ? path[3] : path.length ? undefined : selection.current.stepIndex;
-      const linePrefix = context.state.sliceDoc(context.state.doc.lineAt(context.pos).from, context.pos);
-      const insideExpression = linePrefix.lastIndexOf('${{') > linePrefix.lastIndexOf('}}');
+      const prefix = context.state.sliceDoc(0, context.pos);
+      const insideExpression = prefix.lastIndexOf('${{') > prefix.lastIndexOf('}}');
       if (!context.explicit && !insideExpression && !isExpressionPath(path)) return null;
       const suggestions = expressionSuggestions(store.getSnapshot().workflow ?? store.getSnapshot().previewWorkflow, jobID, stepIndex, path, word.text);
       return { from: word.from, options: suggestions.map(label => ({ label, type: 'variable', apply: insideExpression || isExpressionPath(path) ? label : '${{ ' + label + ' }}' })) };

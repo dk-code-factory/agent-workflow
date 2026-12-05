@@ -699,12 +699,18 @@ function validateWorkflow(w: Workflow, add: Add, doc: Document) {
     if (handlerCount > 100) add('handler-count', 'A job cannot contain more than 100 handler steps', [...p, 'steps']);
   }
   const state = new Map<string, number>();
-  const visit = (id: string) => {
-    if (state.get(id) === 1) { add('cycle', `Dependency cycle at "${id}"`, ['jobs', id, 'needs']); return; }
-    if (state.get(id) === 2 || !Object.hasOwn(jobs, id)) return;
-    state.set(id, 1); dependencies(jobs[id]).forEach(visit); state.set(id, 2);
-  };
-  Object.keys(jobs).forEach(visit);
+  for (const start of Object.keys(jobs)) {
+    const pending = [{ id: start, exiting: false }];
+    while (pending.length) {
+      const { id, exiting } = pending.pop()!;
+      if (exiting) { state.set(id, 2); continue; }
+      if (state.get(id) === 1) { add('cycle', `Dependency cycle at "${id}"`, ['jobs', id, 'needs']); continue; }
+      if (state.get(id) === 2 || !Object.hasOwn(jobs, id)) continue;
+      state.set(id, 1); pending.push({ id, exiting: true });
+      const needs = dependencies(jobs[id]);
+      for (let index = needs.length - 1; index >= 0; index--) pending.push({ id: needs[index], exiting: false });
+    }
+  }
   // Expression paths are inspected, never evaluated. Only recognized dot paths are rewritten.
   const inspect = (value: unknown, path: Path, jobID?: string, namedStepPath?: Path) => {
     const contextPath = namedStepPath ?? path;
@@ -712,6 +718,8 @@ function validateWorkflow(w: Workflow, add: Add, doc: Document) {
       if (!hasExpressionReferences(path)) return;
       const warnedProducers = new Set<string>();
       for (const ref of references(value, isExpressionPath(path))) {
+        // Definition-local scopes are resolved after expansion by the host.
+        if (path[0] === 'step-definitions' && ref.scope !== 'inputs' && ref.scope !== 'secrets') continue;
         if (ref.scope === 'failed' || ref.scope === 'error') {
           if (path[0] === 'schemas' && !namedStepPath) continue;
           const fields = ref.scope === 'failed' ? ['id', 'uses', 'prompt'] : ['message', 'class'];

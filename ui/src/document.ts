@@ -2,7 +2,7 @@ import { isMap, isScalar, isSeq, visit, type Document, type Node } from 'yaml';
 import type { Diagnostic, JobResultPreview, JobResultRequest, LayoutState, Path, Snapshot, Step, WorkflowOptions } from './types';
 import { dependencies, effectiveStepID, stepAction, hasAgentResult, identifier, parseWorkflow, runnerTimestamp } from './validation';
 import { completedSteps, hasExpressionReferences, inHandlerPath, isExpressionPath, mapReferences, pathJob, references, referenceText, stepPathLength, type Reference } from './expressions';
-import { blockKind, producerStep, stepEntries } from './step-tree';
+import { blockKind, expandedStepIDs, producerStep, stepEntries } from './step-tree';
 import { stepConversion } from './conversion';
 import { parseExactYAML, preserveNumericTokens } from './exact-yaml';
 
@@ -184,7 +184,8 @@ export class WorkflowDocument {
     });
     if (!original) return '';
     fragment.contents = original.clone() as Node;
-    return fragment.toString({ lineWidth: 0 }).trimEnd();
+    // Trailing newlines can be part of a block scalar, including keep chomping.
+    return fragment.toString({ lineWidth: 0 });
   }
   moveArgument(path: Path, from: number, to?: number) {
     this.edit(doc => {
@@ -401,7 +402,7 @@ export class WorkflowDocument {
   deletionImpact(job: string, stepIndex?: number): Path[] {
     const result: Path[] = [];
     const stepID = stepIndex == null ? undefined : effectiveStepID(this.snapshot.workflow!.jobs[job].steps![stepIndex], stepIndex);
-    const removed = new Set(stepIndex == null ? [] : stepEntries(this.snapshot.workflow!.jobs[job].steps).filter(entry => entry.path[1] === stepIndex).map(entry => entry.id));
+    const removed = new Set(stepIndex == null ? [] : stepEntries(this.snapshot.workflow!.jobs[job].steps).filter(entry => entry.path[1] === stepIndex).flatMap(entry => [entry.id, ...expandedStepIDs(this.snapshot.workflow!, entry.step, entry.id)]));
     const schemas = new Set(Object.keys(this.snapshot.workflow!.schemas ?? {}).filter(name => this.schemaConsumers(name).some(consumer => consumer.job === job && (stepIndex === undefined || [...completedSteps(this.snapshot.workflow!, consumer.path)].some(([id, producer]) => removed.has(id) && !inHandlerPath(producer.path))))));
     const walk = (value: unknown, path: Path) => {
       if (typeof value === 'string') {
@@ -459,12 +460,15 @@ export class WorkflowDocument {
     const old = effectiveStepID(steps[index], index);
     if (next === old) return;
     if (!identifier.test(next) || stepEntries(steps).some(entry => !(entry.path.length === 2 && entry.path[1] === index) && entry.id === next)) throw new Error('Choose a unique valid step ID');
+    const renamed = new Map([[old, next], ...[...expandedStepIDs(this.snapshot.workflow!, steps[index], old)].map(id => [id, next + id.slice(old.length)] as [string, string])]);
+    const otherIDs = new Set(stepEntries(steps).filter(entry => entry.path[1] !== index).flatMap(entry => [entry.id, ...expandedStepIDs(this.snapshot.workflow!, entry.step, entry.id)]));
+    if ([...renamed.values()].some(id => otherIDs.has(id))) throw new Error('Choose a unique valid step ID');
     const impact = this.deletionImpact(job, index);
     for (const path of impact) {
       const scopes = path[0] === 'schemas'
         ? this.schemaConsumers(String(path[1])).filter(consumer => this.schemaConsumerReferencesStep(consumer, job, index, old)).map(consumer => consumer.path)
         : pathJob(path) === job && inHandlerPath(path) ? [path] : [];
-      if (scopes.some(scope => inHandlerPath(completedSteps(this.snapshot.workflow!, scope).get(next)?.path ?? []))) throw new Error('Choose a step ID that is not shadowed by a handler sibling');
+      if (scopes.some(scope => [...renamed.values()].some(id => inHandlerPath(completedSteps(this.snapshot.workflow!, scope).get(id)?.path ?? [])))) throw new Error('Choose a step ID that is not shadowed by a handler sibling');
     }
     const namedReferences = new Set(impact.filter(path => path[0] === 'schemas' && this.schemaConsumers(String(path[1])).some(consumer => consumer.job === job)).map(path => String(path[1])));
     this.edit(doc => {
@@ -487,14 +491,14 @@ export class WorkflowDocument {
         renamedSchemas.add(target);
       }
       this.rewriteReferences(doc, (ref, path) => {
-        if (ref.scope === 'steps' && ref.id === old && (pathJob(path) === job || path[0] === 'schemas' && renamedSchemas.has(String(path[1])))) {
+        if (ref.scope === 'steps' && renamed.has(ref.id) && (pathJob(path) === job || path[0] === 'schemas' && renamedSchemas.has(String(path[1])))) {
           if (inHandlerPath(path)) {
-            const producer = completedSteps(this.snapshot.workflow!, path).get(old);
+            const producer = completedSteps(this.snapshot.workflow!, path).get(ref.id);
             if (!producer || producer.path.length !== 4 || producer.path[3] !== index) return undefined;
           }
-          return referenceText({ ...ref, id: next });
+          return referenceText({ ...ref, id: renamed.get(ref.id)! });
         }
-        if ((ref.scope === 'jobs' || ref.scope === 'needs') && ref.id === job && ref.step === old) return referenceText({ ...ref, step: next });
+        if ((ref.scope === 'jobs' || ref.scope === 'needs') && ref.id === job && ref.step !== undefined && renamed.has(ref.step)) return referenceText({ ...ref, step: renamed.get(ref.step)! });
         return undefined;
       });
     });

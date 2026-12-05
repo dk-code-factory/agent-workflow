@@ -293,3 +293,33 @@ test('wire optional native task grant evidence into a verifier and retain source
   await ui.getByRole('button', {name:'Redo', exact:true}).click();
   expect((await snapshot(page)).source).toBe(edited.source);
 });
+
+test('editing a task input sibling preserves keep-chomp block scalar blank lines', async ({ page }) => {
+  const source = `jobs:
+  build:
+    steps:
+      - id: native
+        uses: agent/run
+        with:
+          agent: reviewer.yaml
+          prompt: Work
+          input:
+            flag: false
+            text: |+
+              hello
+
+`;
+  const ui = await open(page, source);
+  await step(page, 'native agent/run');
+  const control = ui.getByLabel('Task input (YAML)', { exact: true });
+  const before = await control.inputValue();
+  expect(parse(before).text).toBe('hello\n\n');
+  await field(page, 'Task input (YAML)', before.replace('flag: false', 'flag: true'));
+  const edited = await snapshot(page);
+  expect(edited.workflow.jobs.build.steps[0].with.input).toEqual({flag: true, text: 'hello\n\n'});
+  expect(parse(await downloadText(page)).jobs.build.steps[0].with.input.text).toBe('hello\n\n');
+  await ui.getByRole('button', {name: 'Undo', exact: true}).click();
+  expect((await snapshot(page)).source).toBe(source);
+  await ui.getByRole('button', {name: 'Redo', exact: true}).click();
+  expect((await snapshot(page)).source).toBe(edited.source);
+});
