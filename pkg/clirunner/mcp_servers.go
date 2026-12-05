@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dk-code-factory/agent-workflow/internal/toolschema"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -186,11 +186,7 @@ func fingerprintTool(d workflows.ToolDefinition) (workflows.ToolDefinition, erro
 	if version, ok := object["$schema"].(string); ok && version != "https://json-schema.org/draft/2020-12/schema" {
 		return d, fmt.Errorf("MCP tool %s/%s uses an unsupported schema dialect", d.Server, d.Name)
 	}
-	var validation jsonschema.Schema
-	if err := json.Unmarshal(d.InputSchema, &validation); err != nil {
-		return d, err
-	}
-	if _, err := validation.Resolve(nil); err != nil {
+	if _, err := toolschema.Compile(d.InputSchema); err != nil {
 		return d, fmt.Errorf("MCP tool %s/%s has an unsupported schema: %w", d.Server, d.Name, err)
 	}
 	d.InputSchema, _ = json.Marshal(schema)
