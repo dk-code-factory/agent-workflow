@@ -303,6 +303,12 @@ func TestHelperNativeDependencySchemaAssociationsAndNoEffects(t *testing.T) {
 		// by the original Executor/WorkerManager, and every injury is restored.
 		write := func(table, id string, value any) error {
 			raw, err := json.Marshal(value)
+			if run, ok := value.(*Run); ok {
+				raw, err = marshalRunRecord(run)
+			}
+			if run, ok := value.(Run); ok {
+				raw, err = marshalRunRecord(&run)
+			}
 			if err != nil {
 				return err
 			}
@@ -384,6 +390,7 @@ func TestHelperNativeDependencySchemaAssociationsAndNoEffects(t *testing.T) {
 					job.Steps["review"] = step
 					job.Iterations[0].Steps = job.Steps
 				}
+				changed.Owner = originalRun.Owner
 				changed.Jobs["native"] = job
 				if err := write("runs", changed.ID, changed); err != nil {
 					return err
@@ -419,6 +426,9 @@ func TestHelperNativeDependencySchemaAssociationsAndNoEffects(t *testing.T) {
 				if err := write(restore.table, restore.id, restore.value); err != nil {
 					return err
 				}
+			}
+			if code2, raw2, err2 := nativeDependencyRPC(ctx, s, d.Token, nativeDependencyQuery); err2 != nil || code2 != 200 {
+				return fmt.Errorf("restoration after %s: %d %s %v", injury, code2, raw2, err2)
 			}
 			if readErr != nil || code != 409 {
 				return fmt.Errorf("injury %s accepted: %d %s %v", injury, code, raw, readErr)
