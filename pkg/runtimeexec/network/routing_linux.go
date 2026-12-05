@@ -93,7 +93,9 @@ func validateSavedRoutingWithDefaults(environment []string, userHome string, sys
 	var files []routingFile
 	seen := map[routingFile]bool{}
 	add := func(path string, source routingSource) {
-		file := routingFile{filepath.Clean(path), source}
+		// Direct selectors are opened by the native client without cleaning.
+		// Preserve kernel symlink/.. traversal, just as the forwarded value does.
+		file := routingFile{path, source}
 		if !seen[file] {
 			seen[file] = true
 			files = append(files, file)

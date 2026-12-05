@@ -53,7 +53,7 @@ func TestMemberFixture(t *testing.T) {
 	_, _ = os.Stdout.Write([]byte("joined:" + launch.Request.Env[0]))
 	life := os.NewFile(3, "lifetime")
 	_, _ = io.Copy(io.Discard, life)
-	if save(launch.Receipt, Membership{ID: launch.Request.ID, UID: launch.UID, State: "cleaned", ExitCode: 7}) != nil {
+	if save(launch.Receipt, Membership{ID: launch.Request.ID, Generation: launch.Request.Reference.Generation, UID: launch.UID, State: "cleaned", ExitCode: 7}) != nil {
 		os.Exit(125)
 	}
 	os.Exit(0)

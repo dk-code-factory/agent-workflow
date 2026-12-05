@@ -61,6 +61,9 @@ func init() {
 		} else if os.Args[target] == "--terminal" {
 			terminal = true
 			target++
+		} else if os.Args[target] == "--" {
+			target++
+			break
 		} else if os.Args[target] == "--cleanup" {
 			if target+1 >= len(os.Args) || json.Unmarshal([]byte(os.Args[target+1]), &cleanupArgs) != nil {
 				os.Exit(125)
@@ -223,7 +226,10 @@ func SuperviseWithOptions(cmd *exec.Cmd, options SupervisionOptions) (func(), er
 		return nil, err
 	}
 	original := cmd.Path
-	args := append([]string{}, cmd.Args[1:]...)
+	var args []string
+	if len(cmd.Args) > 1 {
+		args = append([]string(nil), cmd.Args[1:]...)
+	}
 	fd := 3 + len(cmd.ExtraFiles)
 	cmd.Path = executable
 	prefix := []string{executable, "__agent_workflow_guardian_v1", strconv.Itoa(fd)}
@@ -242,7 +248,7 @@ func SuperviseWithOptions(cmd *exec.Cmd, options SupervisionOptions) (func(), er
 	if options.CompletionPath != "" {
 		prefix = append(prefix, "--completion", options.CompletionPath, options.Token)
 	}
-	cmd.Args = append(append(prefix, original), args...)
+	cmd.Args = append(append(append(prefix, "--"), original), args...)
 	cmd.ExtraFiles = append(cmd.ExtraFiles, reader)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var once sync.Once

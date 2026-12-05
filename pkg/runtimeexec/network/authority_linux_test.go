@@ -29,6 +29,12 @@ func init() {
 		if os.Args[target] == "--clean-ack" {
 			target += 2
 		}
+		// The workload adapter must terminate guardian options before the
+		// caller-controlled executable, even when its name starts with --.
+		if os.Args[target] != "--" {
+			os.Exit(125)
+		}
+		target++
 		if err := syscall.Exec(os.Args[target], os.Args[target:], os.Environ()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(125)
