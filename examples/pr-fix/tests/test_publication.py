@@ -314,6 +314,30 @@ class PublicationTests(unittest.TestCase):
             self.publication.execute(prepared["id"], self.audience(prepared))
         self.assertEqual(len(self.provider.writes), 1)
 
+    def test_review_request_adopts_canonical_login_casing_without_republication(self):
+        prepared = self.propose("request_review", {"reviewers": ["alice"]})
+        self.provider.requested = {"users": [{"login": "Alice"}], "teams": []}
+        receipt = self.publication.execute(prepared["id"], self.audience(prepared))
+        self.assertEqual(self.provider.writes, [])
+        self.assertTrue(self.publication.validate(prepared["id"], receipt))
+        self.provider.requested["users"][0]["login"] = "ALICE"
+        self.assertEqual(self.publication.reconcile(prepared["id"])["outcome"], "completed")
+        self.provider.requested["users"][0]["login"] = "other"
+        self.assertEqual(self.publication.reconcile(prepared["id"])["outcome"], "unknown")
+
+    def test_review_request_reconciles_canonical_casing_after_dispatch(self):
+        original = self.provider.request
+        def canonical_request(method, path, payload=None):
+            result = original(method, path, payload)
+            if method == "POST" and path.endswith("requested_reviewers"):
+                self.provider.requested["users"][0]["login"] = "Alice"
+            return result
+        prepared = self.propose("request_review", {"reviewers": ["alice"]})
+        with patch.object(self.provider, "request", side_effect=canonical_request):
+            receipt = self.publication.execute(prepared["id"], self.audience(prepared))
+        self.assertEqual(len(self.provider.writes), 1)
+        self.assertTrue(self.publication.validate(prepared["id"], receipt))
+
     def test_ci_rerun_binds_head_run_attempt_and_retained_budget(self):
         self.plan["options"]["limits"]["ci_reruns_per_head"] = 1
         prepared = self.propose("ci_rerun", {"run_id": 14, "attempt": 1, "reason": "Verified exact-attempt transient failure"})

@@ -27,6 +27,7 @@ func verifyTestLogInventory(log string, classes []CIClassification, covered map[
 		}
 	}
 	failures := 0
+	packageFailures := 0
 	preamble := false
 	for number, line := range strings.Split(log, "\n") {
 		line = ciLogTimestamp.ReplaceAllString(line, "")
@@ -39,6 +40,7 @@ func verifyTestLogInventory(log string, classes []CIClassification, covered map[
 			if !testCommand(command) {
 				return fmt.Errorf("unsupported failed-step command envelope")
 			}
+			packageFailures = 0
 			preamble = true
 			continue
 		}
@@ -49,7 +51,11 @@ func verifyTestLogInventory(log string, classes []CIClassification, covered map[
 		if preamble && (strings.HasPrefix(trimmed, "shell: ") || trimmed == "env:" || ciEnvField.MatchString(line)) {
 			continue
 		}
-		if testCommand(trimmed) || ciMakeFailure.MatchString(trimmed) {
+		if testCommand(trimmed) {
+			packageFailures = 0
+			continue
+		}
+		if ciMakeFailure.MatchString(trimmed) {
 			continue
 		}
 		if match := ciNamedFailure.FindStringSubmatch(trimmed); match != nil {
@@ -57,9 +63,22 @@ func verifyTestLogInventory(log string, classes []CIClassification, covered map[
 				return fmt.Errorf("uncovered failure %s", match[1])
 			}
 			failures++
+			packageFailures++
 			continue
 		}
-		if ciGoSummary.MatchString(trimmed) || strings.HasPrefix(trimmed, "=== RUN   ") || strings.HasPrefix(trimmed, "=== PAUSE ") || strings.HasPrefix(trimmed, "=== CONT  ") || strings.HasPrefix(trimmed, "=== NAME  ") || strings.HasPrefix(trimmed, "--- PASS: ") || strings.HasPrefix(trimmed, "--- SKIP: ") {
+		if ciGoSummary.MatchString(trimmed) {
+			fields := strings.Fields(trimmed)
+			if fields[0] == "FAIL" && len(fields) > 1 {
+				if packageFailures == 0 {
+					return fmt.Errorf("package failure has no covered named test: %s", fields[1])
+				}
+				packageFailures = 0
+			} else if fields[0] == "PASS" || fields[0] == "ok" || fields[0] == "?" {
+				packageFailures = 0
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "=== RUN   ") || strings.HasPrefix(trimmed, "=== PAUSE ") || strings.HasPrefix(trimmed, "=== CONT  ") || strings.HasPrefix(trimmed, "=== NAME  ") || strings.HasPrefix(trimmed, "--- PASS: ") || strings.HasPrefix(trimmed, "--- SKIP: ") {
 			continue
 		}
 		if signatures[trimmed] || signatures[strings.TrimSpace(ciGoLocation.ReplaceAllString(line, ""))] {

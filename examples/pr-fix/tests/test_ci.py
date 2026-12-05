@@ -140,6 +140,15 @@ class CITests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete"):
             ci.verify_exceptions(provider, PR, observation(), [candidate()])
 
+    def test_package_failure_cannot_borrow_a_flaky_test_from_another_package(self):
+        named = "--- FAIL: TestFlaky (0.0s)\nintermittent gateway timeout\nFAIL\n"
+        for log in (named + "FAIL example/known 0.1s\nexit status 1\nFAIL example/unknown 0.1s\nFAIL\n",
+                    "exit status 1\nFAIL example/unknown 0.1s\n" + named + "FAIL example/known 0.1s\n",
+                    named + "ok example/success 0.1s\nexit status 1\nFAIL example/unknown 0.1s\n"):
+            with self.subTest(log=log), self.assertRaisesRegex(ValueError, "package failure"):
+                ci._test_inventory(log, [candidate()])
+        ci._test_inventory(named + "FAIL example/first 0.1s\n" + named + "FAIL example/second 0.1s\nFAIL\n", [candidate()])
+
     def test_changed_run_or_job_cannot_establish_exception(self):
         for object_name, key, value in (("run", "head_sha", "b" * 40), ("run", "run_attempt", 5),
                                         ("job", "check_run_url", "https://api.github.com/check-runs/other"),

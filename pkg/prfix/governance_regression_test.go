@@ -401,3 +401,21 @@ func TestFailedOptionalReviewsCannotEstablishMergeCoverage(t *testing.T) {
 		t.Fatal("failed optional reviews authorized merge", provider.writes, run.Error)
 	}
 }
+
+func TestTestExemptionCannotBorrowFailuresAcrossPackages(t *testing.T) {
+	classes := []CIClassification{{Test: "TestIntermittent"}}
+	covered := map[string]bool{"TestIntermittent": true}
+	named := "--- FAIL: TestIntermittent (0.0s)\nFAIL\n"
+	for _, log := range []string{
+		named + "FAIL example/known 0.1s\nexit status 1\nFAIL example/unknown 0.1s\nFAIL\n",
+		"exit status 1\nFAIL example/unknown 0.1s\n" + named + "FAIL example/known 0.1s\n",
+		named + "ok example/success 0.1s\nexit status 1\nFAIL example/unknown 0.1s\n",
+	} {
+		if err := verifyTestLogInventory(log, classes, covered); err == nil {
+			t.Fatal("unattributed package failure was exempted", log)
+		}
+	}
+	if err := verifyTestLogInventory(named+"FAIL example/first 0.1s\n"+named+"FAIL example/second 0.1s\nFAIL\n", classes, covered); err != nil {
+		t.Fatal("independently covered package failures were rejected", err)
+	}
+}

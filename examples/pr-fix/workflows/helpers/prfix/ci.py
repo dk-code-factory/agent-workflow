@@ -181,6 +181,7 @@ def _test_inventory(log, candidates):
                 raise ValueError("test exception signature must name one diagnostic line")
             signatures.add(signature.strip())
     failures = 0
+    package_failures = 0
     preamble = False
     for number, original in enumerate(log.splitlines(), 1):
         line = TIMESTAMP.sub("", original)
@@ -190,6 +191,7 @@ def _test_inventory(log, candidates):
         if value.startswith("##[group]Run "):
             if not _test_command(value[len("##[group]Run "):]):
                 raise ValueError("unsupported failed-step command envelope")
+            package_failures = 0
             preamble = True
             continue
         if value == "##[endgroup]":
@@ -198,15 +200,28 @@ def _test_inventory(log, candidates):
         if preamble and (value.startswith("shell: ") or value == "env:"
                          or re.match(r"^\s+[A-Za-z_][A-Za-z0-9_]*: ", line)):
             continue
-        if _test_command(value) or MAKE_FAILURE.fullmatch(value):
+        if _test_command(value):
+            package_failures = 0
+            continue
+        if MAKE_FAILURE.fullmatch(value):
             continue
         match = NAMED_FAILURE.match(value)
         if match:
             if match[1] not in tests:
                 raise ValueError("uncovered failing test: " + match[1])
             failures += 1
+            package_failures += 1
             continue
-        if GO_SUMMARY.fullmatch(value) or value.startswith(("=== RUN   ", "=== PAUSE ",
+        if GO_SUMMARY.fullmatch(value):
+            fields = value.split()
+            if fields[0] == "FAIL" and len(fields) > 1:
+                if not package_failures:
+                    raise ValueError("package failure has no covered named test: " + fields[1])
+                package_failures = 0
+            elif fields[0] in ("PASS", "ok", "?"):
+                package_failures = 0
+            continue
+        if value.startswith(("=== RUN   ", "=== PAUSE ",
                 "=== CONT  ", "=== NAME  ", "--- PASS: ", "--- SKIP: ")):
             continue
         if value in signatures or GO_LOCATION.sub("", line).strip() in signatures:
