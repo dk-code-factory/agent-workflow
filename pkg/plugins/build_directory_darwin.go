@@ -26,7 +26,11 @@ func createBuildDirectory(name string) error {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `umask 077; exec /bin/mkdir -- "$1"`, "mkdir", name)
 	cmd.Env = []string{"LC_ALL=C"}
 	cmd.WaitDelay = time.Second
-	process.Configure(cmd)
+	cleanup, err := process.Supervise(cmd)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 	// Plain mkdir emits no stdout. Output retains bounded stderr in ExitError
 	// (a 32 KiB prefix and suffix), preserving the filesystem's actual cause.
 	if _, err := cmd.Output(); err != nil {

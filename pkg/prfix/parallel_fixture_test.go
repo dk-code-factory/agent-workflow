@@ -27,7 +27,11 @@ func isolatedRecoveryFixture(t *testing.T) bool {
 		args = append(args, "-test.timeout="+time.Until(deadline).String())
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
-	process.Configure(cmd)
+	cleanup, err := process.Supervise(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
 	cmd.WaitDelay = 5 * time.Second
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, variable+"=") && !strings.HasPrefix(value, "GORACE=") {
