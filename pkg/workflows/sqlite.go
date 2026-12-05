@@ -657,11 +657,41 @@ func (s *SQLiteStore) Recover(ctx context.Context) error {
 	}
 	return s.recoverInputWaits(ctx)
 }
+
+// Delete retires one terminal record. Native-plan origins with retained
+// descendants require family-aware deletion; legacy origins remain independent.
 func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 	if err := s.CheckInvocationCleanup(ctx, id); err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, retentionDeleteRun+" AND NOT EXISTS(SELECT 1 FROM runs origin WHERE origin.id=runs.origin_id AND origin.status IN ('waiting','interrupted'))", id, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var descendants bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs WHERE origin_id=? AND id<>?)", id, id).Scan(&descendants); err != nil {
+		return err
+	}
+	if descendants {
+		// Classify and delete in one transaction so a concurrent admission cannot
+		// attach a native descendant between the guard and retirement. Include
+		// retained references when damaged checkpoints have lost their markers.
+		native, _, err := s.scanNativePlanFamilyHeaders(ctx, tx, id, nil)
+		if err != nil {
+			return err
+		}
+		if !native {
+			native, err = s.hasNativePlanReferencesAt(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+		}
+		if native {
+			return fmt.Errorf("native-plan origin has retained descendants")
+		}
+	}
+	res, err := tx.ExecContext(ctx, retentionDeleteRun+" AND NOT EXISTS(SELECT 1 FROM runs origin WHERE origin.id=runs.origin_id AND origin.status IN ('waiting','interrupted'))", id, id)
 	if err != nil {
 		return err
 	}
@@ -669,7 +699,7 @@ func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 	if n != 1 {
 		return fmt.Errorf("run is absent or still needs recovery")
 	}
-	return nil
+	return tx.Commit()
 }
 
 // Claim atomically transfers a suspended/queued run into execution. A second

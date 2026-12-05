@@ -665,13 +665,15 @@ func (s *SQLiteStore) nativePlanVerifier() NativePlanVerifier {
 }
 
 func (s *SQLiteStore) hasNativePlanReferences(ctx context.Context, origin string) (bool, error) {
+	return s.hasNativePlanReferencesAt(ctx, s.db, origin)
+}
+
+func (s *SQLiteStore) hasNativePlanReferencesAt(ctx context.Context, queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, origin string) (bool, error) {
 	// Deduplicate small asset keys before joining the manifests shared by many
 	// descendants. Keep the final manifest DISTINCT and read current links.
-	statement, err := s.journalStatement(ctx, nativePlanReferencesStatement)
-	if err != nil {
-		return false, err
-	}
-	rows, err := statement.QueryContext(ctx, origin, origin)
+	rows, err := s.journalRows(ctx, queryer, nativePlanReferencesStatement, origin, origin)
 	if err != nil {
 		return false, err
 	}
