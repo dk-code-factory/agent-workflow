@@ -7,10 +7,11 @@ import (
 	"reflect"
 )
 
-// One read verifies the complete owned family under both the installed policy
-// and this executor's current engine, before a role factory can replace it.
-// The restored capture belongs only to this read; Resume may use it as its
-// immutable execution input, but no later effect skips fresh family verification.
+// An execution read checks the complete owned family under the installed strict
+// CURRENT policy and this executor's current engine before restoring any role.
+// Historical READ success is deliberately not consulted or deduplicated here.
+// Resume may use this freshly restored immutable input, but later effects still
+// require fresh family verification.
 func (e *Executor) loadVerifiedNativePlan(ctx context.Context, id string) (*Run, Snapshot, *NativePlanExecution, error) {
 	if err := e.ConfigureNativePlanVerification(); err != nil {
 		return nil, Snapshot{}, nil, err
@@ -32,7 +33,7 @@ func (e *Executor) loadVerifiedNativePlan(ctx context.Context, id string) (*Run,
 		return nil, snap, nil, err
 	}
 	engine, _ := e.Agents.(NativePlanEngine)
-	verifier := &executionFamilyVerifier{installed: store.nativePlanVerifier(), current: executorPlanVerifier{executor: e, engine: engine}}
+	verifier := &executionFamilyVerifier{installed: store.currentNativePlanVerifier(), current: executorPlanVerifier{executor: e, engine: engine}}
 	if err := store.verifyNativePlan(ctx, id, verifier); err != nil {
 		return nil, snap, nil, err
 	}

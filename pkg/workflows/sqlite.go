@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -674,7 +675,7 @@ func (s *SQLiteStore) Delete(ctx context.Context, id string) error {
 // Claim atomically transfers a suspended/queued run into execution. A second
 // contender cannot launch effects even if it loaded the same prior checkpoint.
 func (s *SQLiteStore) Claim(ctx context.Context, r *Run, previous string) error {
-	if err := s.verifyNativePlan(ctx, r.ID, s.nativePlanVerifier()); err != nil {
+	if err := s.verifyNativePlan(ctx, r.ID, s.currentNativePlanVerifier()); err != nil {
 		return err
 	}
 	oldOwner := r.Owner
@@ -921,4 +922,328 @@ func (s *SQLiteStore) ConversationAttempt(ctx context.Context, run, job, step st
 		return a, false, err
 	}
 	return a, true, tx.Commit()
+}
+
+// Mutation callers select this explicitly, regardless of a supplied status or
+// an earlier historical Load. An installed READ policy is never current proof.
+func (s *SQLiteStore) currentNativePlanVerifier() NativePlanVerifier {
+	verifier := s.nativePlanVerifier()
+	if policy, ok := verifier.(retainedReadPolicy); ok {
+		return policy.currentVerifier()
+	}
+	return verifier
+}
+
+// completedNativeHistory is a fresh, read-only completion proof, not execution
+// authority. Unsupported shapes use CURRENT; inconsistent completed data fail.
+func (s *SQLiteStore) completedNativeHistory(ctx context.Context, origin string) (string, bool, error) {
+	type member struct {
+		run  *Run
+		snap Snapshot
+	}
+	members := map[string]member{}
+	var rawRows []any
+	rows, err := s.db.QueryContext(ctx, "SELECT id,origin_id,status,record,snapshot,generation,owner FROM runs WHERE id=? OR origin_id=? ORDER BY id", origin, origin)
+	if err != nil {
+		return "", false, err
+	}
+	for rows.Next() {
+		var id, parent, status, owner string
+		var record, snapshot []byte
+		var generation int64
+		if err := rows.Scan(&id, &parent, &status, &record, &snapshot, &generation, &owner); err != nil {
+			rows.Close()
+			return "", false, err
+		}
+		if len(members) >= MaxHelperFiles {
+			rows.Close()
+			return "", false, nativePlanInvalid()
+		}
+		run, snap, err := decodeNativePlanCheckpoint(record, snapshot, generation, owner, true)
+		if err != nil || run.ID != id || run.OriginID != parent || parent != origin || status != run.Status {
+			rows.Close()
+			return "", false, nativePlanInvalid()
+		}
+		rawRows = append(rawRows, []any{id, parent, status, string(record), string(snapshot), generation, owner})
+		members[id] = member{run, snap}
+	}
+	err = errors.Join(rows.Err(), rows.Close())
+	if err != nil {
+		return "", false, err
+	}
+	root, ok := members[origin]
+	if !ok {
+		return "", false, nativePlanInvalid()
+	}
+	for _, m := range members {
+		if m.run.Status != RunStatusSucceeded {
+			return "", false, nil
+		}
+	}
+	if root.snap.ReusableInvocation != nil {
+		return "", false, nativePlanInvalid()
+	}
+	visited := map[string]bool{}
+	var journalRows []any
+	orderedJobs := 0
+	var visit func(string, int) error
+	visit = func(id string, orderedDepth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		m, ok := members[id]
+		if !ok || visited[id] {
+			return nativePlanInvalid()
+		}
+		visited[id] = true
+		run, snap := m.run, m.snap
+		workflow := snap.Definitions[run.WorkflowRef]
+		if workflow == nil || len(run.Jobs) != len(workflow.Jobs) || run.StartedAt.IsZero() || run.FinishedAt.IsZero() || run.FinishedAt.Before(run.StartedAt) || run.Error != "" || run.FailureClass != "" {
+			return nativePlanInvalid()
+		}
+		var inputCall *WorkflowCall
+		if workflow.On.WorkflowCall != nil {
+			inputCall = &WorkflowCall{Inputs: workflow.On.WorkflowCall.Inputs}
+		}
+		inputs, err := resolveInputs(inputCall, snap.Inputs, nil)
+		if err != nil {
+			return err
+		}
+		pure := &Executor{Roles: snap.Roles, packageBinding: snap.Package}
+		if snap.Package != nil {
+			pure.DefinitionRoot, err = s.AssetBundlePath(snap.Package.Assets)
+			if err != nil {
+				return err
+			}
+		}
+		// Identity/guard expressions must be independent of credentials. Mapping
+		// references are checked separately by the unchanged sealed envelope.
+		nonsecret := func(value any, bare bool) error {
+			return walkResultReferences(value, bare, func(path []string) error {
+				if path[0] == "secrets" {
+					return nativePlanInvalid()
+				}
+				return nil
+			})
+		}
+		jobIDs := make([]string, 0, len(workflow.Jobs))
+		for id := range workflow.Jobs {
+			jobIDs = append(jobIDs, id)
+		}
+		sort.Strings(jobIDs)
+		for _, jobID := range jobIDs {
+			job := workflow.Jobs[jobID]
+			result, ok := run.Jobs[jobID]
+			if !ok || result.ID != jobID || job.Repeat != nil || result.Error != "" || result.FailureClass != "" || result.UnsafeFailureClass != "" || result.WorkerUnsafeFailureClass != "" || len(result.FailureIdentities) != 0 {
+				return nativePlanInvalid()
+			}
+			needs := map[string]JobExecution{}
+			admitted := true
+			for _, dep := range job.Needs {
+				previous, ok := run.Jobs[dep]
+				if !ok {
+					return nativePlanInvalid()
+				}
+				needs[dep] = previous
+				if job.If == "" && previous.Status != RunStatusSucceeded {
+					admitted = false
+				}
+			}
+			if nonsecret(job.If, true) != nil {
+				return nativePlanInvalid()
+			}
+			ec := expressionContext{Package: pure.packageContext(), Inputs: inputs, Event: snap.Event, Needs: needs, Metadata: snap.Metadata, Iteration: map[string]any{"number": 1, "previous": map[string]any{}}}
+			allowed, err := evalIf(job.If, ec)
+			if err != nil {
+				return err
+			}
+			admitted = admitted && allowed
+			if (result.Status == RunStatusSkipped) != !admitted {
+				return nativePlanInvalid()
+			}
+			if job.ForEach != nil {
+				if orderedDepth >= 3 || job.ForEach.ConcurrencyExpression != "" || job.ForEach.Concurrency == nil || *job.ForEach.Concurrency != 1 || job.Uses == "" {
+					return nativePlanInvalid()
+				}
+				if result.Status == RunStatusSkipped {
+					if result.Complete || len(result.Items) != 0 || len(result.Iterations) != 0 || len(result.Steps) != 0 || result.ChildRunID != "" || !JSONValuesEqual(result.Outputs, map[string]any{"items": []any{}, "complete": false}) {
+						return nativePlanInvalid()
+					}
+					continue
+				}
+				if result.Status != RunStatusSucceeded || !result.Complete || len(result.Items) != 1 || len(result.Iterations) != 0 || len(result.Steps) != 0 || result.ChildRunID != "" {
+					return nativePlanInvalid()
+				}
+				var planRaw []byte
+				if err := s.db.QueryRowContext(ctx, "SELECT record FROM iteration_plans WHERE run_id=? AND job_id=?", id, jobID).Scan(&planRaw); err != nil {
+					return err
+				}
+				var plan IterationPlan
+				if nativePlanStrictJSON(planRaw, &plan) != nil {
+					return nativePlanInvalid()
+				}
+				if plan.RunID != id || plan.JobID != jobID || len(plan.Items) != 1 || plan.ResolvedBound != 0 {
+					return nativePlanInvalid()
+				}
+				if nonsecret(job.ForEach.Items, false) != nil || nonsecret(job.ForEach.Key, true) != nil || nonsecret(job.With, false) != nil {
+					return nativePlanInvalid()
+				}
+				req := RunRequest{runID: id, Ref: run.WorkflowRef, Metadata: snap.Metadata, Event: snap.Event, Execution: snap.Execution, actionContracts: snap.ActionContracts, Secrets: snap.SecretRefs}
+				expected, err := pure.iterationPlan(jobID, job, inputs, req, needs, snap.Definitions)
+				if err != nil {
+					return err
+				}
+				if !JSONValuesEqual(plan, expected) {
+					return nativePlanInvalid()
+				}
+				orderedJobs++
+				journalRows = append(journalRows, []any{id, jobID, string(planRaw)})
+				ir, err := s.db.QueryContext(ctx, "SELECT item_key,number,phase,record FROM iteration_attempts WHERE run_id=? AND job_id=? ORDER BY phase", id, jobID)
+				if err != nil {
+					return err
+				}
+				phases := map[string]IterationItemResult{}
+				for ir.Next() {
+					var key, phase string
+					var attempt int
+					var raw []byte
+					if err := ir.Scan(&key, &attempt, &phase, &raw); err != nil {
+						ir.Close()
+						return err
+					}
+					var item IterationItemResult
+					if nativePlanStrictJSON(raw, &item) != nil || item.Key != key || attempt != 1 || item.Attempt != 1 || item.Number != 1 || item.Key != plan.Items[0].Key || item.PlanFingerprint != plan.Fingerprint || item.Fingerprint != iterationResultHash(item) {
+						ir.Close()
+						return nativePlanInvalid()
+					}
+					if _, ok := phases[phase]; ok {
+						ir.Close()
+						return nativePlanInvalid()
+					}
+					phases[phase] = item
+					journalRows = append(journalRows, []any{id, jobID, key, attempt, phase, string(raw)})
+				}
+				if err := errors.Join(ir.Err(), ir.Close()); err != nil {
+					return err
+				}
+				admitted, aok := phases["admitted"]
+				completed, cok := phases["result"]
+				if len(phases) != 2 || !aok || !cok || admitted.Status != "pending" || len(admitted.Jobs) != 0 || len(admitted.Outputs) != 0 || admitted.Error != "" || admitted.FailureClass != "" || completed.Status != "completed" || completed.Error != "" || completed.FailureClass != "" || admitted.ChildID != completed.ChildID {
+					return nativePlanInvalid()
+				}
+				childID := iterationChildID(id, jobID, plan.Items[0].Key, 1)
+				child, ok := members[childID]
+				if !ok || completed.ChildID != childID || child.snap.ReusableInvocation != nil || !JSONValuesEqual(child.snap.Inputs, plan.Items[0].Inputs) || !JSONValuesEqual(completed.Jobs, child.run.Jobs) || !JSONValuesEqual(completed.Outputs, child.run.Outputs) || !JSONValuesEqual(result.Items[0], completed) {
+					return nativePlanInvalid()
+				}
+				ancestors, _ := snap.Metadata["iteration_ancestors"].([]any)
+				wantAncestors := append(append([]any{}, ancestors...), childID)
+				logical := nativeString(snap.Metadata, "iteration_logical_run_id")
+				if logical == "" {
+					logical = id
+				}
+				if !JSONValuesEqual(child.snap.Metadata["iteration_ancestors"], wantAncestors) || nativeString(child.snap.Metadata, "iteration_logical_run_id") != actionHash([]any{logical, jobID, plan.Items[0].Key}) {
+					return nativePlanInvalid()
+				}
+				ref, err := CanonicalLocalRef(job.Uses)
+				if err != nil || child.run.WorkflowRef != ref {
+					return nativePlanInvalid()
+				}
+				// Item.Outputs is omitted when empty in its typed checkpoint, whereas
+				// executeForEach projects the initialized empty map into parent outputs.
+				items := iterationItemsValue(result.Items)
+				for i, item := range items {
+					projection := item.(map[string]any)
+					if len(result.Items[i].Outputs) == 0 {
+						projection["outputs"] = map[string]any{}
+					}
+				}
+				if !JSONValuesEqual(result.Outputs, map[string]any{"items": items, "complete": true}) {
+					return nativePlanInvalid()
+				}
+				if err := visit(childID, orderedDepth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			if len(result.Items) != 0 || len(result.Iterations) != 1 {
+				return nativePlanInvalid()
+			}
+			it := result.Iterations[0]
+			if it.Number != initialJobIteration || it.Status != result.Status || it.Error != result.Error || !JSONValuesEqual(it.Outputs, result.Outputs) || !JSONValuesEqual(it.Steps, result.Steps) {
+				return nativePlanInvalid()
+			}
+			if result.Status == RunStatusSkipped {
+				if len(result.Steps) != 0 || result.ChildRunID != "" || len(result.ChildJobs) != 0 || len(result.Outputs) != 0 {
+					return nativePlanInvalid()
+				}
+				continue
+			}
+			if result.Status != RunStatusSucceeded || result.Error != "" || result.FailureClass != "" {
+				return nativePlanInvalid()
+			}
+			if job.Uses != "" {
+				child, ok := members[result.ChildRunID]
+				edge := child.snap.ReusableInvocation
+				ref, err := CanonicalLocalRef(job.Uses)
+				if !ok || err != nil || edge == nil || edge.ParentRunID != id || edge.JobID != jobID || edge.Iteration != 1 || result.ChildRunID != reusableChildID(id, jobID, 1) || child.run.WorkflowRef != ref || !JSONValuesEqual(result.ChildJobs, child.run.Jobs) || !JSONValuesEqual(result.Outputs, child.run.Outputs) {
+					return nativePlanInvalid()
+				}
+				if err := visit(result.ChildRunID, orderedDepth); err != nil {
+					return err
+				}
+			} else {
+				if result.ChildRunID != "" || len(result.Steps) != len(job.Steps) {
+					return nativePlanInvalid()
+				}
+				ec.Steps = map[string]StepExecution{}
+				for index, step := range job.Steps {
+					step.ID = stepID(step, index)
+					form := describeStep(step)
+					if form.Kind == stepBlock || form.Kind == stepConversation || form.Kind == stepInputWait || form.Lifecycle || form.Checklist {
+						return nativePlanInvalid()
+					}
+					st, ok := result.Steps[step.ID]
+					if !ok || st.ID != step.ID || st.Error != "" || st.FailureClass != "" || st.UnsafeFailureClass != "" || st.WorkerUnsafeFailureClass != "" || len(st.FailureIdentities) != 0 || st.Lifecycle != nil || st.Reuse != nil {
+						return nativePlanInvalid()
+					}
+					if nonsecret(step.If, true) != nil {
+						return nativePlanInvalid()
+					}
+					allowed, err := evalIf(step.If, ec)
+					if err != nil || (st.Status == RunStatusSkipped) != !allowed {
+						return nativePlanInvalid()
+					}
+					ec.Steps[step.ID] = st
+					if st.Status == RunStatusSkipped {
+						if st.AttemptID != "" || len(st.Outputs) != 0 || !st.StartedAt.IsZero() || !st.FinishedAt.IsZero() {
+							return nativePlanInvalid()
+						}
+						continue
+					}
+					if st.Status != RunStatusSucceeded || st.StartedAt.IsZero() || st.FinishedAt.IsZero() || st.FinishedAt.Before(st.StartedAt) || st.Error != "" || st.FailureClass != "" || st.Lifecycle != nil || st.Reuse != nil {
+						return nativePlanInvalid()
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := visit(origin, 0); err != nil {
+		return "", false, err
+	}
+	if len(visited) != len(members) {
+		return "", false, nativePlanInvalid()
+	}
+	var plans, attempts int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM iteration_plans p JOIN runs r ON r.id=p.run_id WHERE r.id=? OR r.origin_id=?", origin, origin).Scan(&plans); err != nil {
+		return "", false, err
+	}
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM iteration_attempts p JOIN runs r ON r.id=p.run_id WHERE r.id=? OR r.origin_id=?", origin, origin).Scan(&attempts); err != nil {
+		return "", false, err
+	}
+	if plans != orderedJobs || attempts != 2*orderedJobs {
+		return "", false, nativePlanInvalid()
+	}
+	return actionHash([]any{rawRows, journalRows}), true, nil
 }

@@ -140,6 +140,73 @@ func (e *Executor) realizeNativePlanCapacity() error {
 	return nil
 }
 
+// nativePlanHistoryEngine is a trusted actual-engine read capability. It does
+// not satisfy a current execution/admission comparison.
+type nativePlanHistoryEngine interface {
+	PrepareNativePlanHistory(context.Context, *NativePlanCapture, json.RawMessage, string) (NativePlanVerifier, error)
+}
+
+type retainedReadPolicy struct {
+	current executorPlanVerifier
+	store   *SQLiteStore
+}
+
+func (v retainedReadPolicy) currentVerifier() NativePlanVerifier { return v.current }
+func (v retainedReadPolicy) VerifyNativePlan(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, r Run, snap Snapshot) error {
+	prepared, err := v.PrepareNativePlanVerification(ctx, c, raw, r.OriginID)
+	if err != nil {
+		return err
+	}
+	return prepared.VerifyNativePlan(ctx, c, raw, r, snap)
+}
+func (v retainedReadPolicy) PrepareNativePlanVerification(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, origin string) (NativePlanVerifier, error) {
+	// Compatible current families need no history scan or source recapture.
+	preparedCurrent, currentErr := v.current.PrepareNativePlanVerification(ctx, c, raw, origin)
+	if currentErr == nil && preparedCurrent != nil {
+		return preparedCurrent, nil
+	}
+	if currentErr == nil {
+		currentErr = nativePlanInvalid()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	history, ok := v.current.engine.(nativePlanHistoryEngine)
+	if !ok {
+		return nil, currentErr
+	}
+	stamp, eligible, err := v.store.completedNativeHistory(ctx, origin)
+	if err != nil {
+		return nil, err
+	}
+	if !eligible {
+		return nil, currentErr
+	}
+	if v.current.executor.checkCapturedNativePlanEnvelope(c) != nil {
+		return nil, nativePlanInvalid()
+	}
+	prepared, err := history.PrepareNativePlanHistory(ctx, c, raw, origin)
+	if err != nil {
+		return nil, err
+	}
+	return NativePlanVerifierFunc(func(ctx context.Context, actual *NativePlanCapture, engine json.RawMessage, r Run, snap Snapshot) error {
+		if actual != c || v.current.executor.checkCapturedNativePlanEnvelope(c) != nil {
+			return nativePlanInvalid()
+		}
+		if err := prepared.VerifyNativePlan(ctx, actual, engine, r, snap); err != nil {
+			return err
+		}
+		after, valid, err := v.store.completedNativeHistory(ctx, origin)
+		if err != nil {
+			return err
+		}
+		if !valid || after != stamp {
+			return nativePlanInvalid()
+		}
+		return nil
+	}), nil
+}
+
 // ConfigureNativePlanVerification installs only the actual configured engine,
 // before a controller begins recovery or any concurrent storage readers start.
 // Legacy engines do not activate bound records.
@@ -149,7 +216,7 @@ func (e *Executor) ConfigureNativePlanVerification() error {
 	if store == nil || !ok {
 		return nil
 	}
-	store.configureNativePlanVerifier(executorPlanVerifier{executor: e, engine: engine})
+	store.configureNativePlanVerifier(retainedReadPolicy{current: executorPlanVerifier{executor: e, engine: engine}, store: store})
 	return nil
 }
 
@@ -247,16 +314,16 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	if store == nil {
 		return nativePlanInvalid()
 	}
-	store.configureNativePlanVerifier(executorPlanVerifier{executor: e, engine: engine})
+	store.configureNativePlanVerifier(retainedReadPolicy{current: executorPlanVerifier{executor: e, engine: engine}, store: store})
 	// An existing controller's configured engine must agree too; a new request
 	// cannot replace its trusted verification policy.
 	if bound.Capture.selection.Envelope != nil {
-		admission, ok := store.nativePlanVerifier().(NativePlanAdmissionVerifier)
+		admission, ok := store.currentNativePlanVerifier().(NativePlanAdmissionVerifier)
 		if !ok || admission.VerifyNativePlanAdmission(ctx, bound.Capture, bound.Engine, run, snap) != nil {
 			return nativePlanInvalid()
 		}
 	} else {
-		if err = store.nativePlanVerifier().VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
+		if err = store.currentNativePlanVerifier().VerifyNativePlan(ctx, bound.Capture, bound.Engine, run, snap); err != nil {
 			return nativePlanInvalid()
 		}
 	}
