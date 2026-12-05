@@ -758,7 +758,9 @@ the job-ID identifier syntax. Every declaration is validated, even when unused,
 and unknown names fail before any workflow effects. Reusable workflow files
 have independent schema maps: they neither import nor override caller schemas.
 Admission expands names into the durable definition snapshot, so resume uses
-the admitted contract even after source files change.
+the admitted contract even after source files change. Ordinary loading limits
+expanded named schemas across the reusable workflow closure to 32 MiB of retained
+graph work, including string bytes, values, map keys, and regexp work.
 
 Named declarations accept the output validator's supported subset: a single
 `type` (`object`, `array`, `string`, `integer`, `number`, `boolean`, or `null`),

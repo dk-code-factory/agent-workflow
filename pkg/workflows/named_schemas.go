@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -178,6 +179,51 @@ func validateNamedSchema(schema map[string]any, path string, depth int) error {
 			}
 		default:
 			return fmt.Errorf("%s: unsupported schema keyword (references and composition are unsupported)", field)
+		}
+	}
+	return nil
+}
+
+// Ordinary loading retains a private schema per occurrence, just as native-plan
+// inspection does. Bound the aggregate graph before any occurrence is copied.
+const maxNamedSchemaExpansionBytes = 32 << 20
+
+func preflightNamedSchemaExpansion(w *Workflow, remaining *int64) error {
+	weights := map[string]int64{}
+	var visit func([]Step) error
+	visit = func(steps []Step) error {
+		for _, step := range steps {
+			if output, ok := step.With["output"].(map[string]any); ok {
+				schema, named, err := namedOutputSchema(w, output)
+				// Preserve validation's field-specific diagnostics for bad names.
+				if named && err == nil {
+					name := output["schema"].(string)
+					cost, cached := weights[name]
+					if !cached {
+						cost, err = nativePlanOutputWeightChecked(context.Background(), schema, maxNamedSchemaExpansionBytes)
+						if err != nil {
+							return fmt.Errorf("named schema expansion exceeds 32 MiB")
+						}
+						cost += 256 // private output wrapper and contract overhead
+						weights[name] = cost
+					}
+					if cost > *remaining {
+						return fmt.Errorf("named schema expansion exceeds 32 MiB")
+					}
+					*remaining -= cost
+				}
+			}
+			for _, list := range [][]Step{step.OnResult, step.OnComplete, step.OnIncomplete, step.OnError, step.OnFailure, step.Finally, step.Parallel, step.Sequence} {
+				if err := visit(list); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	for _, job := range w.Jobs {
+		if err := visit(job.Steps); err != nil {
+			return err
 		}
 	}
 	return nil

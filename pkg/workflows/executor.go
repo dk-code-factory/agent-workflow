@@ -12,7 +12,6 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/operational"
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -119,6 +118,7 @@ type RunRequest struct {
 // Load snapshots and validates the entire reusable workflow closure before any
 // subprocess starts. Definitions cannot change underneath an admitted run.
 func (e *Executor) Load(ref string) (map[string]*Workflow, error) {
+	remaining := int64(maxNamedSchemaExpansionBytes)
 	all, err := loadWorkflowClosure(ref, func(ref string) (ResolvedRef, error) {
 		return (Resolver{WorkspaceDir: e.sourceRoot(), DefinitionsDir: e.DefinitionsDir}).ResolveLocal(ref)
 	}, func(resolved ResolvedRef) (*Workflow, error) {
@@ -130,9 +130,17 @@ func (e *Executor) Load(ref string) (map[string]*Workflow, error) {
 			}
 			data = entry.Data
 		} else {
-			f, err := os.Open(resolved.Path)
+			f, err := openAgentDefinitionFile(resolved.Path)
 			if err != nil {
 				return nil, err
+			}
+			info, statErr := f.Stat()
+			if statErr != nil || !info.Mode().IsRegular() {
+				_ = f.Close()
+				if statErr != nil {
+					return nil, statErr
+				}
+				return nil, fmt.Errorf("workflow %s must be a regular file", resolved.Canonical)
 			}
 			var readErr error
 			data, readErr = readDefinition(f)
@@ -143,6 +151,11 @@ func (e *Executor) Load(ref string) (map[string]*Workflow, error) {
 		}
 		w, err := Parse(data)
 		if err != nil {
+			return nil, fmt.Errorf("%s: %w", resolved.Canonical, err)
+		}
+		// Charge all private schema copies before validation or expansion can
+		// normalize repeated references. The allowance spans the closure.
+		if err := preflightNamedSchemaExpansion(w, &remaining); err != nil {
 			return nil, fmt.Errorf("%s: %w", resolved.Canonical, err)
 		}
 		if err := Validate(w); err != nil {
