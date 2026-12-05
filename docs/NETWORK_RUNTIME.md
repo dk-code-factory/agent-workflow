@@ -76,7 +76,9 @@ Status replies preview at most 128 memberships and 128 forwards, with total
 counts and explicit truncation markers. Active and uncertain memberships take
 priority over completed history. The root-owned `status.json` and per-invocation
 completion receipts retain the full audit record; truncating a reply never
-changes ownership, admission or busy-stop decisions.
+changes ownership, admission or busy-stop decisions. Completion receipts carry
+the admitted generation; a receipt from an older generation cannot complete a
+new membership that reuses the same invocation ID.
 
 The controller stays on the host. The workload and rootful Podman service join
 persistent network and mount namespaces. Private mounts cover
@@ -129,7 +131,10 @@ cannot reveal an unchecked saved route. Native source roles determine JSON or
 TOML parsing even for custom filenames. Saved `engine.env` endpoint defaults and
 connection-file selectors are inspected as well. Configuration overrides
 `CONTAINERS_CONF`, `CONTAINERS_CONF_OVERRIDE`, `PODMAN_CONNECTIONS_CONF`,
-`XDG_CONFIG_HOME` and `DOCKER_CONFIG` are respected. All saved container
+`XDG_CONFIG_HOME` and `DOCKER_CONFIG` are respected. Direct file selectors retain
+kernel symlink/`..` traversal during both inspection and native launch. A guardian
+option terminator keeps caller executable names separate from supervisor options.
+All saved container
 destinations must use absolute Unix endpoints, including unselected
 connections/contexts. Non-Unix saved
 transports and unreadable/malformed configurations fail admission to execution.

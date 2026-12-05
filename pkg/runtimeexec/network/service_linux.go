@@ -469,7 +469,7 @@ func serve(name string) error {
 	for id, m := range prior.Members {
 		if m.State != "cleaned" {
 			var receipt Membership
-			if load(filepath.Join(dir, "member-"+id+".done"), &receipt) != nil || receipt.State != "cleaned" {
+			if load(filepath.Join(dir, "member-"+id+".done"), &receipt) != nil || receipt.State != "cleaned" || receipt.ID != m.ID || receipt.UID != m.UID || receipt.Generation != m.Generation {
 				return fmt.Errorf("member %s has unconfirmed cleanup; restart refused", id)
 			}
 		}
@@ -871,7 +871,7 @@ func (s *service) reconcile() {
 	for id, m := range s.status.Members {
 		if m.State != "cleaned" {
 			var receipt Membership
-			if load(filepath.Join(s.dir, "member-"+id+".done"), &receipt) == nil && receipt.ID == id && receipt.UID == m.UID && receipt != m {
+			if load(filepath.Join(s.dir, "member-"+id+".done"), &receipt) == nil && receipt.ID == id && receipt.UID == m.UID && receipt.Generation == m.Generation && receipt != m {
 				s.statusPending = true
 				s.status.Members[id] = receipt
 			}
@@ -1103,7 +1103,7 @@ func (s *service) handle(c *net.UnixConn) {
 			respond(Response{}, admissionErr)
 			return
 		}
-		m := Membership{ID: req.ID, UID: cred.Uid, State: "launching", ExitCode: 125}
+		m := Membership{ID: req.ID, Generation: req.Reference.Generation, UID: cred.Uid, State: "launching", ExitCode: 125}
 		s.status.Members[req.ID] = m
 		if err = s.saveStatus(); err != nil {
 			s.mu.Unlock()
@@ -1304,7 +1304,7 @@ func completeMember(launch memberLaunch, err error, ack io.Reader) (Membership, 
 	if n, e := io.ReadFull(ack, confirmed[:]); n == 1 && e == io.ErrUnexpectedEOF && confirmed[0] == 1 {
 		state = "cleaned"
 	}
-	result := Membership{ID: launch.Request.ID, UID: launch.UID, State: state, ExitCode: code}
+	result := Membership{ID: launch.Request.ID, Generation: launch.Request.Reference.Generation, UID: launch.UID, State: state, ExitCode: code}
 	return result, save(launch.Receipt, result)
 }
 func (s *service) slirp(request map[string]any) (json.RawMessage, error) {
@@ -1424,7 +1424,7 @@ func workloadWithRouting(validate func([]string) error) error {
 	if req.Terminal {
 		args = append(args, "--terminal")
 	}
-	return syscall.Exec(binary, append(append(args, req.Path), req.Args...), req.Env)
+	return syscall.Exec(binary, append(append(append(args, "--"), req.Path), req.Args...), req.Env)
 }
 
 // Wire previews are deterministic and bounded; durable membership and per-ID

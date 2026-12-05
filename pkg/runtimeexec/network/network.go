@@ -56,10 +56,11 @@ func ValidateName(name string) error {
 }
 
 type Membership struct {
-	ID       string `json:"id"`
-	UID      uint32 `json:"uid"`
-	State    string `json:"state"`
-	ExitCode int    `json:"exit_code"`
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation,omitempty"`
+	UID        uint32 `json:"uid"`
+	State      string `json:"state"`
+	ExitCode   int    `json:"exit_code"`
 }
 type Forward struct {
 	HostPort  int    `json:"host_port"`
@@ -238,7 +239,11 @@ func Wrap(cmd *exec.Cmd, ref Reference, id string) (func(), error) {
 			cmd.Dir = strings.TrimSuffix(cwd, string(os.PathSeparator)) + string(os.PathSeparator) + cmd.Dir
 		}
 	}
-	req := Request{Operation: "exec", Reference: ref, ID: id, Path: cmd.Path, Args: append([]string(nil), cmd.Args[1:]...), Env: Environment(effectiveEnv, ref), Dir: cmd.Dir}
+	var arguments []string
+	if len(cmd.Args) > 1 {
+		arguments = append([]string(nil), cmd.Args[1:]...)
+	}
+	req := Request{Operation: "exec", Reference: ref, ID: id, Path: cmd.Path, Args: arguments, Env: Environment(effectiveEnv, ref), Dir: cmd.Dir}
 	for _, value := range effectiveEnv {
 		if value == "AGENT_WORKFLOW_NETWORK_TERMINAL=1" {
 			req.Terminal = true

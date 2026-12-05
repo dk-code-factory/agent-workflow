@@ -111,3 +111,47 @@ func TestGuardianStopsDetachedDescendantOnNormalCompletion(t *testing.T) {
 		t.Fatal("detached descendant survived normal completion")
 	}
 }
+
+func TestGuardianAcceptsNativeEmptyArguments(t *testing.T) {
+	for _, args := range [][]string{nil, {}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		command := exec.CommandContext(ctx, "/bin/true")
+		command.Args = args
+		cleanup, err := Supervise(command)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		err = command.Run()
+		cleanup()
+		cancel()
+		if err != nil {
+			t.Fatal("native empty argument vector", err)
+		}
+	}
+}
+
+func TestGuardianTreatsOptionNamedExecutablesAsWorkloads(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"--cleanup", "--completion", "--terminal", "--"} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\nprintf 'literal:%s' \"$1\"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, name, `["/bin/true"]`, "unused")
+			command.Dir = root
+			cleanup, err := Supervise(command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			output, err := command.CombinedOutput()
+			if err != nil || string(output) != `literal:["/bin/true"]` {
+				t.Fatalf("workload path interpreted as guardian option: %q %v", output, err)
+			}
+		})
+	}
+}
