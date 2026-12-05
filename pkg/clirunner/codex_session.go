@@ -64,14 +64,11 @@ func (r *Runner) codexTurn(ctx context.Context, agent Agent, req workflows.Sessi
 	} else if agent.Authentication.Mode != "api-key" {
 		return result, fmt.Errorf("codex-app-server requires explicit native or api-key authentication")
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdout, stdin, closePipes, err := codexSessionPipes(cmd)
 	if err != nil {
 		return result, err
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return result, err
-	}
+	defer closePipes()
 	var stderr boundedBuffer
 	cmd.Stderr = &stderr
 	cleanup, err := superviseContainer(ctx, cmd, agent, workspace, state, false)

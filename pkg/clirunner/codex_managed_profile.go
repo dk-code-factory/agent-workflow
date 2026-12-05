@@ -1,6 +1,7 @@
 package clirunner
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -50,7 +51,7 @@ type managedCodexBinaryManifest struct {
 // These bytes survive manifest removal/replacement. A restart must still open
 // the original binary and verify the actual executed image before task data.
 type ManagedCodexBuildIdentity struct {
-	ManifestContents json.RawMessage         `json:"manifest_contents"`
+	ManifestContents managedManifestBytes    `json:"manifest_contents"`
 	ManifestSHA256   string                  `json:"manifest_sha256"`
 	BuildID          string                  `json:"build_id"`
 	Inputs           ManagedCodexBuildInputs `json:"inputs"`
@@ -60,6 +61,20 @@ type ManagedCodexBuildIdentity struct {
 	BinaryBytes      int64                   `json:"binary_bytes"`
 	StartupKind      string                  `json:"startup_kind"`
 	StartupArgv      []string                `json:"startup_argv"`
+}
+
+// Encode exact bytes; RawMessage encoding compacts JSON and changes its digest.
+// Accept the previous object encoding for already valid compact snapshots.
+type managedManifestBytes []byte
+
+func (v managedManifestBytes) MarshalJSON() ([]byte, error) { return json.Marshal([]byte(v)) }
+
+func (v *managedManifestBytes) UnmarshalJSON(raw []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		*v = append((*v)[:0], raw...)
+		return nil
+	}
+	return json.Unmarshal(raw, (*[]byte)(v))
 }
 
 type managedCodexDescriptor struct {
@@ -125,7 +140,7 @@ func validateManagedIdentity(value *ManagedCodexBuildIdentity, source managedCod
 		return fmt.Errorf("managed Codex retained manifest bytes changed")
 	}
 	var original managedCodexBinaryManifest
-	if err := strictCodexDecode(value.ManifestContents, &original); err != nil {
+	if err := strictCodexDecode(json.RawMessage(value.ManifestContents), &original); err != nil {
 		return err
 	}
 	if original.BuildID != value.BuildID || original.Inputs != value.Inputs || original.SourceSHA256 != value.SourceSHA256 || original.BinaryPath != value.BinaryPath || original.BinarySHA256 != value.BinarySHA256 || original.BinaryBytes != value.BinaryBytes || original.StartupKind != value.StartupKind || !reflect.DeepEqual(original.StartupArgv, value.StartupArgv) {
@@ -153,7 +168,7 @@ func captureManagedBuild(path string, source managedCodexDescriptor) (*ManagedCo
 		return nil, err
 	}
 	sum := sha256.Sum256(raw)
-	identity := &ManagedCodexBuildIdentity{ManifestContents: append(json.RawMessage(nil), raw...), ManifestSHA256: hex.EncodeToString(sum[:]), BuildID: manifest.BuildID, Inputs: manifest.Inputs, SourceSHA256: manifest.SourceSHA256, BinaryPath: manifest.BinaryPath, BinarySHA256: manifest.BinarySHA256, BinaryBytes: manifest.BinaryBytes, StartupKind: manifest.StartupKind, StartupArgv: append([]string(nil), manifest.StartupArgv...)}
+	identity := &ManagedCodexBuildIdentity{ManifestContents: append(managedManifestBytes(nil), raw...), ManifestSHA256: hex.EncodeToString(sum[:]), BuildID: manifest.BuildID, Inputs: manifest.Inputs, SourceSHA256: manifest.SourceSHA256, BinaryPath: manifest.BinaryPath, BinarySHA256: manifest.BinarySHA256, BinaryBytes: manifest.BinaryBytes, StartupKind: manifest.StartupKind, StartupArgv: append([]string(nil), manifest.StartupArgv...)}
 	if err := validateManagedIdentity(identity, source); err != nil {
 		return nil, err
 	}

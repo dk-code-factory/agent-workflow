@@ -71,12 +71,17 @@ func verifyCodexSkillRetryConfig(raw json.RawMessage, explicitCommand bool) erro
 		}
 	}
 	if endpoint := provider["base_url"]; endpoint != nil {
+		endpoint, valid := endpoint.(string)
+		if !valid || endpoint == "" {
+			return fmt.Errorf("selected-skill provider endpoint must be a nonempty string")
+		}
 		origin := response.Origins["model_providers."+codexSkillProvider+".base_url"]
 		matched := false
 		for _, layer := range response.Layers {
 			ps, _ := layer.Config["model_providers"].(map[string]any)
 			p, _ := ps[codexSkillProvider].(map[string]any)
-			if layer.Name.Type == "sessionFlags" && layer.DisabledReason == nil && p["base_url"] == endpoint {
+			layerEndpoint, valid := p["base_url"].(string)
+			if layer.Name.Type == "sessionFlags" && layer.DisabledReason == nil && valid && layerEndpoint == endpoint {
 				matched = true
 			}
 		}

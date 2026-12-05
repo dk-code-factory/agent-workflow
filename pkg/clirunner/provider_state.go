@@ -71,7 +71,7 @@ func nativeCodexCredentials(a Agent) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	f, err := openInputFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("native Codex file authentication unavailable; provide authentication.credential-file")
 	}
