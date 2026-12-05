@@ -9,7 +9,7 @@ import (
 )
 
 // HelperComponentSelection contains query data, never source or identity claims.
-// V1 supports baseline components only; skill sources cannot be supplied here.
+// Both read operations use this selection; skill sources cannot be supplied here.
 type HelperComponentSelection struct {
 	Workflow       string         `json:"workflow"`
 	Job            string         `json:"job"`
@@ -42,7 +42,6 @@ type NativeComponentEffectiveControls struct {
 	FormattingTool bool        `json:"formatting_tool"`
 }
 
-// NativeComponentControls is produced only by the actual configured engine.
 // NativeSelectedSkillControls preserves the engine-owned selected projection.
 // Argument and child text remain bound by digests and are never echoed.
 type NativeSelectedSkillControls struct {
@@ -57,6 +56,7 @@ type NativeSelectedSkillControls struct {
 	ContinuationRequiresEvidence bool     `json:"continuation_requires_evidence"`
 }
 
+// NativeComponentControls is produced only by the actual configured engine.
 type NativeComponentControls struct {
 	SelectedSkill     *NativeSelectedSkillControls      `json:"selected_skill,omitempty"`
 	Status            string                            `json:"status"`

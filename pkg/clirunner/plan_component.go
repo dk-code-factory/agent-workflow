@@ -115,7 +115,7 @@ func (r *Runner) inspectNativePlanComponentControls(ctx context.Context, source 
 	if o.Reason == "component_inactive" {
 		result.Status = "inactive"
 	}
-	// Baseline only. Do not invent skill sources or promote a partial binding.
+	// The baseline operation never admits selected-skill bindings.
 	if !selectedSkills && (o.Skill != "none" && o.Reason == "" || o.SelectedSkill != nil) {
 		return nil, fmt.Errorf("helper_component_skills_unsupported")
 	}
