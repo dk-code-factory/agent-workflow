@@ -83,23 +83,47 @@ func ResolveSecrets(refs map[string]string) (map[string]string, error) {
 func (s *Server) Serve(ctx context.Context) error {
 	ctx, stopOwner := context.WithCancel(ctx)
 	defer stopOwner()
+	startupLogger := s.Logger
+	if startupLogger == nil {
+		startupLogger = slog.Default()
+	}
+	startupStarted := time.Now()
+	startupLogger.Info("controller startup phase", "phase", "own_workspace", "event", "start")
 	lock, err := Own(s.Dir)
 	if err != nil {
+		startupLogger.Info("controller startup phase", "phase", "own_workspace", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
+	startupLogger.Info("controller startup phase", "phase", "own_workspace", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
 	defer lock.Close()
+	startupStarted = time.Now()
+	startupLogger.Info("controller startup phase", "phase", "migrate_state", "event", "start")
 	if err = s.Store.Migrate(ctx, lock); err != nil {
+		startupLogger.Info("controller startup phase", "phase", "migrate_state", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
+	startupLogger.Info("controller startup phase", "phase", "migrate_state", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
+	startupStarted = time.Now()
+	startupLogger.Info("controller startup phase", "phase", "configure_native_plan_verification", "event", "start")
 	if err = s.Executor.ConfigureNativePlanVerification(); err != nil {
+		startupLogger.Info("controller startup phase", "phase", "configure_native_plan_verification", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
+	startupLogger.Info("controller startup phase", "phase", "configure_native_plan_verification", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
+	startupStarted = time.Now()
+	startupLogger.Info("controller startup phase", "phase", "validate_dispatcher_admissions", "event", "start")
 	if err = s.validateDispatcherAdmissions(ctx); err != nil {
+		startupLogger.Info("controller startup phase", "phase", "validate_dispatcher_admissions", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
+	startupLogger.Info("controller startup phase", "phase", "validate_dispatcher_admissions", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
+	startupStarted = time.Now()
+	startupLogger.Info("controller startup phase", "phase", "recover_retained_state", "event", "start")
 	if err = s.Store.Recover(ctx); err != nil {
+		startupLogger.Info("controller startup phase", "phase", "recover_retained_state", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
+	startupLogger.Info("controller startup phase", "phase", "recover_retained_state", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
 	s.ctx = ctx
 	s.stop = stopOwner
 	s.active = map[string]context.CancelFunc{}
@@ -172,32 +196,43 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.Workers.AdmissionReady = s.requireReady
 		s.Workers.Slots = s.Executor.Slots
 		s.Workers.Capacity = s.Executor.Capacity
+		startupStarted = time.Now()
+		startupLogger.Info("controller startup phase", "phase", "initialize_workers", "event", "start")
 		if err = s.Workers.Init(ctx); err != nil {
+			startupLogger.Info("controller startup phase", "phase", "initialize_workers", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 			return err
 		}
+		startupLogger.Info("controller startup phase", "phase", "initialize_workers", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
 		workerDone = make(chan struct{})
 		go func() { defer close(workerDone); s.Workers.Serve(ctx) }()
 		defer func() { stopOwner(); <-workerDone }()
 	}
+	startupStarted = time.Now()
+	startupLogger.Info("controller startup phase", "phase", "publish_controller_address", "event", "start")
 	socket, cleanSocketDir, err := newSocketAddress(s.Dir)
 	if err != nil {
+		startupLogger.Info("controller startup phase", "phase", "publish_controller_address", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
 	defer cleanSocketDir()
 	_ = os.Remove(socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
+		startupLogger.Info("controller startup phase", "phase", "publish_controller_address", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
 	defer os.Remove(socket)
 	if err = os.Chmod(socket, 0600); err != nil {
 		_ = listener.Close()
+		startupLogger.Info("controller startup phase", "phase", "publish_controller_address", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
 	if err = writeSocketAddress(s.Dir, socket); err != nil {
 		_ = listener.Close()
+		startupLogger.Info("controller startup phase", "phase", "publish_controller_address", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "error")
 		return err
 	}
+	startupLogger.Info("controller startup phase", "phase", "publish_controller_address", "event", "complete", "elapsed_ns", time.Since(startupStarted).Nanoseconds(), "outcome", "ok")
 	defer os.Remove(filepath.Join(s.Dir, "controller.address"))
 	server := &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	loopDone := make(chan struct{})
