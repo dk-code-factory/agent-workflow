@@ -63,20 +63,14 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 	if store == nil {
 		return nil, nil
 	}
-	group, err := store.checkpointTaskGroup(ctx, f.id)
+	metadata, err := store.checkpointHelperMetadata(ctx, f.id)
 	if err != nil {
 		return nil, err
 	}
-	if group == "" {
-		// Native installed dispatcher helpers can inspect identity/controls without
-		// creating a task group or obtaining task-state mutation authority.
-		_, snap, loadErr := store.Load(ctx, f.id)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		if snap.NativePlan == nil || snap.Package == nil || snap.Package.Dispatch == nil {
-			return nil, nil
-		}
+	// Native installed dispatcher helpers can inspect identity/controls without
+	// creating a task group or obtaining task-state mutation authority.
+	if metadata.group == "" && !metadata.identityOnly {
+		return nil, nil
 	}
 	// A short disposable path avoids Unix socket path limits when the workspace
 	// or engine state is deeply nested. Only this endpoint's directory is removed.
@@ -84,7 +78,7 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 	if err != nil {
 		return nil, err
 	}
-	s := &taskStateService{dir: dir, group: group, store: store, executor: e, done: make(chan struct{}), caps: map[string]*taskStateCapability{}}
+	s := &taskStateService{dir: dir, group: metadata.group, store: store, executor: e, done: make(chan struct{}), caps: map[string]*taskStateCapability{}}
 	defer func() {
 		if err != nil {
 			_ = os.Chmod(dir, 0700)
