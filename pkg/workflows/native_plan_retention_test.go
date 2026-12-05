@@ -645,3 +645,59 @@ func TestNativePlanOriginDeletionPreservesRetainedFamily(t *testing.T) {
 		t.Fatal("childless origin could not be deleted", err)
 	}
 }
+
+func TestNativePlanOriginDeletionRejectsDamagedFamily(t *testing.T) {
+	for _, variant := range []string{"root-markers-stripped", "all-markers-stripped", "record-missing", "null-marker", "case-alias-marker", "malformed-checkpoint"} {
+		t.Run(variant, func(t *testing.T) {
+			f := nativeRetentionFixture(t)
+			ids := []string{f.root.ID, f.child.ID}
+			if variant == "root-markers-stripped" {
+				ids = ids[:1]
+			}
+			for _, id := range ids {
+				if _, err := f.store.db.Exec(`UPDATE runs SET record=json_remove(record,'$.native_plan_sha','$.native_plan_owner'),snapshot=json_set(json_remove(snapshot,'$.native_plan'),'$.version',1) WHERE id=?`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch variant {
+			case "record-missing":
+				dir, err := f.store.assetBundleDirectory(f.snap.NativePlan.Record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := filepath.Join(dir, "files", "native-plan.json")
+				if err := os.Chmod(filepath.Dir(name), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(name); err != nil {
+					t.Fatal(err)
+				}
+			case "null-marker", "case-alias-marker", "malformed-checkpoint":
+				// Remove asset witnesses to exercise checkpoint classification
+				// independently of the retained native-record fallback.
+				if _, err := f.store.db.Exec("DELETE FROM run_helper_assets WHERE run_id IN (?,?)", f.root.ID, f.child.ID); err != nil {
+					t.Fatal(err)
+				}
+				raw := `{"native_plan_owner":null}`
+				if variant == "case-alias-marker" {
+					raw = `{"NATIVE_PLAN_SHA":""}`
+				} else if variant == "malformed-checkpoint" {
+					raw = `{`
+				}
+				if _, err := f.store.db.Exec("UPDATE runs SET record=? WHERE id=?", raw, f.child.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var before, after int
+			if err := f.store.db.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Delete(t.Context(), f.root.ID); err == nil {
+				t.Fatal("damaged native family lost its origin")
+			}
+			if err := f.store.db.QueryRow("SELECT total_changes()").Scan(&after); err != nil || before != after {
+				t.Fatal("rejected deletion changed the journal", before, after, err)
+			}
+		})
+	}
+}
