@@ -1,7 +1,7 @@
 schema-version: 1
 name: brief-workflow
 version: 0.1.0
-engine-version: 0.2.17
+engine-version: 0.2.18
 hosts: [codex, claude]
 skills:
   - name: brief
