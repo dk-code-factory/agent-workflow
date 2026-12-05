@@ -100,17 +100,21 @@ func TestContainerExecutionAndCleanup(t *testing.T) {
 	t.Setenv("GH_TOKEN", "controller-only")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	store, err := workflows.OpenSQLite(t.TempDir())
+	private := filepath.Join(root, ".agent-workflow")
+	store, err := workflows.OpenSQLite(private)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
+	if err = os.WriteFile(filepath.Join(private, "private-fixture"), bytes.Repeat([]byte("x"), 16384), 0600); err != nil {
+		t.Fatal(err)
+	}
 	run := &workflows.Run{ID: strings.Repeat("1", 32), Status: workflows.RunStatusRunning}
 	if err = store.Admit(ctx, run, workflows.Snapshot{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
 	ctx = runtimeexec.WithBinding(ctx, runtimeexec.Binding{Journal: store, Dir: store.Dir, RunID: run.ID, Generation: run.Generation, LogicalID: "container-conformance"})
-	cmd := exec.CommandContext(ctx, "sh", "-c", `test -z "$GH_TOKEN" && test ! -S /var/run/docker.sock && test "$PWD" = /workspace && printf isolated`)
+	cmd := exec.CommandContext(ctx, "sh", "-c", `test -z "$GH_TOKEN" && test ! -S /var/run/docker.sock && test "$PWD" = /workspace && test ! -r /workspace/.agent-workflow/private-fixture && printf isolated`)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
