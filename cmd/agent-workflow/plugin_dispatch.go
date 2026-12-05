@@ -22,6 +22,7 @@ func pluginDispatch(ctx context.Context, args []string, stdout, stderr io.Writer
 	workspace := f.String("workspace", "", "target repository")
 	requestID := f.String("request-id", "", "original durable consumer request ID")
 	requestFile := f.String("request-file", "", "consumer request JSON file (at most 1 MiB)")
+	callerEnd := f.String("caller-end-monotonic-ns", "", "invoker-owned absolute Linux CLOCK_MONOTONIC end; no new allowance")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -30,6 +31,12 @@ func pluginDispatch(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if f.NArg() != 1 || *root == "" || *workspace == "" || *requestID == "" || *requestFile == "" {
 		return fmt.Errorf("plugin dispatch requires plugin-root, workspace, request-id, request-file and one SKILL")
+	}
+	if *callerEnd != "" {
+		owned, cancel, err := plugins.WithDispatcherCallerEnd(ctx, *callerEnd)
+		if err != nil { return err }
+		defer cancel()
+		ctx = owned
 	}
 	var err error
 	*root, err = filepath.Abs(*root)

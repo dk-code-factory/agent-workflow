@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import types
+import time
 
 LIMIT = 1 << 20
 wire_in = sys.stdin
@@ -229,8 +230,34 @@ class Engine:
         return self._call("read_gates", {"session": session, "run_id": run_id})
 
 
+def caller_deadline(envelope):
+    if "caller_deadline" not in envelope:
+        return None
+    value, scope = envelope["caller_deadline"], envelope.get("scope")
+    if (type(value) is not dict or set(value) != {"version", "clock", "end_ns", "scope"}
+            or type(value["version"]) is not int or value["version"] != 1
+            or value["clock"] != "linux-clock-monotonic-v1" or sys.platform != "linux"
+            or type(value["end_ns"]) is not int or not 0 < value["end_ns"] < 1 << 63):
+        raise ValueError("invalid caller deadline")
+    keys = {"version", "request_id", "request_digest", "skill", "workspace",
+            "original_root", "original_digest", "host_digest"}
+    bound = value["scope"]
+    if (type(scope) is not dict or type(bound) is not dict or set(scope) != keys or set(bound) != keys
+            or any(type(scope[key]) is not (int if key == "version" else str)
+                   or type(bound[key]) is not type(scope[key]) for key in keys)
+            or bound != scope or scope["version"] != 1
+            or scope["skill"] != envelope["manifest"]["skill"]
+            or scope["original_digest"] != envelope["package_digest"]
+            or scope["host_digest"] != envelope["host_digest"]):
+        raise ValueError("caller deadline differs from engine invocation")
+    if value["end_ns"] <= time.clock_gettime_ns(time.CLOCK_MONOTONIC):
+        raise TimeoutError("caller work deadline elapsed")
+    return value
+
+
 def main():
     envelope, files, modules, namespaces = load()
+    deadline = caller_deadline(envelope)
     if "__main__" in modules or "__main__" in namespaces:
         # -c startup must not shadow an admitted captured alias.
         sys.modules.pop("__main__", None)
@@ -252,6 +279,9 @@ def main():
                "package_digest": envelope["package_digest"],
                "host_digest": envelope["host_digest"], "request": envelope["request"],
                "scope": envelope.get("scope")}
+    if deadline is not None:
+        # Recheck after imports; no fresh duration and no retained scope field.
+        context["caller_deadline"] = caller_deadline(envelope)
     send({"kind": "result", "result": module.dispatch(context, Engine(files))})
 
 

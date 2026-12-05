@@ -59,6 +59,10 @@ func decodeDispatcherJSON(data []byte, out any) error {
 // dispatcherPayload retains only manifest-selected captured bytes. The expected
 // manifest is supplied by the generated package record, never by host Python.
 func (p *CapturedPackage) dispatcherPayload(skill string, expected HostDispatcherManifest, request json.RawMessage, scopes ...DispatchScope) ([]byte, error) {
+	return p.dispatcherPayloadWithDeadline(skill, expected, request, nil, scopes...)
+}
+
+func (p *CapturedPackage) dispatcherPayloadWithDeadline(skill string, expected HostDispatcherManifest, request json.RawMessage, deadline *dispatcherCallerDeadline, scopes ...DispatchScope) ([]byte, error) {
 	manifest, err := p.DispatcherManifest(skill)
 	if err != nil {
 		return nil, err
@@ -84,19 +88,22 @@ func (p *CapturedPackage) dispatcherPayload(skill string, expected HostDispatche
 	}
 	return json.Marshal(struct {
 		Scope         *DispatchScope          `json:"scope,omitempty"`
+		CallerDeadline *dispatcherCallerDeadline `json:"caller_deadline,omitempty"`
 		Manifest      *HostDispatcherManifest `json:"manifest"`
 		Files         map[string][]byte       `json:"files"`
 		PackageDigest string                  `json:"package_digest"`
 		HostDigest    string                  `json:"host_digest"`
 		Request       json.RawMessage         `json:"request"`
-	}{scope, manifest, files, p.Digest(), manifest.Digest(), request})
+	}{scope, deadline, manifest, files, p.Digest(), manifest.Digest(), request})
 }
 
 // runDispatcher starts an explicitly selected trusted interpreter. Neither the
 // installation nor target directory is an import path. Handler is an internal
 // seam for the closed, typed engine bridge; nil rejects every engine operation.
 func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill string, expected HostDispatcherManifest, request json.RawMessage, stderr io.Writer, handler func(context.Context, dispatcherCall) (json.RawMessage, error), scopes ...DispatchScope) (result json.RawMessage, err error) {
-	payload, err := p.dispatcherPayload(skill, expected, request, scopes...)
+	deadline, err := dispatcherDeadline(ctx, scopes)
+	if err != nil { return nil, err }
+	payload, err := p.dispatcherPayloadWithDeadline(skill, expected, request, deadline, scopes...)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +129,11 @@ func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill strin
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		in.Close()
+		return nil, err
+	}
+	if err = owned.Err(); err != nil {
+		in.Close()
+		out.Close()
 		return nil, err
 	}
 	if err = cmd.Start(); err != nil {
@@ -266,6 +278,7 @@ func Dispatch(ctx context.Context, python, root, workspace, requestID, skill str
 	if err != nil || !filepath.IsAbs(python) || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("dispatcher requires the isolated bootstrap's exact Python interpreter")
 	}
+	if err := ctx.Err(); err != nil { return nil, err }
 	p, err := Capture(root)
 	if err != nil {
 		return nil, err
