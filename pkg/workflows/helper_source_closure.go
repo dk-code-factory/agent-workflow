@@ -59,21 +59,18 @@ func (s *taskStateService) readHelperSourceClosure(ctx context.Context, invocati
 	if s.executor == nil {
 		return nil, fmt.Errorf("source closure executor unavailable")
 	}
-	if err = s.executor.VerifyNativePlan(ctx, current.RuntimeOwner.RunID); err != nil {
-		return nil, err
-	}
-	bound, err := s.store.ReadNativePlanExecution(ctx, current.RootRunID, current.NativePlanIdentity)
+	view := &verifiedNativePlanRead{id: current.OriginalAction.RunID}
+	_, _, bound, err := s.executor.loadVerifiedNativePlanRead(ctx, view.id, view)
 	if err != nil {
 		return nil, err
+	}
+	if view.run == nil || view.run.ID != view.id || view.run.OriginID != current.RootRunID || view.run.NativePlanSHA != current.NativePlanIdentity || bound == nil || bound.ExpectedIdentity != current.NativePlanIdentity {
+		return nil, fmt.Errorf("source closure verified original binding differs")
 	}
 	if err = s.executor.checkCapturedNativePlanEnvelope(bound.Capture); err != nil {
 		return nil, err
 	}
-	_, snap, err := s.store.Load(ctx, current.OriginalAction.RunID)
-	if err != nil {
-		return nil, err
-	}
-	out, err := helperSourceClosure(ctx, current, bound.Capture, snap)
+	out, err := helperSourceClosure(ctx, current, bound.Capture, view.snapshot)
 	if err != nil {
 		return nil, err
 	}
