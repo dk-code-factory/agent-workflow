@@ -487,6 +487,13 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 	scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope)
 	queued := time.Now()
 	credit, _ := ctx.Value(containerRevalidationLaunchKey{}).(*containerRevalidationLaunch)
+	// Independent launches verify their selected bundle in launchOptions. Defer
+	// only the identical parent's check to that later, full filesystem read;
+	// shared Exec and other parent bundles still need their own current check.
+	var launchBundle *HelperBundle
+	if isDockerStep(step) && step.ContainerImplementation != nil {
+		launchBundle = step.ContainerImplementation.Bundle
+	}
 	if credit != nil {
 		defer func() {
 			if returned != nil {
@@ -497,7 +504,7 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 		if !isDockerStep(step) || step.ContainerImplementation != credit.permit.descriptor.implementation {
 			return -1, 0, fmt.Errorf("invalid container validation launch credit")
 		}
-		if credit.permit.parentBundle != nil {
+		if credit.permit.parentBundle != nil && credit.permit.parentBundle != launchBundle {
 			if err := invocationStore(e.Store).VerifyHelperBundle(credit.permit.parentBundle); err != nil {
 				return -1, 0, err
 			}
@@ -506,7 +513,7 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 		if scope.failed != nil {
 			return -1, 0, scope.failed
 		}
-		if bundle := scope.implementation.Bundle; bundle != nil {
+		if bundle := scope.implementation.Bundle; bundle != nil && bundle != launchBundle {
 			if err := invocationStore(e.Store).VerifyHelperBundle(bundle); err != nil {
 				return -1, 0, err
 			}
