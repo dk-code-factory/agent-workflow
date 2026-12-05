@@ -206,6 +206,11 @@ stdin matches the caller's controlling terminal and has an authorized writer
 for it before keeping stdout direct. Stdout then retains its original descriptor
 and native output processing. Private PTY echo and `/dev/tty` output return to
 the input terminal through that authorized writer.
+Distinct redirected terminals with no caller controlling terminal retain their
+native descriptors and termios instead. Kernel input echo and stdout's existing
+column state remain independent, and `/dev/tty` stays unavailable as in a native
+launch without a controlling terminal. A lifetime watcher does not read input
+bytes and cancels the invocation if redirected terminal input disappears.
 
 After workload exit, ordinary completion waits for accepted relay output to
 drain, so a blocked consumer can keep `exec` pending. Keyboard input controls
@@ -223,7 +228,7 @@ invocation; terminal children and detached descendants remain owned by its
 existing guardian.
 
 Preservation defects remain when distinct, redirected read-only input has no
-authorized writer, or the caller's controlling terminal is different or cannot
+authorized writer, or an existing caller controlling terminal is different or cannot
 be proved. The existing combined relay still admits these inputs, but can change
 output that depends on terminal columns, such as UTF-8 text followed by a tab
 with `TAB3` enabled. These defects remain unresolved; they are not accepted

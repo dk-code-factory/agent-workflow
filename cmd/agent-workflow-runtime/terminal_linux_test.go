@@ -35,6 +35,27 @@ func TestTerminalFixture(t *testing.T) {
 		os.Exit(terminalFrontend())
 	case "workload":
 		os.Exit(terminalWorkload())
+	case "redirected-workload":
+		tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
+		if err == nil {
+			tty.Close()
+		}
+		fmt.Fprintf(os.Stderr, "CTTY=%t\n", err == nil)
+		if err := os.WriteFile(os.Getenv("AW_TERMINAL_REDIRECTED")+".ready", nil, 0600); err != nil {
+			os.Exit(124)
+		}
+		if os.Getenv("AW_TERMINAL_HANGUP") != "" {
+			for {
+				time.Sleep(time.Hour) // Input loss must cancel even a nonreading workload.
+			}
+		}
+		var input [5]byte
+		if _, err := io.ReadFull(os.Stdin, input[:]); err != nil || string(input[:]) != "echo\n" {
+			os.Exit(125)
+		}
+		fmt.Fprint(os.Stdout, "\tZ\n")
+		fmt.Fprint(os.Stderr, "DIAGNOSTIC\n")
+		os.Exit(37)
 	case "utf8-workload":
 		os.Exit(terminalUTF8Workload())
 	case "sink-ctty":
@@ -114,6 +135,9 @@ func terminalFrontend() int {
 	self, _ := os.Executable()
 	cmd := exec.CommandContext(ctx, self, "__agent_workflow_guardian_v1", "3", self, "-test.run=^TestTerminalFixture$")
 	workload := "workload"
+	if os.Getenv("AW_TERMINAL_REDIRECTED") != "" {
+		workload = "redirected-workload"
+	}
 	if os.Getenv("AW_TERMINAL_UTF8") != "" {
 		workload = "utf8-workload"
 	}
@@ -1568,5 +1592,140 @@ func TestTerminalNormalRestorationDoesNotCancel(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("normal restoration canceled invocation", ctx.Err())
+	}
+}
+
+func TestRedirectedTerminalColumnsAndEchoMatchNativeWithoutControllingTTY(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-only=%t", readOnly), func(t *testing.T) {
+			capture := func(guarded bool) [3][]byte {
+				inputMaster, input, inputModes := terminalPair(t)
+				outputMaster, output, outputModes := terminalPair(t)
+				thirdMaster, third, _ := terminalPair(t)
+				inputModes.Lflag |= unix.ICANON | unix.ECHO
+				outputModes.Oflag = unix.OPOST | unix.ONLCR | unix.TAB3
+				if err := unix.IoctlSetTermios(terminalFD(input), unix.TCSETS, inputModes); err != nil {
+					t.Fatal(err)
+				}
+				if err := unix.IoctlSetTermios(terminalFD(output), unix.TCSETS, outputModes); err != nil {
+					t.Fatal(err)
+				}
+				if readOnly {
+					f, err := os.OpenFile(input.Name(), os.O_RDONLY|unix.O_NOCTTY, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer f.Close()
+					input = f
+				}
+				if _, err := output.Write([]byte("xxx")); err != nil {
+					t.Fatal(err)
+				}
+				marker := filepath.Join(t.TempDir(), "redirected")
+				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+				defer cancel()
+				self, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(ctx, self, "-test.run=^TestTerminalFixture$")
+				fixture := "redirected-workload"
+				if guarded {
+					fixture = "frontend"
+				}
+				cmd.Env = append(os.Environ(), "AW_TERMINAL_FIXTURE="+fixture, "AW_TERMINAL_REDIRECTED="+marker)
+				cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, third
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() { done <- cmd.Wait() }()
+				waitTerminalFile(t, marker+".ready")
+				if _, err := inputMaster.Write([]byte("echo\n")); err != nil {
+					t.Fatal(err)
+				}
+				if err := awaitTerminalDrain(t, done); err == nil || err.(*exec.ExitError).ExitCode() != 37 {
+					t.Fatal("redirected fixture exit", err)
+				}
+				terminalAssertModes(t, input, inputModes)
+				terminalAssertModes(t, output, outputModes)
+				return [3][]byte{terminalReadBuffered(t, inputMaster), terminalReadBuffered(t, outputMaster), terminalReadBuffered(t, thirdMaster)}
+			}
+			native, guarded := capture(false), capture(true)
+			if !reflect.DeepEqual(native, guarded) {
+				t.Fatalf("guarded=%q native=%q", guarded, native)
+			}
+			if !bytes.Equal(guarded[1], []byte("xxx     Z\r\n")) {
+				t.Fatalf("stdout lost its initial column: %q", guarded[1])
+			}
+			if len(guarded[0]) == 0 {
+				t.Fatal("native kernel echo disappeared")
+			}
+		})
+	}
+}
+
+func TestRedirectedTerminalInputHangupCancelsGuardian(t *testing.T) {
+	for _, readOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-only=%t", readOnly), func(t *testing.T) {
+			inputMaster, input, _ := terminalPair(t)
+			_, output, outputModes := terminalPair(t)
+			if readOnly {
+				f, err := os.OpenFile(input.Name(), os.O_RDONLY|unix.O_NOCTTY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				input = f
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(t.TempDir(), "hangup")
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, self, "-test.run=^TestTerminalFixture$")
+			cmd.Env = append(os.Environ(), "AW_TERMINAL_FIXTURE=frontend", "AW_TERMINAL_REDIRECTED="+marker, "AW_TERMINAL_HANGUP=1")
+			cmd.Stdin, cmd.Stdout = input, output
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			waitTerminalFile(t, marker+".ready")
+			inputMaster.Close()
+			if err := awaitTerminalDrain(t, done); err == nil {
+				t.Fatal("input hangup did not cancel guardian workload")
+			}
+			if ctx.Err() != nil {
+				t.Fatal("frontend needed caller cancellation after input hangup", ctx.Err())
+			}
+			terminalAssertModes(t, output, outputModes)
+		})
+	}
+}
+
+func TestNativeTerminalInputWatcherJoinsBeforeNormalFinish(t *testing.T) {
+	master, input, saved := terminalPair(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finish, err := watchTerminalInput(cancel, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	terminalAssertModes(t, input, saved)
+	master.Close()
+	if ctx.Err() != nil {
+		t.Fatal("finished watcher canceled invocation", ctx.Err())
+	}
+	if err := finish(); err != nil {
+		t.Fatal("finish is not idempotent", err)
 	}
 }
