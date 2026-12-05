@@ -345,7 +345,11 @@ func (e *Executor) executeIteration(ctx context.Context, id string, job Job, inp
 		}
 	}
 	if blocking != nil {
-		out.Status, out.Error, out.FailureClass = blocking.Status, blocking.Error, blocking.FailureClass
+		// A later gate or its sibling cancellation must not erase an earlier
+		// item failure. A genuine unsafe blocker still takes precedence.
+		if out.Status != RunStatusFailed || blocking.Status == RunStatusNeedsAttention && blocking.FailureClass != "canceled" {
+			out.Status, out.Error, out.FailureClass = blocking.Status, blocking.Error, blocking.FailureClass
+		}
 	} else if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
