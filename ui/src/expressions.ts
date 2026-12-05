@@ -1,5 +1,5 @@
 import type { Path, Step, Workflow } from './types';
-import { containingStep, stepEntries } from './step-tree';
+import { containingStep, expandedStepIDs, stepEntries } from './step-tree';
 export interface Reference {
   scope: 'jobs' | 'needs' | 'steps' | 'inputs' | 'secrets' | 'failed' | 'error'; id: string;
   step?: string; output?: string; tail?: string; offset: number;
@@ -134,7 +134,11 @@ export function completedSteps(workflow: Workflow, path: Path): Map<string, { st
   const entries = stepEntries(workflow.jobs[String(path[1])]?.steps);
   const owner = containingStep(entries, path.slice(2));
   if (!owner) return result;
-  for (const entry of entries) if (owner.available.has(entry.id)) result.set(entry.id, { step: entry.step, path: ['jobs', path[1], ...entry.path] });
+  for (const entry of entries) if (owner.available.has(entry.id)) {
+    const producer = { step: entry.step, path: ['jobs', path[1], ...entry.path] };
+    result.set(entry.id, producer);
+    for (const id of expandedStepIDs(workflow, entry.step, entry.id)) result.set(id, producer);
+  }
   let sequence: Step[] = [];
   let current = owner.step;
   for (let at = owner.path.length + 2; at < length; at += 2) {
@@ -145,7 +149,14 @@ export function completedSteps(workflow: Workflow, path: Path): Map<string, { st
   }
   return result;
 }
+// A declaration body has the same evaluated fields as a job step. Parameter
+// defaults and other declaration metadata retain their literal interpretation.
+function expressionPath(path: Path): Path {
+  return path[0] === 'step-definitions' && path[2] === 'step'
+    ? ['jobs', '__definition__', 'steps', 0, ...path.slice(3)] : path;
+}
 export function isExpressionPath(path: Path): boolean {
+  path = expressionPath(path);
   const step = stepPathLength(path);
   return path[0] === 'jobs' && (path.length === 3 && path[2] === 'if'
     || path.length === 4 && path[2] === 'for-each' && path[3] === 'key'
@@ -156,6 +167,7 @@ export function isExpressionPath(path: Path): boolean {
 // fields rendered by executor.go and command.go; with mappings are recursive,
 // including named schema values expanded into with.output before renderMap.
 export function hasExpressionReferences(path: Path): boolean {
+  path = expressionPath(path);
   if (isExpressionPath(path)) return true;
   if (path[0] === 'schemas' && path.length >= 3) return true;
   if (path.length === 5 && path[0] === 'on' && path[1] === 'workflow_call' && path[2] === 'outputs' && path[4] === 'value') return true;

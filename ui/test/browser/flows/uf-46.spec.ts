@@ -25,3 +25,18 @@ jobs:
   expect(exported.indexOf('name:')).toBeLessThan(exported.indexOf('jobs:'));
   expect(exported).toContain('name: Renamed');
 });
+
+test('unrelated form edits preserve exact hexadecimal and octal values through export and history', async ({ page }) => {
+  const source = `name: Original
+on: {workflow_call: {inputs: {config: {type: object, default: {count: 0x20000000000001}}}}}
+jobs: {call: {uses: workflows/child.yml, with: {n: 0o400000000000000001}}}
+`;
+  const ui = await open(page, source);
+  await field(page, 'Name', 'Renamed');
+  const exported = await downloadText(page);
+  expect(exported).toContain('count: 0x20000000000001'); expect(exported).toContain('n: 0o400000000000000001');
+  await ui.getByRole('button', { name: 'Undo', exact: true }).click();
+  expect(await page.evaluate(() => (window as any).first.getSnapshot().source)).toBe(source);
+  await ui.getByRole('button', { name: 'Redo', exact: true }).click();
+  expect(await downloadText(page)).toBe(exported);
+});

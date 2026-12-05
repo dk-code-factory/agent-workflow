@@ -28,3 +28,17 @@ test('dragging persists card positions without changing YAML', async ({ page }) 
   expect(await page.evaluate(() => (window as any).savedLayout.positions.build)).toBeTruthy();
   expect(await page.evaluate(() => (window as any).first.getSnapshot().source)).toBe(source);
 });
+
+test('large dependency chains mount and rearrange without changing YAML', async ({ page }) => {
+  const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  const count = 5000;
+  const source = 'jobs:\n' + Array.from({ length: count }, (_, index) => `  job_${index}: {${index ? `needs: job_${index - 1}, ` : ''}steps: [{argv: [echo]}]}`).join('\n') + '\n';
+  const ui = await open(page, source);
+  await ui.getByRole('button', { name: 'Visual', exact: true }).click();
+  await ui.getByRole('button', { name: 'Auto layout', exact: true }).click();
+  expect((await snapshot(page)).source).toBe(source);
+  expect((await snapshot(page)).diagnostics.filter((d: any) => d.severity === 'error')).toEqual([]);
+  await expect.poll(() => ui.locator('.react-flow__node').count()).toBeGreaterThan(0);
+  expect(await ui.locator('.react-flow__node').count()).toBeLessThan(count);
+  expect(errors).toEqual([]);
+});

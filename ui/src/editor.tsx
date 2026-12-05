@@ -30,6 +30,10 @@ function JobCard({ data, selected }: NodeProps<JobNode>) {
 }
 const nodeTypes = { job: JobCard };
 export function automaticLayout(jobs: Record<string, Job>, collapsed: LayoutState['collapsed'] = {}): LayoutState['positions'] {
+  // Dagre recursively traverses successor chains. Keep large admitted graphs
+  // on an iterative layered layout, including when YAML is the active view.
+  const ids = Object.keys(jobs);
+  if (ids.length > 512) return layeredLayout(jobs, collapsed);
   const graph = new dagre.graphlib.Graph().setGraph({ rankdir: 'TB', nodesep: 64, ranksep: 96 }).setDefaultEdgeLabel(() => ({}));
   // Graphlib uses object dictionaries internally. Map workflow IDs to private
   // keys so valid IDs such as __proto__ cannot affect its layout bookkeeping.
@@ -38,6 +42,37 @@ export function automaticLayout(jobs: Record<string, Job>, collapsed: LayoutStat
   for (const [id, job] of Object.entries(jobs)) for (const dep of dependencies(job)) if (keys.has(dep)) graph.setEdge(keys.get(dep)!, keys.get(id)!);
   dagre.layout(graph);
   return Object.fromEntries(Object.keys(jobs).map(id => { const node = graph.node(keys.get(id)!); return [id, { x: node.x - node.width / 2, y: node.y - node.height / 2 }]; }));
+}
+function layeredLayout(jobs: Record<string, Job>, collapsed: LayoutState['collapsed']): LayoutState['positions'] {
+  const ids = Object.keys(jobs);
+  const remaining = new Map(ids.map(id => [id, 0]));
+  const successors = new Map(ids.map(id => [id, [] as string[]]));
+  const ranks = new Map(ids.map(id => [id, 0]));
+  for (const id of ids) for (const dep of dependencies(jobs[id])) if (remaining.has(dep)) {
+    remaining.set(id, remaining.get(id)! + 1); successors.get(dep)!.push(id);
+  }
+  const queue = ids.filter(id => remaining.get(id) === 0);
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    for (const next of successors.get(id)!) {
+      ranks.set(next, Math.max(ranks.get(next)!, ranks.get(id)! + 1));
+      remaining.set(next, remaining.get(next)! - 1);
+      if (remaining.get(next) === 0) queue.push(next);
+    }
+  }
+  const layers: string[][] = [];
+  for (const id of ids) (layers[ranks.get(id)!] ??= []).push(id);
+  const positions: LayoutState['positions'] = {};
+  let y = 0;
+  for (const layer of layers) {
+    let height = 100;
+    layer.forEach((id, index) => {
+      Object.defineProperty(positions, id, { value: { x: index * 344, y }, enumerable: true, writable: true, configurable: true });
+      height = Math.max(height, Object.hasOwn(collapsed, id) && collapsed[id] ? 100 : 120 + 60 * (jobs[id].steps?.length ?? 1));
+    });
+    y += height + 96;
+  }
+  return positions;
 }
 const defaultTemplates: { label: string; step: Step }[] = [
     { label: 'Direct command', step: { argv: ['echo', 'Hello'] } },
@@ -386,7 +421,7 @@ function EditorSurface({ store }: { store: WorkflowDocument }) {
               }
             }}>{results.map(result => <li key={`${result.job}:${result.step ?? 'job'}`}><button type="button" onClick={() => activateResult(result)}><strong>{result.label}</strong><small>{result.detail}</small></button></li>)}</ul>}
           </div>
-          <div className="aw-flow" ref={canvas}><ReactFlow<JobNode> nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable onNodesChange={changes => {
+          <div className="aw-flow" ref={canvas}><ReactFlow<JobNode> onlyRenderVisibleElements={nodes.length > 512} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable onNodesChange={changes => {
             if (changes.some(change => change.type === 'dimensions' || change.type === 'position')) setGeometry(previous => {
               const next = { ...previous };
               for (const change of changes) {

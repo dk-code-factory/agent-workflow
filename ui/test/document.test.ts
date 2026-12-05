@@ -904,3 +904,28 @@ describe('native runtime catalog selection', () => {
     expect(document.getSnapshot()).toMatchObject({ source, revision: 0 });
   });
 });
+
+it('preserves large radix tokens in reusable inputs and callable defaults through unrelated edits', () => {
+  for (const token of ['0x20000000000001', '0o400000000000000001']) {
+    const source = `on:
+  workflow_call:
+    inputs:
+      config:
+        type: object
+        default: {count: ${token}}
+jobs:
+  call:
+    uses: workflows/child.yml
+    with: {n: ${token}}
+`;
+    const doc = new WorkflowDocument({source});
+    doc.setField(['name'], 'Updated');
+    const edited = doc.getSnapshot().source;
+    expect(edited.match(new RegExp(token, 'g'))).toHaveLength(2);
+    const exact = parseExactYAML(edited).toJS();
+    expect(exact.on.workflow_call.inputs.config.default.count).toBe(BigInt(token));
+    expect(exact.jobs.call.with.n).toBe(BigInt(token));
+    doc.undo(); expect(doc.getSnapshot().source).toBe(source);
+    doc.redo(); expect(doc.getSnapshot().source).toBe(edited);
+  }
+});

@@ -139,3 +139,29 @@ test('shared-schema suggestions stay bounded and YAML prefixes reach later depen
   await yaml.fill(source); await yaml.press('Control+Space');
   await expect(editor.getByRole('option', { name: 'needs.producer24.steps.analyze.field49', exact: true })).toBeVisible();
 });
+
+for (const ending of ['LF', 'CRLF']) test(`multiline expression completion preserves its wrapper in imported ${ending} YAML`, async ({ page }) => {
+  await page.goto('/test/browser.html'); const editor = page.locator('#a');
+  const lines = [
+    ...Array.from({ length: 100 }, (_, i) => `# imported comment ${i}`),
+    'jobs:', '  build:', '    steps:',
+    '      - id: earlier', '        argv: [echo, ready]',
+    '      - id: current', '        uses: agent/run', '        with:',
+    '          agent: claude.yaml', '          prompt: |',
+    '            ${{', '              steps.earlier.outputs.std', '            }}', '',
+  ];
+  const source = lines.join(ending === 'CRLF' ? '\r\n' : '\n');
+  await page.evaluate(source => (window as any).first.update({ source }), source);
+  await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+  const yaml = editor.getByRole('textbox', { name: 'Workflow YAML' });
+  await yaml.focus(); await yaml.press('Control+Home');
+  for (let i = 0; i < lines.findIndex(line => line.includes('steps.earlier.outputs.std')); i++) await yaml.press('ArrowDown');
+  await yaml.press('End'); await yaml.press('Control+Space');
+  expect(await page.evaluate(() => (window as any).first.getSnapshot().source)).toBe(source);
+  const choice = editor.getByRole('option', { name: 'steps.earlier.outputs.stdout', exact: true });
+  await expect(choice).toBeVisible(); await choice.click();
+  const prompt = await page.evaluate(() => (window as any).first.getSnapshot().workflow.jobs.build.steps[1].with.prompt);
+  expect(prompt).toContain('steps.earlier.outputs.stdout');
+  expect(prompt.match(/\$\{\{/g)).toHaveLength(1);
+  expect(prompt.match(/\}\}/g)).toHaveLength(1);
+});

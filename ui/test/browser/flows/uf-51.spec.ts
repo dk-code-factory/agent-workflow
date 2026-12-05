@@ -42,3 +42,41 @@ test('reuse declarations and instance bindings survive inspection, export and hi
   await ui.getByRole('button', { name: 'Undo', exact: true }).click();
   expect((await snapshot(page)).source).toBe(beforeConversion);
 });
+
+test('renaming an instance updates expanded results and declaration input renames include conditions', async ({ page }) => {
+  const source = `on: {workflow_call: {inputs: {task: {type: string}}}}
+step-definitions:
+  review:
+    parameters: {literal: {type: string, default: '\${{ inputs.task }}'}}
+    step: {sequence: [{id: check, argv: [echo, '\${{ inputs.task }}']}, {id: refine, if: inputs.task, argv: [echo]}]}
+jobs:
+  build:
+    steps:
+      - {id: first, use-definition: review}
+      - {argv: [echo, '\${{ steps.first__refine.outputs.stdout }}']}
+  consume:
+    needs: build
+    steps: [{argv: [echo, '\${{ needs.build.steps.first__check.outputs.stdout }}']}]
+`;
+  const ui = await open(page, source);
+  await ui.getByRole('button', { name: 'first definition: review', exact: true }).click();
+  const id = ui.getByLabel('Step ID', { exact: true }); await id.fill('renamed'); await id.press('Enter');
+  let changed = await snapshot(page);
+  expect(changed.workflow.jobs.build.steps[1].argv[1]).toBe('${{ steps.renamed__refine.outputs.stdout }}');
+  expect(changed.workflow.jobs.consume.steps[0].argv[1]).toBe('${{ needs.build.steps.renamed__check.outputs.stdout }}');
+  await ui.getByRole('button', { name: 'Undo', exact: true }).click(); expect((await snapshot(page)).source).toBe(source);
+  await ui.getByRole('button', { name: 'Redo', exact: true }).click(); expect((await snapshot(page)).source).toBe(changed.source);
+  await ui.getByRole('button', { name: 'Workflow properties', exact: true }).click();
+  await ui.getByText('Callable inputs', { exact: true }).click();
+  const input = ui.getByLabel('Identifier: task', { exact: true }); await input.fill('request'); await input.press('Enter');
+  changed = await snapshot(page);
+  const definition = changed.workflow['step-definitions'].review;
+  expect(definition.step.sequence[0].argv[1]).toBe('${{ inputs.request }}');
+  expect(definition.step.sequence[1].if).toBe('inputs.request');
+  expect(definition.parameters.literal.default).toBe('${{ inputs.task }}');
+  expect(await downloadText(page)).toBe(changed.source);
+  await ui.getByRole('button', { name: 'Delete request', exact: true }).click();
+  await expect(ui.getByRole('alertdialog')).toContainText('step-definitions.review.step.sequence.1.if');
+  await ui.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect((await snapshot(page)).source).toBe(changed.source);
+});
