@@ -2,23 +2,39 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 )
 
-func readAnswer(path string, stdin io.Reader) (json.RawMessage, error) {
+func readAnswer(ctx context.Context, path string, stdin io.Reader) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	input := stdin
 	if path != "-" {
-		f, err := os.Open(path)
+		f, err := openAnswerFile(path)
 		if err != nil {
 			return nil, err
 		}
 		defer f.Close()
 		input = f
 	}
-	raw, err := io.ReadAll(io.LimitReader(input, (1<<20)+1))
+	if input == nil {
+		return nil, fmt.Errorf("answer input is unavailable")
+	}
+	var raw []byte
+	var err error
+	if file, ok := input.(*os.File); ok {
+		raw, err = readAnswerFile(ctx, file)
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(input, (1<<20)+1))
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}

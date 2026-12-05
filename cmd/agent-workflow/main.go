@@ -538,7 +538,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		if *gateID == "" || *evidenceID == "" || *answerID == "" || *answerFile == "" {
 			return fmt.Errorf("answer requires --gate, --evidence-id, --answer-id, and --answer-file")
 		}
-		value, err := readAnswer(*answerFile, os.Stdin)
+		value, err := readAnswer(ctx, *answerFile, os.Stdin)
 		if err != nil {
 			return err
 		}
