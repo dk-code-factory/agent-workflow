@@ -25,7 +25,56 @@ func prepareTerminal(ctx context.Context, cancel context.CancelFunc, cmd *exec.C
 			return func() error { return nil }, nil
 		}
 	}
+	// Distinct redirected terminals without a caller controlling terminal have
+	// native input echo and independent stdout column state already. Keep those
+	// descriptors: a fresh combined PTY cannot reconstruct either column, and
+	// inventing a controlling terminal changes native /dev/tty behavior.
+	input, inputErr := unix.IoctlGetInt(terminalFD(os.Stdin), unix.TIOCGDEV)
+	output, outputErr := unix.IoctlGetInt(terminalFD(os.Stdout), unix.TIOCGDEV)
+	if inputErr == nil && outputErr == nil && input != output {
+		tty, err := os.OpenFile("/dev/tty", os.O_RDONLY|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+		if tty != nil {
+			_ = tty.Close()
+		}
+		if errors.Is(err, unix.ENXIO) {
+			return watchTerminalInput(cancel, os.Stdin)
+		}
+	}
 	return bridgeTerminal(ctx, cancel, cmd, os.Stdin, os.Stdout)
+}
+
+// Native terminal descriptors need no relay, but input loss still ends the
+// invocation. Observe only lifetime events so the workload retains every byte.
+func watchTerminalInput(cancel context.CancelFunc, input *os.File) (func() error, error) {
+	wakeR, wakeW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fds := []unix.PollFd{{Fd: int32(terminalFD(input))}, {Fd: int32(terminalFD(wakeR)), Events: unix.POLLIN}}
+		for {
+			if _, err := unix.Poll(fds, -1); err == unix.EINTR {
+				continue
+			} else if fds[1].Revents != 0 {
+				return // Normal completion joins the watcher without canceling.
+			} else if err != nil || fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+				cancel()
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	var finishErr error
+	return func() error {
+		once.Do(func() {
+			finishErr = wakeW.Close()
+			<-done
+			finishErr = errors.Join(finishErr, wakeR.Close())
+		})
+		return finishErr
+	}, nil
 }
 
 func openTerminal() (*os.File, *os.File, error) {
