@@ -18,6 +18,9 @@
 !bridge/
 !bridge/claude/
 !bridge/claude/bridge.mjs
+!bridge/claude/isolation.mjs
+!bridge/claude/broker-stream.mjs
+!bridge/claude/native-effort.mjs
 !bridge/claude/package.json
 !bridge/claude/package-lock.json
 !images/
