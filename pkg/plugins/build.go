@@ -370,6 +370,12 @@ func writeDistributionUsing(output string, files map[string]file, disk authorIO)
 	if err := reserveBuildDirectory(output, &created); err != nil {
 		return err
 	}
+	// Resolve with filesystem semantics before Join can clean a symlink/.. pair.
+	var err error
+	output, err = filepath.EvalSymlinks(output)
+	if err != nil {
+		return err
+	}
 	paths := buildPaths(files)
 	regular := make(map[string]file)
 	// Precreate every owned directory with usable owner permissions, independent
@@ -498,13 +504,19 @@ func reserveBuildDirectory(name string, created *[]createdPath) error {
 	return permitBuildDirectory(name, info)
 }
 
-const bootstrapEntrypoint = `#!/usr/bin/env python3
-"""Use only the bootstrap shipped beside this entrypoint."""
+const bootstrapEntrypoint = `#!/usr/bin/env -S python3 -I -S -B
 import sys
+if not sys.flags.isolated or not sys.flags.no_site:
+    sys.exit("Invoke this launcher directly, or with Python -I -S -B.")
 sys.dont_write_bytecode = True
+import importlib.util
 from pathlib import Path
-from engine_bootstrap import main
-sys.exit(main(Path(__file__).resolve().parents[1]))
+root = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("engine_bootstrap", root / "scripts/engine_bootstrap.py")
+bootstrap = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = bootstrap
+spec.loader.exec_module(bootstrap)
+sys.exit(bootstrap.main(root))
 `
 
 const dispatcherBootstrapEntrypoint = `#!/usr/bin/env -S python3 -I -S -B

@@ -24,10 +24,12 @@ func TestDispatcherRuntimeRetainedIsolatedClosure(t *testing.T) {
 		t.Fatal("deterministic dispatcher controls require Python 3.11+", err)
 	}
 	root, _ := dispatcherFixture(t)
-	put(t, root, "host/main.py", `import json, sys
+	put(t, root, "host/main.py", `import json, os, subprocess, sys
 from lib.helper import stage
 def dispatch(context, engine):
     print("developer diagnostic")
+    os.write(1, b"descriptor diagnostic\n")
+    subprocess.run([sys.executable, "-I", "-S", "-B", "-c", "print('subprocess diagnostic')"], check=True)
     assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
     assert context["module_root"] == "host"
     assert context["request"]["value"] == "original"
@@ -84,7 +86,7 @@ def dispatch(context, engine):
 	if err != nil || string(result) != `{"stage":"retained","data":{"mode":"review"}}` {
 		t.Fatalf("retained isolated execution: %s, %v, %s", result, err, &diagnostic)
 	}
-	if !strings.Contains(diagnostic.String(), "developer diagnostic") {
+	if !strings.Contains(diagnostic.String(), "developer diagnostic") || !strings.Contains(diagnostic.String(), "descriptor diagnostic") || !strings.Contains(diagnostic.String(), "subprocess diagnostic") {
 		t.Fatal("developer stdout was not separated from protocol")
 	}
 	if err = filepath.WalkDir(root, func(name string, _ fs.DirEntry, err error) error {
@@ -261,8 +263,10 @@ func TestDispatcherRuntimeClosedFramesAndNoAutomaticRetry(t *testing.T) {
 				} else if control == "post-completion frame" {
 					frame = "{\"kind\":\"result\",\"result\":null}\n{\"kind\":\"result\",\"result\":null}"
 				}
+				// Inject into the reserved protocol descriptor deliberately; fd 1
+				// now carries only diagnostics, including subprocess output.
 				quoted, _ := json.Marshal(frame + "\n")
-				body = fmt.Sprintf("import os\ndef dispatch(context, engine):\n    os.write(1, %s.encode())\n", quoted)
+				body = fmt.Sprintf("import os\ndef dispatch(context, engine):\n    os.write(engine._call.__func__.__globals__['wire_out'].fileno(), %s.encode())\n", quoted)
 			case "no completion":
 				body = "import os\ndef dispatch(context, engine):\n    os._exit(0)\n"
 			case "interrupted":

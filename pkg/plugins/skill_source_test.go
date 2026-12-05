@@ -109,3 +109,53 @@ func TestSkillPackageRejectsInvalidUTF8Instructions(t *testing.T) {
 		t.Fatal("unrepresentable captured package instruction admitted", source, err)
 	}
 }
+
+func TestSkillPackageRebasesCustomLayoutAndResources(t *testing.T) {
+	for _, directory := range []string{"authoring/skill", "."} {
+		t.Run(directory, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "package")
+			if err := Init(root, "demo", "0.2.2", ""); err != nil {
+				t.Fatal(err)
+			}
+			original := filepath.Join(root, "skills/demo/SKILL.md")
+			entry := filepath.ToSlash(filepath.Join(directory, "SKILL.md"))
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, entry)), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(original, filepath.Join(root, entry)); err != nil {
+				t.Fatal(err)
+			}
+			descriptor := filepath.Join(root, "plugin.yaml")
+			data, err := os.ReadFile(descriptor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resource := filepath.ToSlash(filepath.Join(directory, "assets"))
+			data = []byte(strings.ReplaceAll(string(data), "skills/demo/SKILL.md", entry) + "\nresources: [" + resource + "]\n")
+			if err = os.WriteFile(descriptor, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			put(t, root, resource+"/retained.txt", "retained resource")
+			captured, err := Capture(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err := ResolveSkillPackage(t.Context(), workflows.SkillPackageReference{Root: root, Digest: captured.Digest(), Skill: "demo"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if source.Entry != "skills/demo/SKILL.md" || source.SourceDigest != captured.Digest() {
+				t.Fatal(source)
+			}
+			found := false
+			for _, file := range source.Entries {
+				if file.Path == "skills/demo/assets/retained.txt" && string(file.Data) == "retained resource" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("custom skill resource was not retained under canonical path", source)
+			}
+		})
+	}
+}

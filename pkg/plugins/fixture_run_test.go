@@ -730,3 +730,78 @@ cases:
 		t.Fatal("fixture read provider credentials")
 	}
 }
+
+func TestPluginFixtureRepairUsesFreshSessionWithoutReplacingWorker(t *testing.T) {
+	ports := newFixturePorts([]FixtureOperation{{Uses: "agent/run", Call: 1}, {Uses: "agent/run", Call: 2}, {Uses: "agent/run", Call: 3}})
+	runner := &fixtureNative{ports: ports, config: fixtureConfig("claude-sdk")}
+	request := workflows.SessionRequest{AgentRequest: workflows.AgentRequest{ParentWorkerID: "worker"}}
+	emit := func(workflows.ProviderEvent) {}
+	first, err := runner.RunTurn(t.Context(), request, emit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.RepairOnly = true
+	repair, err := runner.RunTurn(t.Context(), request, emit)
+	if err != nil || repair.SessionID == "" || repair.SessionID == first.SessionID {
+		t.Fatal("repair reused retained context", repair, err)
+	}
+	request.RepairOnly = false
+	request.SessionID = first.SessionID
+	resumed, err := runner.RunTurn(t.Context(), request, emit)
+	if err != nil || resumed.SessionID != first.SessionID {
+		t.Fatal("repair replaced original retained session", resumed, err)
+	}
+	if ports.count() != 3 || len(ports.sessions) != 1 || ports.finish() != nil {
+		t.Fatal("repair did not consume exactly one isolated turn", ports)
+	}
+}
+
+func TestPluginFixtureOrdinaryBoundaryNumbersCannotRound(t *testing.T) {
+	valid := `schema-version: 1
+cases:
+  - name: precision
+    skill: sample
+    inputs: {task: work}
+    actions: {publish: read_only}
+    operations:
+      - {uses: action/publish, phase: bindings, result: {}}
+      - {uses: action/publish, result: {}, evidence: {proof: value}, receipt: {id: value}}
+    controls:
+      - {action: answer, step: approval, value: {approved: true}}
+    expect: {state: succeeded, invocation-count: 1, outputs: {result: done}}
+`
+	for _, number := range []string{"18446744073709551617", "-9223372036854775809", "0.123456789012345678901"} {
+		for _, replacement := range [][2]string{{"task: work", "task: {nested: [" + number + "]}"}, {"result: {}", "result: {nested: [" + number + "]}"}, {"proof: value", "proof: {nested: [" + number + "]}"}, {"id: value", "id: {nested: [" + number + "]}"}, {"approved: true", "approved: {nested: [" + number + "]}"}, {"result: done", "result: {nested: [" + number + "]}"}} {
+			t.Run(number+"/"+replacement[0], func(t *testing.T) {
+				report := Test(t.Context(), fixtureProject(t, "", strings.Replace(valid, replacement[0], replacement[1], 1)))
+				if report.Passed || len(report.Cases) != 0 || len(report.Diagnostics) != 1 || report.Diagnostics[0].Code != "fixture.invalid" || !strings.Contains(report.Diagnostics[0].Reason, "changes value") {
+					t.Fatal("rounded authored boundary reached execution", report)
+				}
+			})
+		}
+	}
+}
+
+func TestPluginFixtureClaudeOutputRepairCompletes(t *testing.T) {
+	workflow := `jobs:
+  main:
+    steps:
+      - uses: agent/run
+        with:
+          agent: agents/task.yaml
+          prompt: work
+          output: {format: json, repair-attempts: 1, schema: {type: object, properties: {ok: {type: boolean}}, required: [ok], additionalProperties: false}}
+`
+	fixtures := `schema-version: 1
+cases:
+  - name: output-repair
+    skill: sample
+    runtime: claude-sdk
+    inputs: {task: work}
+    operations:
+      - {uses: agent/run, call: 1, result: {text: invalid}}
+      - {uses: agent/run, call: 2, result: {text: '{"ok":true}'}}
+    expect: {state: succeeded, invocation-count: 2, sessions: 1}
+`
+	fixtureReport(t, fixtureProject(t, workflow, fixtures))
+}

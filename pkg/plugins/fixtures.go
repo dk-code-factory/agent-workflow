@@ -183,6 +183,13 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 		if test.Kind != yaml.MappingNode {
 			return fmt.Errorf("cases[%d] requires a fixture case mapping", i)
 		}
+		for name, node := range map[string]*yaml.Node{"inputs": field(test, "inputs"), "expect.outputs": field(field(test, "expect"), "outputs")} {
+			if node != nil {
+				if err := fixtureJSONNode(node); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+			}
+		}
 		if secrets := field(test, "secrets"); secrets != nil {
 			if secrets.Kind != yaml.MappingNode {
 				return fmt.Errorf("cases[%d].secrets requires a mapping of nonempty YAML strings", i)
@@ -214,6 +221,16 @@ func fixtureSchemaNodes(document *yaml.Node) (err error) {
 				}
 				if err := integer(field(entry, group.number), fmt.Sprintf("cases[%d].%s[%d].%s", i, group.name, j, group.number)); err != nil {
 					return err
+				}
+				for _, name := range []string{"result", "evidence", "receipt", "value"} {
+					if group.name == "operations" && name == "value" || group.name == "controls" && name != "value" {
+						continue
+					}
+					if node := field(entry, name); node != nil {
+						if err := fixtureJSONNode(node); err != nil {
+							return fmt.Errorf("cases[%d].%s[%d].%s: %w", i, group.name, j, name, err)
+						}
+					}
 				}
 				if group.name == "operations" {
 					if err := fixtureChildEventNodes(field(entry, "skill-child-events")); err != nil {

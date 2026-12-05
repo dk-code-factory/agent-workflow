@@ -4,12 +4,16 @@ import hashlib
 import importlib.abc
 import importlib.util
 import json
+import os
 import sys
 import types
 
 LIMIT = 1 << 20
-wire_in, wire_out = sys.stdin, sys.stdout
-# Developer prints must not become protocol frames.
+wire_in = sys.stdin
+# Reserve a noninheritable protocol descriptor before redirecting OS stdout.
+# Developer subprocesses and direct descriptor writes are diagnostics too.
+wire_out = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 sys.stdout = sys.stderr
 
 

@@ -32,6 +32,10 @@ func ResolveSkillPackage(ctx context.Context, ref workflows.SkillPackageReferenc
 	}
 	var entries []workflows.AssetInput
 	prefix := path.Dir(selected.Path) + "/"
+	if path.Dir(selected.Path) == "." {
+		prefix = ""
+	}
+	canonical := "skills/" + selected.Name + "/"
 	for _, resource := range captured.Descriptor().Resources {
 		resource = path.Clean(strings.TrimPrefix(resource, "./"))
 		if resource != path.Dir(selected.Path) && !strings.HasPrefix(resource, prefix) {
@@ -49,7 +53,7 @@ func ResolveSkillPackage(ctx context.Context, ref workflows.SkillPackageReferenc
 			return nil, fmt.Errorf("selected skill directory contains another SKILL.md")
 		}
 		file := captured.files[entry.Path]
-		entries = append(entries, workflows.AssetInput{Path: entry.Path, Mode: file.mode, Data: append([]byte(nil), file.data...)})
+		entries = append(entries, workflows.AssetInput{Path: canonical + strings.TrimPrefix(entry.Path, prefix), Mode: file.mode, Data: append([]byte(nil), file.data...)})
 	}
-	return workflows.NewSkillSource(selected.Name, selected.Path, captured.Digest(), entries)
+	return workflows.NewSkillSource(selected.Name, canonical+"SKILL.md", captured.Digest(), entries)
 }
