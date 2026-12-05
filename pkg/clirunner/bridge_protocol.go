@@ -102,6 +102,7 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 	})
 	defer negotiationTimer.Stop()
 	started := false
+	var modelObservation map[string]any
 	terminal := false
 	total := 0
 	for scanner.Scan() {
@@ -142,6 +143,9 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 		if high && len(frame.SessionID) > 256 {
 			return result, fmt.Errorf("%w: native effort session exceeds bound", workflows.ErrActionIntegrity)
 		}
+		if frame.Type == "provider_model_observation" && (result.SessionID == "" || frame.SessionID != result.SessionID || expectedSession != "" && frame.SessionID != expectedSession) {
+			return result, fmt.Errorf("provider model observation lacks original session identity")
+		}
 		if frame.SessionID != "" {
 			if high && expectedSession != "" && frame.SessionID != expectedSession {
 				return result, fmt.Errorf("%w: native effort replaced requested session", workflows.ErrActionIntegrity)
@@ -161,6 +165,23 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 			return result, fmt.Errorf("%w: native effort effect lacks original session", workflows.ErrActionIntegrity)
 		}
 		switch frame.Type {
+		case "provider_model_observation":
+			if modelObservation != nil || result.ProviderVersion != "claude-agent-sdk@"+ClaudeSDKVersion || len(scanner.Bytes()) > 2048 || len(frame.Data) != 6 || frame.Data["version"] != float64(1) || frame.Data["provider"] != "claude-sdk" || frame.Data["scope"] != "last_parent_response" || frame.Data["source"] != "sdk.assistant.message.model" {
+				return result, fmt.Errorf("invalid provider model observation")
+			}
+			var envelope map[string]json.RawMessage
+			if json.Unmarshal(scanner.Bytes(), &envelope) != nil || len(envelope) != 4 {
+				return result, fmt.Errorf("provider model observation envelope changed")
+			}
+			model, modelOK := frame.Data["model"].(string)
+			response, responseOK := frame.Data["response_id"].(string)
+			if !modelOK || !responseOK || !providerModelLiteral(model, 512) || !providerModelLiteral(response, 256) || !providerModelLiteral(frame.SessionID, 256) {
+				return result, fmt.Errorf("invalid provider model observation literal")
+			}
+			modelObservation = map[string]any{"version": 1, "provider": "claude-sdk", "scope": "last_parent_response", "source": "sdk.assistant.message.model", "model": model, "response_id": response, "session_id": frame.SessionID, "provider_version": result.ProviderVersion}
+			if raw, err := json.Marshal(modelObservation); err != nil || len(raw) > 2048 {
+				return result, fmt.Errorf("provider model observation exceeds bound")
+			}
 		case "native_effort_ready", "native_effort_stop":
 			if !high || len(frame.Data) != 4 || frame.Data["profile"] != effort["profile"] || frame.Data["model"] != effort["model"] || frame.Data["requested"] != "high" || frame.Data["applied"] != "high" {
 				return result, fmt.Errorf("%w: native effort observation changed", workflows.ErrActionIntegrity)
@@ -481,6 +502,14 @@ func bridgeTurnControlled(ctx context.Context, reader io.Reader, writer *bridgeW
 					result.Outputs["usage"] = partial["usage"]
 					result.Outputs["usage_incomplete"] = true
 				}
+			}
+			// Arbitrary terminal output cannot supply this private protocol metadata.
+			delete(result.Outputs, "provider_model_observation")
+			if modelObservation != nil {
+				if result.Outputs == nil {
+					result.Outputs = map[string]any{}
+				}
+				result.Outputs["provider_model_observation"] = modelObservation
 			}
 			if failed {
 				if effortTerminal {

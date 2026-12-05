@@ -77,6 +77,7 @@ func TestCodexSessionFakeAppServer(t *testing.T) {
 		scanner := bufio.NewScanner(os.Stdin)
 		encoder := json.NewEncoder(os.Stdout)
 		disabled := map[string]bool{}
+		turnID := "turn-1"
 		for scanner.Scan() {
 			var frame struct {
 				ID     int            `json:"id"`
@@ -146,35 +147,52 @@ func TestCodexSessionFakeAppServer(t *testing.T) {
 				if frame.Params["approvalPolicy"] != "never" {
 					os.Exit(3)
 				}
-				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"thread": map[string]string{"id": "thread-1"}}})
+				thread := map[string]any{"thread": map[string]string{"id": "thread-1"}}
+				if mode := os.Getenv("AGENT_WORKFLOW_FAKE_MODEL"); mode != "" {
+					if frame.Params["model"] != "alias-request" {
+						os.Exit(9)
+					}
+					if frame.Method == "thread/resume" {
+						turnID = "turn-2"
+					}
+					values := map[string]any{"valid": "resolved-provider-model", "null": nil, "number": 1, "empty": "", "long": strings.Repeat("x", 513), "control": "bad\u0085model", "space": "bad model"}
+					if mode != "absent" {
+						thread["model"] = values[mode]
+					}
+					thread["modelProvider"] = "fixture-provider"
+					if mode == "foreign" {
+						thread["thread"] = map[string]string{"id": "foreign-thread"}
+					}
+				}
+				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": thread})
 			case "turn/start":
 				if os.Getenv("AGENT_WORKFLOW_FAKE_APP_SERVER_NATIVE_SETTINGS") == "1" {
 					if frame.Params["effort"] != "high" || !strings.Contains(fmt.Sprint(frame.Params["input"]), "9007199254740993") {
 						os.Exit(5)
 					}
 				}
-				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"turn": map[string]string{"id": "turn-1"}}})
+				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"turn": map[string]string{"id": turnID}}})
 				if os.Getenv("AGENT_WORKFLOW_FAKE_APP_SERVER_INTERRUPT") != "" {
-					_ = encoder.Encode(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": "turn-1"}}})
+					_ = encoder.Encode(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": turnID}}})
 					_ = encoder.Encode(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": "thread-1", "tokenUsage": map[string]any{"total": map[string]int{"inputTokens": 10, "outputTokens": 2}}}})
 					continue
 				}
 				_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "background-thread", "turn": map[string]string{"id": "background-turn", "status": "completed"}}})
 				_ = encoder.Encode(map[string]any{"method": "future/event", "params": map[string]any{}})
-				_ = encoder.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "thread-1", "turnId": "turn-1", "item": map[string]string{"type": "agentMessage", "text": "done"}}})
+				_ = encoder.Encode(map[string]any{"method": "item/completed", "params": map[string]any{"threadId": "thread-1", "turnId": turnID, "item": map[string]string{"type": "agentMessage", "text": "done"}}})
 				if failure := os.Getenv("AGENT_WORKFLOW_FAKE_APP_SERVER_FAILURE"); failure != "" {
 					message := "ordinary provider rejection"
 					if failure == "authentication" {
 						message = "401 invalid OAuth token"
 					}
-					_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": "turn-1", "status": "failed", "error": map[string]string{"message": message}}}})
+					_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": turnID, "status": "failed", "error": map[string]string{"message": message}}}})
 					continue
 				}
-				_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": "turn-1", "status": "completed"}}})
+				_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "completed"}}})
 			case "turn/interrupt":
 				_ = os.WriteFile("interrupt-observed", []byte("yes"), 0600)
 				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{}})
-				_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": "turn-1", "status": "interrupted"}}})
+				_ = encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "thread-1", "turn": map[string]string{"id": turnID, "status": "interrupted"}}})
 			default:
 				if frame.ID != 0 {
 					_ = encoder.Encode(map[string]any{"id": frame.ID, "error": map[string]any{"code": -32601, "message": "unsupported fixture method"}})
@@ -443,5 +461,153 @@ func TestNativeSessionRejectsDifferentAdmittedRuntimeRole(t *testing.T) {
 	_, err := runner.RunTurn(context.Background(), workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "other", Definition: &workflows.AgentDefinition{Name: "fixture"}}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "runtime role binding changed") {
 		t.Fatalf("misbound native request accepted: %v", err)
+	}
+}
+
+// SAME expected-success precursor: actual original runner, supervised fake app-server.
+func TestCodexProviderModelObservation(t *testing.T) {
+	for _, mode := range []string{"valid", "absent", "null", "number", "empty", "long", "control", "space", "foreign"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := filepath.Join(root, "fake-codex")
+			script := "#!/bin/sh\nexport AGENT_WORKFLOW_FAKE_APP_SERVER=1 AGENT_WORKFLOW_FAKE_MODEL=" + mode + "\nexec '" + strings.ReplaceAll(self, "'", "'\\''") + "' -test.run=^TestCodexSessionFakeAppServer$\n"
+			if err = os.WriteFile(fake, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			auth := filepath.Join(root, "provider-auth.json")
+			if err = os.WriteFile(auth, []byte(`{"tokens":{"access_token":"FAKE_NATIVE_ACCESS_TOKEN","account_id":"fixture-account"}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			runner := &Runner{Workspace: root, Config: Config{Agents: map[string]Agent{"a": {Provider: "codex-app-server", Command: fake, Model: "alias-request", Authentication: Authentication{Mode: "native", CredentialFile: auth}}}}}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			sessions := []string{"", "thread-1"}
+			if mode == "foreign" {
+				sessions = []string{"thread-1"}
+			}
+			for i, session := range sessions {
+				result, err := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "a", Prompt: "model observation fixture"}, SessionID: session}, nil)
+				if mode == "foreign" && session != "" {
+					if err == nil {
+						t.Fatal("foreign resume accepted")
+					}
+					continue
+				}
+				if err != nil || result.Status != workflows.RunStatusSucceeded || result.Outputs["text"] != "done" {
+					t.Fatalf("original turn failed: %+v %v", result, err)
+				}
+				if mode != "valid" {
+					if _, ok := result.Outputs["provider_model_observation"]; ok {
+						t.Fatal("invalid/absent model invented observation", mode)
+					}
+					continue
+				}
+				source, turn := "thread/start.model", "turn-1"
+				if i == 1 {
+					source, turn = "thread/resume.model", "turn-2"
+				}
+				assertProviderModelObservation(t, result.Outputs["provider_model_observation"], map[string]any{"version": 1, "provider": "codex-app-server", "scope": "thread_configuration", "source": source, "model": "resolved-provider-model", "provider_version": "codex_cli_rs/0.172.0 (fixture)", "session_id": "thread-1", "turn_id": turn})
+			}
+		})
+	}
+}
+
+func assertProviderModelObservation(t *testing.T, actual any, expected map[string]any) {
+	t.Helper()
+	got, err := json.Marshal(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(expected)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("actual provider model observation differs: got %s want %s", got, want)
+	}
+}
+
+func TestBridgeProviderModelObservation(t *testing.T) {
+	valid := map[string]any{"version": 1, "provider": "claude-sdk", "scope": "last_parent_response", "source": "sdk.assistant.message.model", "model": "response-model", "response_id": "msg-1"}
+	for _, mode := range []string{"valid", "absent", "spoof", "duplicate", "foreign", "requested-session", "source", "provider", "scope", "version", "bool-version", "extra", "empty", "long", "control", "id", "before-session", "after-terminal"} {
+		t.Run(mode, func(t *testing.T) {
+			data := map[string]any{}
+			for k, v := range valid {
+				data[k] = v
+			}
+			session := "s"
+			input := map[string]any{}
+			switch mode {
+			case "foreign":
+				session = "foreign"
+			case "requested-session":
+				input["session_id"] = "foreign"
+			case "source":
+				data["source"] = "request.model"
+			case "provider":
+				data["provider"] = "codex-app-server"
+			case "scope":
+				data["scope"] = "all_responses"
+			case "version":
+				data["version"] = 2
+			case "bool-version":
+				data["version"] = true
+			case "extra":
+				data["extra"] = false
+			case "empty":
+				data["model"] = ""
+			case "long":
+				data["model"] = strings.Repeat("x", 513)
+			case "control":
+				data["model"] = "bad\u0085model"
+			case "id":
+				data["response_id"] = ""
+			}
+			var frames, control bytes.Buffer
+			enc := json.NewEncoder(&frames)
+			_ = enc.Encode(map[string]any{"version": 2, "type": "hello", "provider_version": "claude-agent-sdk@" + ClaudeSDKVersion})
+			if mode != "before-session" {
+				_ = enc.Encode(map[string]any{"version": 2, "type": "session", "session_id": "s"})
+			}
+			observation := map[string]any{"version": 2, "type": "provider_model_observation", "session_id": session, "data": data}
+			if mode != "absent" && mode != "spoof" && mode != "after-terminal" {
+				_ = enc.Encode(observation)
+			}
+			if mode == "duplicate" {
+				_ = enc.Encode(observation)
+			}
+			_ = enc.Encode(map[string]any{"version": 2, "type": "result", "session_id": "s", "status": "succeeded", "outputs": map[string]any{"text": "done", "provider_model_observation": map[string]any{"model": "forged-terminal"}}})
+			if mode == "after-terminal" {
+				_ = enc.Encode(observation)
+			}
+			stopped := 0
+			result, err := bridgeTurn(context.Background(), &frames, &bridgeWriter{writer: &control}, input, nil, nil, func() { stopped++ })
+			if stopped != 1 {
+				t.Fatal("original cleanup not called", stopped)
+			}
+			if mode != "valid" && mode != "absent" && mode != "spoof" {
+				if err == nil {
+					t.Fatal("invalid metadata accepted", mode)
+				}
+				return
+			}
+			if err != nil || result.Status != workflows.RunStatusSucceeded || result.Outputs["text"] != "done" {
+				t.Fatal(result, err)
+			}
+			if mode != "valid" {
+				if _, ok := result.Outputs["provider_model_observation"]; ok {
+					t.Fatal("terminal invented evidence")
+				}
+				return
+			}
+			expected := map[string]any{}
+			for k, v := range valid {
+				expected[k] = v
+			}
+			expected["session_id"] = "s"
+			expected["provider_version"] = "claude-agent-sdk@" + ClaudeSDKVersion
+			assertProviderModelObservation(t, result.Outputs["provider_model_observation"], expected)
+		})
 	}
 }

@@ -1,9 +1,11 @@
 package clirunner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,12 +22,17 @@ import (
 // Uses the actual pinned SDK against a local fake Messages API. No upstream
 // credentials or model calls are involved. CI enables this after npm ci.
 func TestSDKBridgeAgainstFakeGateway(t *testing.T) {
-	t.Run("conversation", testSDKBridgeAgainstFakeGateway)
+	t.Run("conversation", func(t *testing.T) { testSDKBridgeAgainstFakeGateway(t) })
 	t.Run("repair", testSDKRepairAgainstFakeGateway)
 	t.Run("compaction", testSDKCompactionCeilingAgainstFakeGateway)
 }
 
-func testSDKBridgeAgainstFakeGateway(t *testing.T) {
+func TestSDKProviderModelObservationAgainstFakeGateway(t *testing.T) {
+	testSDKBridgeAgainstFakeGateway(t, true)
+}
+
+func testSDKBridgeAgainstFakeGateway(t *testing.T, observation ...bool) {
+	observeModel := len(observation) == 1 && observation[0]
 	if os.Getenv("AGENT_WORKFLOW_SDK_TEST") != "1" {
 		t.Skip("enable after npm ci --prefix bridge/claude")
 	}
@@ -120,6 +127,12 @@ func testSDKBridgeAgainstFakeGateway(t *testing.T) {
 			rejectedSkill.Store(true)
 		}
 		model, _ := payload["model"].(string)
+		if observeModel {
+			if model != "claude-sonnet-4-6" {
+				t.Error("requested model changed", model)
+			}
+			model = "claude-resolved-response-fixture"
+		}
 		message := map[string]any{"id": "msg_fixture", "type": "message", "role": "assistant", "model": model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 16, "output_tokens": 0}}
 		if stream, _ := payload["stream"].(bool); !stream {
 			message["content"] = []any{map[string]string{"type": "text", "text": reply}}
@@ -171,6 +184,13 @@ func testSDKBridgeAgainstFakeGateway(t *testing.T) {
 	if !isolatedInit || result.Status != workflows.RunStatusSucceeded || result.Outputs["text"] != "SDK_OK" || result.SessionID == "" || messages.Load() != 1 {
 		t.Fatalf("bridge contract failed: %+v requests=%d", result, messages.Load())
 	}
+	if observeModel {
+		assertProviderModelObservation(t, result.Outputs["provider_model_observation"], map[string]any{"version": 1, "provider": "claude-sdk", "scope": "last_parent_response", "source": "sdk.assistant.message.model", "model": "claude-resolved-response-fixture", "response_id": "msg_fixture", "provider_version": "claude-agent-sdk@" + ClaudeSDKVersion, "session_id": result.SessionID})
+		if _, err = os.Stat(filepath.Join(root, "NATIVE_HOOK_RAN")); !os.IsNotExist(err) {
+			t.Fatal("native hook executed")
+		}
+		return
+	}
 	resumed, err := runner.RunTurn(ctx, workflows.SessionRequest{AgentRequest: workflows.AgentRequest{AgentID: "reviewer", Prompt: "Reply SDK_OK again"}, SessionID: result.SessionID}, nil)
 	if err != nil || resumed.SessionID != result.SessionID || resumed.Outputs["text"] != "SDK_OK" || messages.Load() != 2 {
 		t.Fatalf("SDK resume failed: %+v %v requests=%d", resumed, err, messages.Load())
@@ -191,5 +211,121 @@ func testSDKBridgeAgainstFakeGateway(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(root, "NATIVE_HOOK_RAN")); !os.IsNotExist(err) {
 		t.Fatal("native hook executed")
+	}
+}
+
+// Scripted SDK envelopes exercise the unchanged selected local and one-read-child
+// bridge paths; this does not execute or qualify a native child/provider.
+func TestSDKProviderModelObservationScriptedParents(t *testing.T) {
+	for _, profile := range []string{"local", "child"} {
+		for _, mode := range []string{"valid", "conflict", "last", "absent", "error", "foreign", "synthetic"} {
+			t.Run(profile+"/"+mode, func(t *testing.T) {
+				root := t.TempDir()
+				for _, name := range []string{"bridge.mjs", "isolation.mjs", "broker-stream.mjs", "native-effort.mjs"} {
+					b, err := os.ReadFile(filepath.Join("../../bridge/claude", name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = os.WriteFile(filepath.Join(root, name), b, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				sdk := `export const tool=()=>{};export const createSdkMcpServer=()=>{};
+export function query({options}) {return {
+ initializationResult:async()=>({claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}),interrupt:async()=>{},close(){},
+ async *[Symbol.asyncIterator]() {
+  const session_id='original-session',child=process.env.MODEL_PROFILE==='child',mode=process.env.MODEL_CASE;
+  const invoke=input=>options.hooks.PreToolUse[0].hooks[0]({...input,session_id,effort:{level:'high'}});
+  const post=tool_use_id=>options.hooks.PostToolUse[0].hooks[0]({tool_use_id});
+  yield {type:'system',subtype:'init',session_id,model:'initialization-model',plugins:[{name:'aw-probe',path:options.plugins[0].path}],skills:['aw-probe:probe'],tools:child?['Skill','Read','Task']:['Skill']};
+  await invoke({tool_name:'Skill',tool_use_id:'skill',tool_input:{skill:'aw-probe:probe',args:'exact'}});
+  yield {type:'user',session_id,message:{content:[{type:'tool_result',tool_use_id:'skill'}]},tool_use_result:{success:true,commandName:'aw-probe:probe'}};await post('skill');
+  const args={subagent_type:'aw-child-review',description:'Admitted review',prompt:'Review.',run_in_background:false};
+  const parent={type:'assistant',session_id,parent_tool_use_id:null,message:{id:'msg-parent',model:'actual-parent-model',content:child?[{type:'tool_use',id:'child-call',name:'Agent',input:args}]:[{type:'text',text:'parent'}]}};
+  if(mode!=='absent') {yield parent;yield parent;}
+  if(child && mode!=='absent') {
+   await invoke({tool_name:'Agent',tool_use_id:'child-call',tool_input:args});
+   yield {type:'assistant',session_id,parent_tool_use_id:'child-call',message:{id:'msg-parent',model:'child-model',content:[{type:'text',text:'child'}]}};await post('child-call');
+  }
+  if(mode==='conflict')yield {...parent,message:{...parent.message,model:'conflicting-model',content:[{type:'text',text:'conflict'}]}};
+  if(mode==='last')yield {...parent,message:{...parent.message,id:'msg-last',model:'actual-last-model',content:[{type:'text',text:'last'}]}};
+  if(mode==='error')yield {...parent,error:'api_error'};
+  if(mode==='foreign')yield {...parent,session_id:'foreign-session'};
+  if(mode==='synthetic')throw Error('SCRIPTED missing original terminal');
+  yield {type:'result',session_id,subtype:'success',is_error:false,result:'done',usage:{input_tokens:1,output_tokens:1},modelUsage:{'usage-only-model':{inputTokens:1}}};
+ }
+};}`
+				for name, raw := range map[string]string{
+					"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.332"}`,
+					"node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs":      sdk,
+					"node_modules/zod/package.json":                            `{"type":"module","exports":"./index.mjs"}`,
+					"node_modules/zod/index.mjs":                               `export const z={};`,
+				} {
+					file := filepath.Join(root, name)
+					if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "bridge.mjs"))
+				cmd.Dir = root
+				cmd.Env = append(providerEnvironment(""), "HOME="+root, "MODEL_PROFILE="+profile, "MODEL_CASE="+mode)
+				stdin, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer stdin.Close()
+				stdout, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var raw, diagnostic bytes.Buffer
+				cmd.Stderr = &diagnostic
+				if err = cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				skill := map[string]any{"profile": "claude-sdk@0.3.332/local-skill-v1", "name": "probe", "qualified": "aw-probe:probe", "root": root, "arguments": "exact"}
+				tools := []string{"Skill"}
+				if profile == "child" {
+					skill["profile"] = claudeSkillChildProfile
+					tools = []string{"Read", "Skill", "Agent"}
+					skill["child"] = map[string]any{"name": "review", "type": "aw-child-review", "model": "claude-sonnet-4-6", "effort": "high", "max_turns": 2, "max_calls": 1, "background": false, "prompt": "Review.", "description": "Admitted review", "resources": []string{filepath.Join(root, "reference.txt")}}
+				}
+				permits := 0
+				result, protocolErr := bridgeTurn(ctx, io.TeeReader(stdout, &raw), &bridgeWriter{writer: stdin}, map[string]any{"workspace": root, "model": "claude-sonnet-4-6", "tools": tools, "skill": skill}, nil, nil, func() { _ = cmd.Process.Kill() }, func(context.Context, workflows.SkillChildObservation) error { permits++; return nil })
+				_ = stdin.Close()
+				exitErr := cmd.Wait()
+				if ctx.Err() != nil {
+					t.Fatal("script exceeded original bound", diagnostic.String())
+				}
+				if profile == "child" && mode != "absent" && permits != 1 {
+					t.Fatal("original child authorization changed", permits)
+				}
+				if mode == "foreign" || mode == "synthetic" || mode == "error" {
+					if protocolErr == nil || result.Outputs["provider_model_observation"] != nil {
+						t.Fatal("failed original stream invented evidence", result, protocolErr)
+					}
+					return
+				}
+				if protocolErr != nil || exitErr != nil || result.Outputs["text"] != "done" {
+					t.Fatal(result, protocolErr, exitErr, diagnostic.String(), raw.String())
+				}
+				if mode == "absent" || mode == "conflict" {
+					if result.Outputs["provider_model_observation"] != nil {
+						t.Fatal("invalid/absent parent evidence invented")
+					}
+					return
+				}
+				id, model := "msg-parent", "actual-parent-model"
+				if mode == "last" {
+					id, model = "msg-last", "actual-last-model"
+				}
+				assertProviderModelObservation(t, result.Outputs["provider_model_observation"], map[string]any{"version": 1, "provider": "claude-sdk", "scope": "last_parent_response", "source": "sdk.assistant.message.model", "model": model, "response_id": id, "provider_version": "claude-agent-sdk@" + ClaudeSDKVersion, "session_id": "original-session"})
+			})
+		}
 	}
 }
