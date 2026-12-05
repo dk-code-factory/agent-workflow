@@ -23,6 +23,16 @@ func InspectComponentControls(ctx context.Context, request PlanAdmissionRequest,
 // InspectNativePlanComponentControls reads only the caller's verified retained
 // capture. Unlike the public cold RPC it accepts no package paths or provenance.
 func (r *Runner) InspectNativePlanComponentControls(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, selected workflows.HelperComponentSelection) (*workflows.NativeComponentControls, error) {
+	return r.inspectNativePlanComponentControls(ctx, source, raw, selected, false)
+}
+
+// InspectNativePlanSelectedComponentControls admits no caller source mapping.
+// The original verified capture supplies every selected-skill source.
+func (r *Runner) InspectNativePlanSelectedComponentControls(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, selected workflows.HelperComponentSelection) (*workflows.NativeComponentControls, error) {
+	return r.inspectNativePlanComponentControls(ctx, source, raw, selected, true)
+}
+
+func (r *Runner) inspectNativePlanComponentControls(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, selected workflows.HelperComponentSelection, selectedSkills bool) (*workflows.NativeComponentControls, error) {
 	capture, err := restorePlanVerification(ctx, source, raw)
 	if err != nil {
 		return nil, planVerificationError(err)
@@ -47,11 +57,42 @@ func (r *Runner) InspectNativePlanComponentControls(ctx context.Context, source 
 			return nil, parseErr
 		}
 		job := workflow.Jobs[selected.Job]
-		if selected.Step > 0 && selected.Step <= len(job.Steps) && job.Steps[selected.Step-1].With["skill"] != nil {
+		if !selectedSkills && selected.Step > 0 && selected.Step <= len(job.Steps) && job.Steps[selected.Step-1].With["skill"] != nil {
 			return nil, fmt.Errorf("helper_component_skills_unsupported")
 		}
 	}
 	component := workflows.NativeComponentSelection{Workflow: selected.Workflow, Job: selected.Job, Step: selected.Step, Classification: selected.Classification, Inputs: selected.Inputs}
+	if selectedSkills {
+		// Resolve the captured root's original defaults, then require the component
+		// query to carry exactly those original skill references. Directory strings
+		// in helper inputs cannot remap an already captured source prefix.
+		var original, requested map[string]any
+		for _, entry := range capture.request.Sources {
+			if entry.Input.Path == capture.request.Workflow {
+				original, err = workflows.ResolveNativeComponentInputs(ctx, entry.Input.Data, capture.request.InputsClassification, capture.request.Inputs)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if entry.Input.Path == selected.Workflow {
+				requested, err = workflows.ResolveNativeComponentInputs(ctx, entry.Input.Data, selected.Classification, selected.Inputs)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(capture.request.Skills) == 0 || original == nil || requested == nil {
+			return nil, fmt.Errorf("helper_selected_component_sources_unavailable")
+		}
+		for _, skill := range capture.request.Skills {
+			expected, present := original[skill.Input]
+			actual, provided := requested[skill.Input]
+			if !present || !provided || !workflows.JSONValuesEqual(expected, actual) {
+				return nil, fmt.Errorf("helper_selected_component_source_mapping_differs")
+			}
+		}
+		component.Skills = append([]workflows.NativePlanSkill{}, capture.request.Skills...)
+	}
 	report := InspectComponentControls(ctx, capture.request, component)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -75,15 +116,22 @@ func (r *Runner) InspectNativePlanComponentControls(ctx context.Context, source 
 		result.Status = "inactive"
 	}
 	// Baseline only. Do not invent skill sources or promote a partial binding.
-	if o.Skill != "none" && o.Reason == "" || o.SelectedSkill != nil {
+	if !selectedSkills && (o.Skill != "none" && o.Reason == "" || o.SelectedSkill != nil) {
 		return nil, fmt.Errorf("helper_component_skills_unsupported")
 	}
 	if o.Status != "admitted" {
 		return result, nil
 	}
+	if selectedSkills {
+		skill := o.SelectedSkill
+		if o.Skill != "selected" || skill == nil || skill.Identity == "" || skill.BindingRef == "" || skill.Profile == "" || skill.ArgumentsDigest == "" || skill.ChildrenDigest == "" {
+			return nil, fmt.Errorf("helper_selected_component_evidence_incomplete")
+		}
+		result.SelectedSkill = &workflows.NativeSelectedSkillControls{Identity: skill.Identity, BindingRef: skill.BindingRef, Profile: skill.Profile, ArgumentsDigest: skill.ArgumentsDigest, ChildrenDigest: skill.ChildrenDigest, Resources: append([]string{}, skill.Resources...), EffectiveTools: append([]string{}, skill.EffectiveTools...), ResolvedEffort: skill.ResolvedEffort, ContinuationRequiresEvidence: skill.ContinuationRequiresEvidence}
+	}
 	result.DefinitionSHA256, result.DefinitionDigest, result.OutputDigest = o.DefinitionSHA256, o.DefinitionDigest, o.OutputDigest
 	result.EffectiveControls = &workflows.NativeComponentEffectiveControls{Model: o.Model, Effort: o.Effort, EffortProfile: o.EffortProfile, NativeTools: append([]string{}, o.NativeTools...), BrokerGrants: append([]workflows.ToolGrant{}, o.BrokerGrants...), Turns: o.Turns, TurnCeiling: o.TurnCeiling, FormattingTool: o.FormattingTool}
-	if o.ReuseEvidence != nil && o.ReuseEvidence.Status == "admitted" && o.ReuseEvidence.SkillStatus == "none" {
+	if o.ReuseEvidence != nil && o.ReuseEvidence.Status == "admitted" && ((!selectedSkills && o.ReuseEvidence.SkillStatus == "none") || (selectedSkills && o.ReuseEvidence.SkillStatus == "admitted" && o.ReuseEvidence.SkillIdentity != "")) {
 		result.Status, result.Scoped = "controls_admitted", o.ReuseEvidence
 	} else if o.ReuseEvidence != nil {
 		result.Reason = o.ReuseEvidence.Reason
