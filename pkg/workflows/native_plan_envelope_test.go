@@ -57,7 +57,7 @@ func (b *boundCommandBoundary) NativePlanBoundaryIdentity() string {
 	return "deterministic-command-fixture-v1"
 }
 
-func envelopeBoundFixture(t *testing.T, source, child string) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *boundCommandBoundary, RunRequest) {
+func envelopeBoundFixture(t *testing.T, source, child string, owners ...func(context.CancelFunc, <-chan struct{})) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *boundCommandBoundary, RunRequest) {
 	t.Helper()
 	root := t.TempDir()
 	sources := []NativePlanSource{{Classification: "nonsecret", Input: AssetInput{Path: "workflows/main.yml", Mode: 0644, Data: []byte(source)}}}
@@ -84,6 +84,9 @@ func envelopeBoundFixture(t *testing.T, source, child string) (*Executor, *SQLit
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); workers.Serve(ctx) }()
+	for _, owner := range owners {
+		owner(cancel, done)
+	}
 	t.Cleanup(func() {
 		cancel()
 		select {

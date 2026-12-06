@@ -1441,8 +1441,24 @@ public-observation retries. Bounds remain 4096 retained rows, 64 MiB of owned
 journal data and a 1 MiB response, clipped by the original helper context.
 
 This observation is not a lease. The subsequent existing `agent/run` remains
-responsible for atomic dispatch and allowance debit. In particular, a root
-failure that closes its worker cannot use a recovered old completion to obtain
-a new continuation observation: closed-worker recovery remains held until an
-independently supported lifecycle establishes a valid live session. The reader
-never reopens it or restores allowance.
+responsible for atomic dispatch and allowance debit. The reader never reopens
+a closed worker or restores allowance.
+
+During resumed execution, the engine can prepare the original closed session
+immediately before a durably admitted `check_prepare` helper executes. This
+requires the exact captured five-field continuation shape and pending source
+edge described above, the retained original caller deadline, a current active
+owner, and successful native messages from a prior generation. Both retained
+`task_completed` recovery and a cached committed producer use this same entry
+point. Bindings, checkpoint validation and public reads cannot reopen sessions.
+
+Preparation validates the actual closed worker against the complete source and
+message history, refreshes installed/current policy, then checks the expected
+family, helper, worker, messages, usage, admission and owner in the same SQL
+transaction as reopening. Existing mailbox, invocation cleanup, managed-native
+hold and permanently closed-handle guards still apply. Active, uncertain,
+failed, exhausted or changed sessions are refused. Closed status becomes idle; an absent legacy session-owner field is bound to
+the same original worker by the existing reopen path. The provider session,
+original message, turn allowance, remaining turns and caller end are preserved. The helper's independent idle-session read and the eventual
+native dispatch checks still run afterward. This lifecycle has deterministic
+interpreter coverage; it does not qualify live providers or a packaged workflow.
