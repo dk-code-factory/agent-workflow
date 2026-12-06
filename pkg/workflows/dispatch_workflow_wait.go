@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -94,23 +95,37 @@ func (store *SQLiteStore) waitDispatcherWorkflowStatus(ctx context.Context, id s
 			}
 		}
 	}
-	before, err := store.workflowWaitMarker(ctx, id)
-	if err != nil {
-		return nil, err
+	// Only a marker bracketing the SAME completed full proof can become the
+	// wait baseline. A write during verification invalidates that observation;
+	// sampling its later marker must not conceal an unverified advancement.
+	observe := func() (*DispatchWorkflowStatus, workflowWaitMarker, error) {
+		for {
+			before, err := store.workflowWaitMarker(ctx, id)
+			if err != nil {
+				return nil, workflowWaitMarker{}, err
+			}
+			value, err := fresh()
+			if err != nil {
+				return nil, workflowWaitMarker{}, err
+			}
+			after, err := store.workflowWaitMarker(ctx, id)
+			if err != nil {
+				return nil, workflowWaitMarker{}, err
+			}
+			if before == after {
+				return value, after, ctx.Err()
+			}
+		}
 	}
-	initial, err := fresh()
+	initial, baseline, err := observe()
 	if err != nil {
 		return nil, err
 	}
 	if initial.Terminal {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return initial, nil
-	}
-	after, err := store.workflowWaitMarker(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if before != after {
-		return fresh()
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
@@ -123,8 +138,21 @@ func (store *SQLiteStore) waitDispatcherWorkflowStatus(ctx context.Context, id s
 			if err != nil {
 				return nil, err
 			}
-			if current != after {
-				return fresh()
+			if current != baseline {
+				value, verifiedMarker, err := observe()
+				if err != nil {
+					return nil, err
+				}
+				if value.Terminal || !reflect.DeepEqual(initial, value) {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					return value, nil
+				}
+				// Checkpoint bookkeeping can advance without changing the complete
+				// typed status. Keep waiting inside this caller's original context;
+				// neither the marker nor the old proof escapes as a response.
+				baseline = verifiedMarker
 			}
 		}
 	}

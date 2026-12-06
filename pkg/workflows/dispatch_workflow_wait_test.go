@@ -89,7 +89,7 @@ func TestDispatcherWorkflowWaitDoesNotRepeatFullReadsWhileUnchanged(t *testing.T
 }
 
 func TestDispatcherWorkflowWaitFreshlyVerifiesEveryChangedReturn(t *testing.T) {
-	for _, injury := range []string{"unchanged-status", "terminal", "owner", "family-member", "new-member", "admission", "source", "current-policy", "installed-policy", "reconnect", "external-family"} {
+	for _, injury := range []string{"unchanged-status", "waiting", "terminal", "owner", "family-member", "new-member", "admission", "source", "current-policy", "installed-policy", "reconnect", "external-family"} {
 		t.Run(injury, func(t *testing.T) {
 			s, store, root, p, current, ready := workflowWaitFixture(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -101,6 +101,8 @@ func TestDispatcherWorkflowWaitFreshlyVerifiesEveryChangedReturn(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 			var err error
 			switch injury {
+			case "waiting":
+				_, err = store.db.Exec("UPDATE runs SET status='waiting',record=json_set(CAST(record AS TEXT),'$.status','waiting'),updated='input-gate' WHERE id=?", root.ID)
 			case "terminal":
 				_, err = store.db.Exec("UPDATE runs SET status='succeeded',record=json_set(CAST(record AS TEXT),'$.status','succeeded'),updated='terminal' WHERE id=?", root.ID)
 			case "owner":
@@ -149,13 +151,26 @@ func TestDispatcherWorkflowWaitFreshlyVerifiesEveryChangedReturn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if injury == "unchanged-status" || injury == "reconnect" {
+				// A fully verified bookkeeping-only change remains inside this
+				// observation. It cannot become another identical RPC response.
+				time.AfterFunc(400*time.Millisecond, cancel)
+				result := <-done
+				if !errors.Is(result.err, context.Canceled) || result.status != nil || current.calls.Load() < 4 {
+					t.Fatal("identical typed payload escaped wait", injury, current.calls.Load(), result.status, result.err)
+				}
+				return
+			}
 			result := <-done
-			positive := injury == "unchanged-status" || injury == "terminal" || injury == "reconnect"
+			positive := injury == "waiting" || injury == "terminal"
 			if positive && (result.err != nil || result.status == nil || current.calls.Load() < 4) || !positive && (result.err == nil || result.status != nil) {
 				t.Fatal("changed observation bypassed fresh proof", injury, current.calls.Load(), result.status, result.err)
 			}
 			if injury == "terminal" && !result.status.Terminal {
 				t.Fatal("terminal change not returned")
+			}
+			if injury == "waiting" && result.status.Workflow.Status != RunStatusWaiting {
+				t.Fatal("input-gate lifecycle change not returned")
 			}
 		})
 	}
