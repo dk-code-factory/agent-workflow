@@ -198,6 +198,36 @@ func (s *SQLiteStore) linkNativePlan(ctx context.Context, tx *sql.Tx, run *Run, 
 }
 
 func (s *SQLiteStore) readNativePlanBundle(bundle *AssetBundle) ([]AssetInput, error) {
+	return s.readNativePlanBundleContext(context.Background(), bundle)
+}
+
+func (s *SQLiteStore) readNativePlanBundleContext(ctx context.Context, bundle *AssetBundle) ([]AssetInput, error) {
+	directory, err := s.assetBundleDirectory(bundle)
+	if err != nil {
+		return nil, nativePlanInvalid()
+	}
+	before, err := os.Lstat(directory)
+	if err != nil {
+		return nil, nativePlanInvalid()
+	}
+	if _, _, supported := assetObservationChangeTime(before); !supported {
+		// Without a trustworthy change timestamp, keep the original independent
+		// content read and digest. Path/metadata equality alone is not stability.
+		return s.readNativePlanBundleLegacyContext(ctx, bundle)
+	}
+	var read ownedAssetBundleRead
+	if err := verifyAssetBundleDirectoryRead(ctx, directory, bundle, &read); err != nil {
+		return nil, nativePlanVerificationError(err)
+	}
+	return read.inputs, nil
+}
+
+// This compatibility path is deliberately retained on hosts without a stable
+// change-time observation. It never reuses previously verified payload bytes.
+func (s *SQLiteStore) readNativePlanBundleLegacyContext(ctx context.Context, bundle *AssetBundle) ([]AssetInput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	name, err := s.AssetBundlePath(bundle)
 	if err != nil {
 		return nil, nativePlanInvalid()
@@ -217,6 +247,9 @@ func (s *SQLiteStore) readNativePlanBundle(bundle *AssetBundle) ([]AssetInput, e
 	}
 	inputs := make([]AssetInput, 0, len(bundle.Entries))
 	for _, entry := range bundle.Entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		input := AssetInput{Path: entry.Path, Mode: fs.FileMode(entry.Mode)}
 		if entry.Kind == "directory" {
 			input.Mode |= fs.ModeDir
@@ -231,6 +264,9 @@ func (s *SQLiteStore) readNativePlanBundle(bundle *AssetBundle) ([]AssetInput, e
 		}
 		inputs = append(inputs, input)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return inputs, nil
 }
 
@@ -243,7 +279,7 @@ func (s *SQLiteStore) restoreNativePlan(ctx context.Context, binding *NativePlan
 	if entry.Path != "native-plan.json" || entry.Kind != "file" || entry.Mode != 0600 || entry.Size > maxNativePlanRecordBytes {
 		return nil, record, nativePlanInvalid()
 	}
-	retained, err := s.readNativePlanBundle(binding.Record)
+	retained, err := s.readNativePlanBundleContext(ctx, binding.Record)
 	if err != nil {
 		return nil, record, err
 	}
@@ -259,7 +295,7 @@ func (s *SQLiteStore) restoreNativePlan(ctx context.Context, binding *NativePlan
 	if err != nil || !bytes.Equal(raw, canonical) {
 		return nil, record, nativePlanInvalid()
 	}
-	inputs, err := s.readNativePlanBundle(binding.Source)
+	inputs, err := s.readNativePlanBundleContext(ctx, binding.Source)
 	if err != nil {
 		return nil, record, err
 	}
@@ -697,9 +733,9 @@ func (s *SQLiteStore) hasNativePlanReferencesAt(ctx context.Context, queryer int
 			return false, nativePlanInvalid()
 		}
 		if len(bundle.Entries) == 1 && bundle.Entries[0].Path == "native-plan.json" && bundle.Entries[0].Mode == 0600 {
-			entries, readErr := s.readNativePlanBundle(&bundle)
+			entries, readErr := s.readNativePlanBundleContext(ctx, &bundle)
 			if readErr != nil {
-				return false, nativePlanInvalid()
+				return false, nativePlanVerificationError(readErr)
 			}
 			var fields map[string]json.RawMessage
 			if len(entries) == 1 && json.Unmarshal(entries[0].Data, &fields) == nil && fields["identity"] != nil && fields["entry"] != nil && fields["selection"] != nil && fields["engine"] != nil {

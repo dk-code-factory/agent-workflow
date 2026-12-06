@@ -70,9 +70,9 @@ func TestNativeEnvelopeSharedSourceReadsDoNotScaleWithFamily(t *testing.T) {
 						offset += syscall.SizeofInotifyEvent + int(length)
 					}
 				}
-				// Fresh restoration verifies the complete Source/Record trees and
-				// then reads their captured payloads: two reads, independent of F.
-				if opens[source] != 2 || opens[record] != 2 {
+				// Fresh restoration consumes the same owned bytes from complete
+				// Source/Record verification: one read, independent of F.
+				if opens[source] != 1 || opens[record] != 1 {
 					t.Fatal("shared bytes reread per member or trusted across Loads", count, load, opens[source], opens[record])
 				}
 				for _, witness := range witnesses {
