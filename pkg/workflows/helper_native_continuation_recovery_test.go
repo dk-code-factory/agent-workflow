@@ -149,6 +149,34 @@ func TestHelperNativeContinuationCapturedEdgeAndFrameBounds(t *testing.T) {
 				return fmt.Errorf("accepted captured association injury %s", kind)
 			}
 		}
+
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	run, err := e.Run(ctx, req)
+	if err != nil || run == nil || run.Status != RunStatusSucceeded || !checked {
+		t.Fatal("actual source/frame controls", err, checked)
+	}
+}
+
+// Source association and actual SQL row overflow are independent injuries. Each
+// runs the original admitted interpreter with its own unchanged 15s context;
+// one slow setup cannot consume the other proof's remaining caller allowance.
+func TestHelperNativeContinuationJournalFrameBounds(t *testing.T) {
+	checked := false
+	e, _, _, req := nativeContinuationFixture(t, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+		if checked {
+			return nil
+		}
+		checked = true
+		view, err := s.nativeContinuationView(ctx, &helperInvocation{helperCoordinate(ac), "execute"})
+		if err != nil {
+			return err
+		}
+		if _, err = selectNativeContinuation(ctx, view); err != nil {
+			return err
+		}
 		// Actual durable row overflow is refused rather than partially projecting
 		// a matching subset. These disposable rows never enter native execution.
 		tx, err := s.store.db.BeginTx(ctx, nil)
@@ -181,6 +209,6 @@ func TestHelperNativeContinuationCapturedEdgeAndFrameBounds(t *testing.T) {
 	defer cancel()
 	run, err := e.Run(ctx, req)
 	if err != nil || run == nil || run.Status != RunStatusSucceeded || !checked {
-		t.Fatal("actual source/frame controls", err, checked)
+		t.Fatal("actual journal frame bound", err, checked)
 	}
 }
