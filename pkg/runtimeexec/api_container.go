@@ -1,9 +1,11 @@
 package runtimeexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +30,7 @@ type ContainerSession struct {
 	once           sync.Once
 	closeErr       error
 	capturedSource *CapturedSource
+	capturedOwner  []byte
 	sourceClosed   atomic.Bool
 }
 type LaunchOptions struct {
@@ -354,8 +357,38 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 			return session, err
 		}
 	}
+	if o.CapturedSource != nil {
+		session.capturedOwner, err = json.Marshal(owner)
+		if err != nil {
+			return session, err
+		}
+	}
 	return session, nil
 }
+
+// CheckCapturedSource checks this actual created session's sealed source handle,
+// current local binding and live runtime owner. It does not prove kernel mount
+// flags or source contents; the guardian and workflow's fresh proof do that.
+func (s *ContainerSession) CheckCapturedSource(ctx context.Context, expected *CapturedSource) error {
+	if s == nil || expected == nil || s.capturedSource != expected || s.sourceClosed.Load() || len(s.capturedOwner) == 0 {
+		return fmt.Errorf("captured source session association is unavailable")
+	}
+	if err := expected.Check(ctx); err != nil {
+		return err
+	}
+	actual, err := json.Marshal(s.Owner)
+	if err != nil || !bytes.Equal(actual, s.capturedOwner) {
+		return fmt.Errorf("captured source session owner changed")
+	}
+	if _, exists, err := containerapi.VerifyOwned(ctx, s.Runtime, s.Owner); err != nil || !exists {
+		return fmt.Errorf("captured source session runtime ownership is unconfirmed: %v", err)
+	}
+	if s.sourceClosed.Load() {
+		return fmt.Errorf("captured source session is closed")
+	}
+	return expected.Check(ctx)
+}
+
 func (s *ContainerSession) Start(ctx context.Context) (containerapi.Attachment, error) {
 	if s.capturedSource != nil {
 		if s.sourceClosed.Load() {

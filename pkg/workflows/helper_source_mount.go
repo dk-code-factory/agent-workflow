@@ -43,6 +43,8 @@ type jobSourceLaunchRead struct {
 	family    *helperIdentityFamilyRead
 	admission string
 	owner     context.Context
+	capture   *NativePlanCapture
+	snapshot  Snapshot
 	pin       *jobSourcePin
 }
 
@@ -218,7 +220,7 @@ func (p *jobCapturedSource) prepare(ctx context.Context, e *Executor) (*jobSourc
 	}
 	pin := &jobSourcePin{coordinate: p.coordinate, root: family.origin, capture: execution.Capture.Identity(), native: execution.ExpectedIdentity,
 		source: AssetBundle{Version: source.Version, OriginID: source.OriginID, ID: source.ID, Entries: append([]AssetEntry(nil), entries...)}}
-	read := &jobSourceLaunchRead{store: store, family: family, admission: projection.Provenance.AdmissionRequestID(), owner: p.owner, pin: pin}
+	read := &jobSourceLaunchRead{store: store, family: family, admission: projection.Provenance.AdmissionRequestID(), owner: p.owner, capture: execution.Capture, snapshot: snap, pin: pin}
 	if err = read.check(ctx); err != nil {
 		return nil, err
 	}

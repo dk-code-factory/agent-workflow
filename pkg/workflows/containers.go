@@ -413,6 +413,11 @@ func (s *jobContainerScope) start(ctx context.Context) (returned error) {
 			return err
 		}
 		o.CapturedSource = sourceRead.pin.handle
+		if source, _ := ctx.Value(helperSourceLaunchKey{}).(*helperSourceLaunch); source != nil {
+			if err = source.prepareResident(parent, sourceRead); err != nil {
+				return errors.Join(err, sourceRead.pin.handle.Close())
+			}
+		}
 		defer func() {
 			if returned != nil {
 				returned = errors.Join(returned, sourceRead.pin.handle.Close())
@@ -434,6 +439,11 @@ func (s *jobContainerScope) start(ctx context.Context) (returned error) {
 			return err
 		}
 		s.source.pin = sourceRead.pin
+		if source, _ := ctx.Value(helperSourceLaunchKey{}).(*helperSourceLaunch); source != nil {
+			if err = source.link(parent, session, sourceRead.pin); err != nil {
+				return err
+			}
+		}
 	}
 	a, err := session.Start(parent)
 	if err != nil {
@@ -587,6 +597,15 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 		}
 		o.WorkingDir = containerWorkingDirectory(step.WorkingDirectory)
 		o.Env = env
+		hookSource, _ := ctx.Value(helperSourceLaunchKey{}).(*helperSourceLaunch)
+		var source *jobSourcePin
+		if hookSource != nil {
+			source, err = hookSource.prepare(ctx)
+			if err != nil {
+				return -1, queueTime, err
+			}
+			o.CapturedSource = source.handle
+		}
 		session, err := runtimeexec.LaunchContainer(ctx, o)
 		if err != nil {
 			return -1, queueTime, err
@@ -595,6 +614,11 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 			credit.unlock()
 		}
 		defer func() { returned = errors.Join(returned, session.Close()) }()
+		if hookSource != nil {
+			if err = hookSource.link(ctx, session, source); err != nil {
+				return -1, queueTime, err
+			}
+		}
 		code, err = session.Run(ctx, streams)
 		if credit != nil {
 			if err != nil || code == 125 {
@@ -608,6 +632,14 @@ func (e *Executor) runContainerIO(ctx context.Context, step Step, argv, env []st
 		}
 		if err := scope.start(ctx); err != nil {
 			return -1, queueTime, err
+		}
+		if source, _ := ctx.Value(helperSourceLaunchKey{}).(*helperSourceLaunch); source != nil {
+			if scope.source == nil || scope.source.pin == nil {
+				return -1, queueTime, fmt.Errorf("resident source pin unavailable")
+			}
+			if err = source.linkResident(ctx, scope.session, scope.source.pin); err != nil {
+				return -1, queueTime, err
+			}
 		}
 		code, err = scope.session.Exec(ctx, containerapi.ExecRequest{Command: argv, Env: env, WorkingDir: containerWorkingDirectory(step.WorkingDirectory)}, streams)
 		if err != nil || code == 125 {

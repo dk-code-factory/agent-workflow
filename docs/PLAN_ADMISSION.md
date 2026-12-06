@@ -874,3 +874,50 @@ explicitly nonsecret and at most 256 KiB; the existing 1 MiB response limit stil
 applies. This finite projection does not require a structured HelperBundle or
 export other source files. Read-only helper phases can observe it; it grants no
 execution, closure-completeness or mutation authority.
+
+
+## Authenticated captured source mount metadata
+
+An installed dispatcher helper's actual physical launch can read
+`get_current_source_mount_v1`. The request contains exactly its operation name.
+It selects neither a path nor a run, and grants no execution authority. Generic
+native workflows without captured dispatcher provenance retain their original
+launch behavior and cannot use this operation. An installed capture missing its
+native binding, source or admission is refused.
+
+Each actual helper capability is associated once with its created container
+session and immutable source pin. A shared task-state endpoint has no global
+source binding: independent bindings and checkpoint hooks own independent
+sessions, while execute hooks join the actual resident job session. A token may
+exist privately before metadata sizing, but neither token nor descriptor reaches
+a helper until source association and final checks succeed. Failure revokes and
+joins its readers before an independently owned handle closes.
+
+The response contains only `version`, `kind`, `execution_authority`,
+`current_run`, `capture_identity`, `source_manifest`, `helper_capture` and
+`source_mount`. Version is `1`, kind is `helper-source-mount-v1`, and authority
+is `none`. The source mount identifies the fixed `/engine-captured-source`
+read-only root, original run, source bundle and `identity-relative-v1` mapping.
+It carries no source byte complement or host path. The original complete source
+manifest and helper aliases remain unchanged; the full metadata response must
+fit the existing 1 MiB ceiling before physical launch.
+
+The read verifies the actual capability, live session and owning execution, then
+fresh installed/current engine policy, exact original source, admission and all
+required family members. It independently repeats the full proof before its
+final owner, row, source and effect fences. A stored association is not a lease.
+Cancellation, expiry, revocation, closed session and changed source or owner
+return no metadata. Preparation and reads spend the existing helper caller end;
+the intended consumer retains its original 15-second helper and 2-second reader
+bounds. This operation adds neither a timeout option nor a fresh allowance.
+Runtime object ownership checks alone do not prove a mount is read-only: the source-aware guardian retains the kernel mount checks before
+work and each resident Exec.
+
+Only this mount metadata projection recognizes an existing structured helper's
+unique authored and retained physical step ID and flattened position. Shared
+containers support nested sequence blocks, not parallel blocks; unchanged
+workflow validation enforces that rule. Ordinary lifecycle handlers and
+for-each parent jobs acquire no helper authority. The existing full source-v1
+operation keeps its direct-step selection, response bytes, size limit and
+refusals. No consumer, selected-skill acceptance or physical source transport
+qualification is implied by the source-only scripted API tests.
