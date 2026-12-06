@@ -30,6 +30,7 @@ RELATED = (
     'TestDispatcherInstalledIdentityClipStopsLocalDescendants',
     'TestDispatcherInstalledExpiredIdentityClipCannotContinuePython',
     'TestDispatcherInstalledIdentityClipCancelsSemanticHTTP',
+    'TestDispatcherInstalledWorkflowStatusWait',
     'TestControllerIdentityCaptureHTTPBudgetJoinLifecycle',
     'TestControllerIdentityCaptureRejectsForeignAndChangedEvidence',
     'TestControllerIdentityCaptureExpiredReceiptDoesNotRenewSemanticAdmission',

@@ -185,7 +185,7 @@ func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill strin
 			return nil, fmt.Errorf("invalid dispatcher protocol frame")
 		}
 		switch frame.Call.Operation {
-		case "inspect_identity_capture_pure_v1", "inspect_identity_capture", "lookup_identity_capture", "start_identity_capture", "read_identity_capture_result", "inspect_component_controls_v1", "inspect_entry_plan_pure_v1", "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates", "read_workflow_result", "package_identity", "lookup_request", "start", "inspect_run", "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
+		case "inspect_identity_capture_pure_v1", "inspect_identity_capture", "lookup_identity_capture", "start_identity_capture", "read_identity_capture_result", "inspect_component_controls_v1", "inspect_entry_plan_pure_v1", "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "wait_workflow_status", "read_workflow_gates", "read_workflow_result", "package_identity", "lookup_request", "start", "inspect_run", "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
 		default:
 			return nil, fmt.Errorf("unsupported dispatcher operation %q", frame.Call.Operation)
 		}

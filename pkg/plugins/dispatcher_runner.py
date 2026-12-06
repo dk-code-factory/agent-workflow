@@ -204,6 +204,9 @@ class Engine:
     def start_workflow(self, *, workflow):
         return self._call("start_workflow", workflow)
 
+    def wait_workflow_status(self, *, workflow, run_id):
+        return self._call("wait_workflow_status", {"workflow": workflow, "run_id": run_id})
+
     def workflow_status(self, *, workflow, run_id):
         return self._call("workflow_status", {"workflow": workflow, "run_id": run_id})
 

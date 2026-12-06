@@ -19,7 +19,7 @@ and kills its process group if the wall deadline expires.
 
 Before execution, Go discovers the selected tests and must list every required
 contract case. Discovery also selects the related scoped-role, enclosing-workflow,
-original caller-deadline and Iter helper-capture fixtures when present. The
+original caller-deadline, bounded workflow-status wait and Iter helper-capture fixtures when present. The
 capture fixtures exercise the real configured controller, original action journal,
 first-budget join, cold lookup after source removal, expiry, foreign evidence,
 transport refusals and closed helper-only source contracts. The private clip fixtures verify local
