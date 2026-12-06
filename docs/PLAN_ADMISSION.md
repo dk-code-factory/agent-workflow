@@ -784,3 +784,27 @@ physical prefixes that would require source specialization.
 
 Installed dispatcher composition and its controller result/gate fixtures are a
 separate consumer of this contract; see the dispatcher bridge documentation.
+
+
+## Bounded workflow status wait
+
+`wait_workflow_status(workflow=..., run_id=...)` accepts the same closed original
+workflow/read shape as `workflow_status`, with no cursor, duration or options.
+A terminal root returns after fresh complete verification. An active root waits
+within the same observation request and its existing caller deadline. Scalar
+family row fences and SQLite change markers detect checkpoint advancement without
+decoding snapshots or retaining a transaction/cursor between ticks. Pooled
+connection replacement does not erase the bounded family fingerprint.
+
+Every changed response freshly verifies the full installed/current engine,
+original source and family, then the original admission and dispatcher projection.
+An unrelated write may therefore return an authorized unchanged lifecycle.
+Cancellation or expiry returns an error, never the initial partial status.
+Nothing is cached across requests or grants execution authority.
+
+The private HTTP observation carrier derives only an existing context end,
+intersected with an already captured original end when present. It introduces no
+default timeout or JSON deadline option. A caller without any end retains the
+historical immediate `workflow_status` behavior. Completed evidence remains
+observable from a fresh bounded observation context after the execution budget
+expires; incomplete execution never receives that fresh observation allowance.

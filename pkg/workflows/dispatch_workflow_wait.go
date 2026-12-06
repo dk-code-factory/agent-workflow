@@ -1,0 +1,144 @@
+package workflows
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// WaitDispatcherWorkflowStatus observes one original root within the caller's
+// existing context. Its scalar wait grants no authority. Every returned result
+// comes from a fresh full installed/current/source/family verification.
+func (e *Executor) WaitDispatcherWorkflowStatus(ctx context.Context, id, expected string, provenance DispatchProvenance) (*DispatchWorkflowStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	store := invocationStore(e.Store)
+	if store == nil || provenance.Purpose != "workflow" || provenance.CorrelationKey != "" {
+		return nil, fmt.Errorf("enclosing workflow wait requires original binding")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, fmt.Errorf("workflow wait requires existing caller deadline")
+	}
+	before, err := store.workflowWaitMarker(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	read := func() (*DispatchWorkflowStatus, error) {
+		run, snap, err := e.ReadVerifiedRun(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		projection, err := store.dispatchProjection(ctx, run, snap)
+		if err != nil {
+			return nil, err
+		}
+		if run.ID != id || run.OriginID != id || run.NativePlanSHA != expected || snap.NativePlan == nil || snap.NativePlan.SHA256 != expected || projection.Provenance != provenance || snap.RequestID != provenance.AdmissionRequestID() {
+			return nil, fmt.Errorf("workflow wait original binding differs")
+		}
+		var admitted string
+		if err = store.db.QueryRowContext(ctx, "SELECT run_id FROM admission_requests WHERE request_id=?", provenance.AdmissionRequestID()).Scan(&admitted); err != nil {
+			return nil, err
+		}
+		if admitted != id {
+			return nil, fmt.Errorf("workflow wait original admission differs")
+		}
+
+		result := &DispatchWorkflowStatus{Version: 1, Workflow: projection, PlanIdentity: expected, Terminal: dispatchWorkflowTerminal(run.Status), Succeeded: run.Status == RunStatusSucceeded}
+		if err = result.Validate(); err != nil {
+			return nil, err
+		}
+		return result, ctx.Err()
+	}
+	initial, err := read()
+	if err != nil {
+		return nil, err
+	}
+	if initial.Terminal {
+		return initial, nil
+	}
+	after, err := store.workflowWaitMarker(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if before != after {
+		return read()
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+			current, err := store.workflowWaitMarker(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if current != after {
+				return read()
+			}
+		}
+	}
+}
+
+type workflowWaitMarker struct {
+	family                    [32]byte
+	dataVersion, totalChanges int64
+}
+
+func (s *SQLiteStore) workflowWaitMarker(ctx context.Context, id string) (workflowWaitMarker, error) {
+	var out workflowWaitMarker
+	// Ordinary checkpoint writes always advance updated; include the remaining
+	// scalar row fences and lengths too. The bounded family fingerprint remains
+	// useful when a pooled SQLite connection is replaced and pragma counters reset.
+	rows, err := s.db.QueryContext(ctx, "SELECT id,origin_id,status,generation,owner,updated,length(record),length(snapshot) FROM runs WHERE id=? OR origin_id=? ORDER BY id LIMIT 4097", id, id)
+	if err != nil {
+		return out, err
+	}
+	type row struct {
+		ID, Origin, Status, Owner, Updated     string
+		Generation, RecordBytes, SnapshotBytes int64
+	}
+	values := []row{}
+	root := false
+	for rows.Next() {
+		var value row
+		if err = rows.Scan(&value.ID, &value.Origin, &value.Status, &value.Generation, &value.Owner, &value.Updated, &value.RecordBytes, &value.SnapshotBytes); err != nil {
+			break
+		}
+		if len(values) == 4096 || value.Origin != id {
+			err = fmt.Errorf("workflow wait family differs or exceeds bound")
+			break
+		}
+		root = root || value.ID == id
+		values = append(values, value)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	closeErr := rows.Close()
+	if err != nil {
+		return out, err
+	}
+	if closeErr != nil {
+		return out, closeErr
+	}
+	if !root {
+		return out, fmt.Errorf("workflow wait original root missing")
+	}
+	raw, err := json.Marshal(values)
+	if err != nil || len(raw) > 1<<20 {
+		return out, fmt.Errorf("workflow wait scalar family exceeds bound")
+	}
+	out.family = sha256.Sum256(raw)
+	if err = s.db.QueryRowContext(ctx, "PRAGMA data_version").Scan(&out.dataVersion); err != nil {
+		return out, err
+	}
+	if err = s.db.QueryRowContext(ctx, "SELECT total_changes()").Scan(&out.totalChanges); err != nil {
+		return out, err
+	}
+	return out, ctx.Err()
+}

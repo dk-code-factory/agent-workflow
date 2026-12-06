@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -245,6 +246,42 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			}
 			return s.Store.DispatchWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
 		},
+		WaitWorkflowStatus: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error) {
+			if _, err := read.Session.WorkflowIntent(); err != nil {
+				return nil, err
+			}
+			s, close, err := open(ctx, read.Session)
+			if errors.Is(err, errDispatcherBoundaryController) {
+				if ensure == nil {
+					return nil, err
+				}
+				if err = ensure(ctx); err != nil {
+					return nil, err
+				}
+				endpoint, payload, err := dispatcherBoundReadPayload("wait-workflow-status", read)
+				if err != nil {
+					return nil, err
+				}
+				var result workflows.DispatchWorkflowStatus
+				err = client.callDispatcherStatusWait(ctx, endpoint, payload, &result, read.Session.Intent.Scope)
+				return &result, err
+			}
+			if err != nil {
+				return nil, err
+			}
+			defer close()
+			p, err := s.lookupDispatcherBound(ctx, read.Session)
+			if err != nil {
+				return nil, err
+			}
+			if p.RunID != read.RunID {
+				return nil, fmt.Errorf("dispatcher workflow run differs")
+			}
+			if _, present := ctx.Deadline(); !present {
+				return s.Store.DispatchWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+			}
+			return s.Executor.WaitDispatcherWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+		},
 		WorkflowResult: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowResult, error) {
 			if _, err := read.Session.WorkflowIntent(); err != nil {
 				return nil, err
@@ -366,8 +403,25 @@ func dispatcherBoundReadPayload(operation string, read plugins.DispatchSessionRe
 	if operation == "read-gates" {
 		operation = "read-workflow-gates"
 	}
-	if operation != "read-workflow-gates" && operation != "workflow-status" && operation != "read-workflow-result" {
+	if operation != "read-workflow-gates" && operation != "workflow-status" && operation != "wait-workflow-status" && operation != "read-workflow-result" {
 		return "", nil, fmt.Errorf("unsupported enclosing read")
 	}
 	return "/dispatcher/" + operation, plugins.DispatchWorkflowRead{Workflow: workflow, RunID: read.RunID}, nil
+}
+
+func (c *Client) callDispatcherStatusWait(ctx context.Context, endpoint string, input, output any, scope plugins.DispatchScope) error {
+	deadline, err := plugins.CaptureDispatcherStatusWaitDeadline(ctx, scope)
+	if err != nil {
+		return err
+	}
+	if deadline == nil {
+		// The same already validated status payload remains immediately readable
+		// without manufacturing a new wait allowance for historical callers.
+		return c.Call(ctx, "POST", "/dispatcher/workflow-status", input, output)
+	}
+	raw, err := json.Marshal(callerDeadlineTransport{Scope: scope, Deadline: deadline})
+	if err != nil {
+		return err
+	}
+	return c.Call(context.WithValue(ctx, callerDeadlineTransportKey{}, string(raw)), "POST", endpoint, input, output)
 }
