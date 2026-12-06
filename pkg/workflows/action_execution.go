@@ -92,6 +92,9 @@ func (a *registeredAction) validateResult(ctx context.Context, r ActionAttempt) 
 	if err := validateActionJSON(r.Result.Output, a.output); err != nil {
 		return fmt.Errorf("output schema: %w", err)
 	}
+	if a.containerCheckpoint != nil {
+		return a.containerCheckpoint.validate(ctx, r)
+	}
 	if a.recovery != nil {
 		if err := a.recovery(ctx, r.Context, r.Input, r.Bindings, r.Result); err != nil {
 			return err
