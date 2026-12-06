@@ -808,3 +808,21 @@ default timeout or JSON deadline option. A caller without any end retains the
 historical immediate `workflow_status` behavior. Completed evidence remains
 observable from a fresh bounded observation context after the execution budget
 expires; incomplete execution never receives that fresh observation allowance.
+
+## Authenticated original root source
+
+`get_current_original_root_source_v1` accepts only its operation name. It reads
+the admitted native capture's original entry, including when the authenticated
+helper belongs to a reusable child. A helper path, root, run, identity or other
+selector cannot change that entry. It requires the same current source, engine,
+complete-family, admission and owner checks as the retained-source reader, and
+repeats current ownership verification before returning.
+
+The closed response is `{version,kind,execution_authority,current_run,
+capture_identity,root}` with version `1`, kind `helper-original-root-source-v1`
+and authority `none`. `root` contains the exact original `workflow`, permission
+`mode`, byte `size`, `sha256` and base64 `data`. The file must be nonempty,
+explicitly nonsecret and at most 256 KiB; the existing 1 MiB response limit still
+applies. This finite projection does not require a structured HelperBundle or
+export other source files. Read-only helper phases can observe it; it grants no
+execution, closure-completeness or mutation authority.
