@@ -70,7 +70,14 @@ func (v *helperIdentityFamilyRead) checkPublicWorkflowRows(ctx context.Context, 
 		return fmt.Errorf("helper family membership changed during identity observation")
 	}
 	if len(added) > 0 {
-		if len(v.rows)+len(added) > MaxHelperFiles || !publicWorkflowNewReusableRows(v, added) {
+		if len(v.rows)+len(added) > MaxHelperFiles {
+			return nativePlanInvalid()
+		}
+		valid, err := publicWorkflowNewChildRows(ctx, tx, v, added)
+		if err != nil {
+			return err
+		}
+		if !valid {
 			return nativePlanInvalid()
 		}
 		claimed = true
@@ -117,39 +124,101 @@ func publicWorkflowOriginalOwnerTransition(id string, prior nativePlanFamilyChec
 // Candidate descendants are never accepted here. Their original captured edge
 // and binding merely permit discarding this now-obsolete observation; the next
 // full installed/current proof must verify every new member and owned witness.
-func publicWorkflowNewReusableRows(v *helperIdentityFamilyRead, added map[string]nativePlanFamilyCheckpoint) bool {
+func publicWorkflowNewChildRows(ctx context.Context, tx *sql.Tx, v *helperIdentityFamilyRead, added map[string]nativePlanFamilyCheckpoint) (bool, error) {
 	rootRow, ok := v.rows[v.origin]
 	if !ok {
-		return false
+		return false, nil
 	}
 	root, rootSnap, err := decodeNativePlanCheckpoint(rootRow.record, rootRow.snapshot, rootRow.generation, rootRow.owner, true)
 	if err != nil || root.ID != v.origin || rootSnap.NativePlan == nil {
-		return false
+		return false, nil
 	}
+	type member struct {
+		run  *Run
+		snap Snapshot
+	}
+	members := map[string]member{}
+	for id, row := range v.rows {
+		run, snap, err := decodeNativePlanCheckpoint(row.record, row.snapshot, row.generation, row.owner, true)
+		if err != nil {
+			return false, nil
+		}
+		members[id] = member{run, snap}
+		if err = ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	ordered := map[string]bool{}
 	for id, row := range added {
 		run, snap, err := decodeNativePlanCheckpoint(row.record, row.snapshot, row.generation, row.owner, true)
-		if err != nil || run.ID != id || run.OriginID != v.origin || row.origin != v.origin || run.NativePlanSHA != root.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.Occurrence == nil || snap.NativePlan.SHA256 != rootSnap.NativePlan.SHA256 || actionHash(snap.NativePlan.Source) != actionHash(rootSnap.NativePlan.Source) || actionHash(snap.NativePlan.Record) != actionHash(rootSnap.NativePlan.Record) || snap.RequestID != "" || snap.ReusableInvocation == nil || !JSONValuesEqual(snap.CallerDeadline, rootSnap.CallerDeadline) {
-			return false
+		if err != nil || run.ID != id || run.OriginID != v.origin || row.origin != v.origin || run.NativePlanSHA != root.NativePlanSHA || snap.NativePlan == nil || snap.NativePlan.Occurrence == nil || snap.NativePlan.SHA256 != rootSnap.NativePlan.SHA256 || actionHash(snap.NativePlan.Source) != actionHash(rootSnap.NativePlan.Source) || actionHash(snap.NativePlan.Record) != actionHash(rootSnap.NativePlan.Record) || snap.RequestID != "" || !JSONValuesEqual(snap.CallerDeadline, rootSnap.CallerDeadline) {
+			return false, nil
 		}
-		edge := snap.ReusableInvocation
-		if id != reusableChildID(edge.ParentRunID, edge.JobID, edge.Iteration) || edge.Iteration <= 0 {
-			return false
+		members[id] = member{run, snap}
+		if snap.ReusableInvocation == nil && nativeString(snap.Metadata, "native_plan_validation_of") == "" {
+			ordered[id] = true
 		}
-		parentRow, ok := v.rows[edge.ParentRunID]
-		if !ok {
-			parentRow, ok = added[edge.ParentRunID]
-		}
-		if !ok {
-			return false
-		}
-		parent, parentSnap, err := decodeNativePlanCheckpoint(parentRow.record, parentRow.snapshot, parentRow.generation, parentRow.owner, true)
-		if err != nil || parent.OriginID != v.origin || parentSnap.Definitions[parent.WorkflowRef] == nil {
-			return false
-		}
-		job, ok := parentSnap.Definitions[parent.WorkflowRef].Jobs[edge.JobID]
-		if !ok || job.Uses != run.WorkflowRef || !JSONValuesEqual(snap.Package, parentSnap.Package) {
-			return false
+		if err = ctx.Err(); err != nil {
+			return false, err
 		}
 	}
-	return true
+	// Use the same independent admitted-item/immutable-plan comparison as the
+	// full family verifier, through THIS final transaction. No nested store read
+	// may wait for another connection while this one is held.
+	admissions := map[string]nativePlanOrderedAdmission{}
+	if len(ordered) > 0 {
+		for parentID, parent := range members {
+			definition := parent.snap.Definitions[parent.run.WorkflowRef]
+			if definition == nil {
+				return false, nil
+			}
+			for jobID, job := range definition.Jobs {
+				if job.ForEach != nil {
+					if err := readNativePlanOrderedAdmissions(ctx, tx, parentID, jobID, ordered, admissions); err != nil {
+						return false, err
+					}
+				}
+			}
+		}
+	}
+	for id := range added {
+		child := members[id]
+		if validation := nativeString(child.snap.Metadata, "native_plan_validation_of"); validation != "" {
+			// This is the one recovery-validation shape created by
+			// validateCompletedContainerActions, not an authored child edge.
+			if validation != v.origin || child.snap.ReusableInvocation != nil || child.run.WorkflowRef != root.WorkflowRef || !JSONValuesEqual(child.snap.Inputs, rootSnap.Inputs) || !JSONValuesEqual(child.snap.Package, rootSnap.Package) {
+				return false, nil
+			}
+			continue
+		}
+		var parentID, jobID string
+		if edge := child.snap.ReusableInvocation; edge != nil {
+			if id != reusableChildID(edge.ParentRunID, edge.JobID, edge.Iteration) || edge.Iteration <= 0 {
+				return false, nil
+			}
+			parentID, jobID = edge.ParentRunID, edge.JobID
+		} else {
+			admission, ok := admissions[id]
+			if !ok {
+				return false, nil
+			}
+			if !(len(admission.inputs) == 0 && len(child.snap.Inputs) == 0 || JSONValuesEqual(admission.inputs, child.snap.Inputs)) {
+				return false, nil
+			}
+			parentID, jobID = admission.parent, admission.job
+		}
+		parent, ok := members[parentID]
+		if !ok || parent.run.OriginID != v.origin || parent.snap.Definitions[parent.run.WorkflowRef] == nil {
+			return false, nil
+		}
+		job, ok := parent.snap.Definitions[parent.run.WorkflowRef].Jobs[jobID]
+		ref, refErr := CanonicalLocalRef(job.Uses)
+		if !ok || refErr != nil || ref != child.run.WorkflowRef || !JSONValuesEqual(child.snap.Package, parent.snap.Package) || (child.snap.ReusableInvocation == nil) != (job.ForEach != nil) {
+			return false, nil
+		}
+		if err = ctx.Err(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }

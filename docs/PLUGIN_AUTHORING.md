@@ -254,7 +254,8 @@ original admission, package, inputs, secret references and optional identity
 capture deadline must agree. The final family-row fence discards an observation when its checkpoint advances.
 Within the same existing bounded caller context, typed public reads can perform
 an entirely fresh proof after the original root is claimed or releases its owner,
-or a captured reusable descendant is admitted. Every new proof rechecks the full
+or a captured reusable descendant, independently journaled ordered descendant,
+or original recovery-validation member is admitted. Every new proof rechecks the full
 family, current source and policy, and original admission before returning data.
 A read without a caller deadline performs one observation. Helper capabilities
 still reject changed physical owners; queries share no proof with later requests.

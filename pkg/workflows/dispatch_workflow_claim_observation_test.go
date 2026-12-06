@@ -75,10 +75,23 @@ func TestWorkflowPublicLookupAcceptsFreshProofAfterOriginalRootClaim(t *testing.
 	}
 }
 
-func workflowPublicChildFixture(t *testing.T) (*Executor, *SQLiteStore, *Run, DispatchWorkflowReadExpected, *Run, Snapshot) {
+func workflowPublicChildFixture(t *testing.T, ordered ...bool) (*Executor, *SQLiteStore, *Run, DispatchWorkflowReadExpected, *Run, Snapshot) {
 	t.Helper()
-	e, store, engine, _, req := envelopeBoundFixture(t, "on: {workflow_call: {inputs: {count: {type: number, required: true}}}}\njobs: {call: {uses: workflows/child.yml, with: {count: '${{ inputs.count }}'}}}\n", "")
+	rootSource := "on: {workflow_call: {inputs: {count: {type: number, required: true}}}}\njobs:\n  call:\n    uses: workflows/child.yml\n    with: {count: '${{ inputs.count }}'}\n"
+	if len(ordered) > 2 && ordered[2] {
+		rootSource += "    repeat: {max-attempts: 2, until: '${{ iteration.number == 2 }}'}\n"
+	}
+	if len(ordered) > 0 && ordered[0] {
+		rootSource += "    for-each: {items: [one], key: '${{ item }}'}\n"
+	}
+	e, store, engine, _, req := envelopeBoundFixture(t, rootSource, "")
 	recaptureEnvelopeFixture(t, &req, engine, func(record *NativePlanRecord) {
+		if len(ordered) > 1 && ordered[1] {
+			record.Sources = append(record.Sources,
+				NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/leaf.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {count: {type: number, required: true}}}}\njobs: {work: {steps: [{id: forbidden, run: forbidden-live-command, shell: sh}]}}\n")}},
+				NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {count: {type: number, required: true}}}}\njobs: {nested: {uses: workflows/leaf.yml, with: {count: '${{ inputs.count }}'}}}\n")}})
+			return
+		}
 		record.Sources = append(record.Sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/child.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {count: {type: number, required: true}}}}\njobs: {work: {steps: [{id: forbidden, run: forbidden-live-command, shell: sh}]}}\n")}})
 	})
 	entries := []AssetInput{}
@@ -108,11 +121,37 @@ func workflowPublicChildFixture(t *testing.T) (*Executor, *SQLiteStore, *Run, Di
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := &Run{Version: 1, ID: reusableChildID(root.ID, "call", 1), OriginID: root.ID, NativePlanSHA: root.NativePlanSHA, WorkflowRef: "workflows/child.yml", Status: RunStatusQueued, StartedAt: root.StartedAt, Jobs: map[string]JobExecution{}}
+	childIteration := 1
+	if len(ordered) > 2 && ordered[2] {
+		childIteration = 2
+	}
+	child := &Run{Version: 1, ID: reusableChildID(root.ID, "call", childIteration), OriginID: root.ID, NativePlanSHA: root.NativePlanSHA, WorkflowRef: "workflows/child.yml", Status: RunStatusQueued, StartedAt: root.StartedAt, Jobs: map[string]JobExecution{}}
 	childSnap := snap
 	childSnap.RequestID = ""
 	childSnap.NativePlan = nativePlanChildBinding(snap.NativePlan)
-	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: root.ID, JobID: "call", Iteration: 1}
+	childSnap.ReusableInvocation = &reusableInvocation{ParentRunID: root.ID, JobID: "call", Iteration: childIteration}
+	if len(ordered) > 0 && ordered[0] {
+		e.Roles = snap.Roles
+		plan, x := e.iterationPlan("call", snap.Definitions[root.WorkflowRef].Jobs["call"], snap.Inputs, RunRequest{runID: root.ID, Metadata: snap.Metadata, Execution: snap.Execution, actionContracts: snap.ActionContracts}, nil, snap.Definitions)
+		if x != nil {
+			t.Fatal(x)
+		}
+		if x = store.PinIteration(t.Context(), plan); x != nil {
+			t.Fatal(x)
+		}
+		item := IterationItemResult{PlanFingerprint: plan.Fingerprint, Key: plan.Items[0].Key, Number: 1, Attempt: 1, Status: "pending"}
+		item.ChildID = iterationChildID(root.ID, "call", item.Key, item.Attempt)
+		item.Fingerprint = iterationResultHash(item)
+		if x = store.AppendIteration(t.Context(), root.ID, "call", item); x != nil {
+			t.Fatal(x)
+		}
+		child.ID = item.ChildID
+		childSnap.ReusableInvocation = nil
+		childSnap.Inputs = plan.Items[0].Inputs
+		childSnap.Metadata, _ = cloneJSONValue(snap.Metadata).(map[string]any)
+		childSnap.Metadata["iteration_ancestors"] = []any{item.ChildID}
+		childSnap.Metadata["iteration_logical_run_id"] = actionHash([]any{root.ID, "call", item.Key})
+	}
 	e.nativePlan = req.NativePlan
 	if err = e.stageNativePlanOccurrence(t.Context(), *child, &childSnap); err != nil {
 		t.Fatal("actual child occurrence", err)
@@ -149,7 +188,7 @@ func TestWorkflowPublicLookupAcceptsFreshProofAfterReusableChildAdmission(t *tes
 		t.Fatal("fresh postadmission proof", fresh, freshErr)
 	}
 	if err != nil || got == nil {
-		t.Fatalf("public read failed normal captured reusable admission: %v; fresh subsequent full proof succeeded", err)
+		t.Fatalf("public read failed normal captured child admission: %v; fresh subsequent full proof succeeded", err)
 	}
 }
 
@@ -488,5 +527,250 @@ func TestWorkflowPublicResultCrossesActualCompletedCheckpoint(t *testing.T) {
 	attempts, x := store.Attempts(ctx, run.ID)
 	if x != nil || len(attempts) != 1 || attempts[0].Status != RunStatusSucceeded || boundary.calls != 1 {
 		t.Fatal("actual durable step was not completed once", attempts, x, boundary.calls)
+	}
+}
+
+func TestWorkflowPublicLookupAcceptsFreshProofAfterOrderedChildAdmission(t *testing.T) {
+	e, store, root, expected, child, snap := workflowPublicChildFixture(t, true)
+	v := &workflowClaimObservationBarrier{NativePlanVerifier: store.currentNativePlanVerifier(), ready: make(chan struct{}), joined: make(chan error, 1)}
+	store.nativePlanMu.Lock()
+	store.nativePlanEngine = v
+	store.nativePlanMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		select {
+		case <-v.ready:
+		case <-ctx.Done():
+			v.joined <- ctx.Err()
+			done <- ctx.Err()
+			return
+		}
+		err := store.Admit(ctx, child, snap)
+		v.joined <- err
+		done <- err
+	}()
+	got, err := e.LookupDispatcherWorkflow(ctx, expected)
+	if writer := <-done; writer != nil {
+		t.Fatal("actual ordered admission", writer)
+	}
+	fresh, freshErr := e.LookupDispatcherWorkflow(ctx, expected)
+	if freshErr != nil || fresh == nil || fresh.RunID != root.ID {
+		t.Fatal("fresh postadmission proof", fresh, freshErr)
+	}
+	if err != nil || got == nil {
+		t.Fatalf("public read failed normal captured child admission: %v; fresh subsequent full proof succeeded", err)
+	}
+}
+
+// Each mutation happens after actual child admission and before the reader's
+// final transaction. Independent ordered journals are evidence, never inferred
+// from a child ID or an otherwise valid source envelope.
+func TestWorkflowPublicOrderedChildRefusesInvalidJournal(t *testing.T) {
+	for _, injury := range []string{"missing-admission", "malformed-admission", "wrong-plan", "foreign-journal-parent", "changed-input", "missing-source-link"} {
+		t.Run(injury, func(t *testing.T) {
+			e, store, root, expected, child, snap := workflowPublicChildFixture(t, true)
+			v := &workflowClaimObservationBarrier{NativePlanVerifier: store.currentNativePlanVerifier(), ready: make(chan struct{}), joined: make(chan error, 1)}
+			store.nativePlanMu.Lock()
+			store.nativePlanEngine = v
+			store.nativePlanMu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				select {
+				case <-v.ready:
+				case <-ctx.Done():
+					v.joined <- ctx.Err()
+					done <- ctx.Err()
+					return
+				}
+				err := store.Admit(ctx, child, snap)
+				if err == nil {
+					switch injury {
+					case "missing-admission":
+						_, err = store.db.ExecContext(ctx, "DELETE FROM iteration_attempts WHERE run_id=?", root.ID)
+					case "malformed-admission":
+						_, err = store.db.ExecContext(ctx, "UPDATE iteration_attempts SET record='{' WHERE run_id=?", root.ID)
+					case "foreign-journal-parent", "wrong-plan":
+						var plan IterationPlan
+						plan, err = store.IterationPlan(ctx, root.ID, "call")
+						if err == nil {
+							if injury == "foreign-journal-parent" {
+								plan.RunID = "foreign"
+							} else {
+								plan.Fingerprint = strings.Repeat("f", 64)
+							}
+							var raw []byte
+							raw, err = json.Marshal(plan)
+							if err == nil {
+								_, err = store.db.ExecContext(ctx, "UPDATE iteration_plans SET record=? WHERE run_id=?", raw, root.ID)
+							}
+						}
+					case "changed-input":
+						snap.Inputs = map[string]any{"count": 3}
+						var raw []byte
+						raw, err = json.Marshal(snap)
+						if err == nil {
+							_, err = store.db.ExecContext(ctx, "UPDATE runs SET snapshot=? WHERE id=?", raw, child.ID)
+						}
+					case "missing-source-link":
+						_, err = store.db.ExecContext(ctx, "DELETE FROM run_helper_assets WHERE run_id=?", child.ID)
+					}
+				}
+				v.joined <- err
+				done <- err
+			}()
+			got, err := e.LookupDispatcherWorkflow(ctx, expected)
+			if writer := <-done; writer != nil {
+				t.Fatal("writer", writer)
+			}
+			if got != nil || err == nil || errors.Is(err, errDispatcherWorkflowLifecycleAdvanced) {
+				t.Fatal("unverified ordered child accepted", got, err, v.calls.Load())
+			}
+		})
+	}
+}
+
+func TestWorkflowPublicLookupCrossesNestedOrderedReusableAdmission(t *testing.T) {
+	e, store, root, expected, child, snap := workflowPublicChildFixture(t, true, true)
+	leaf := &Run{Version: 1, ID: reusableChildID(child.ID, "nested", 1), OriginID: root.ID, NativePlanSHA: root.NativePlanSHA, WorkflowRef: "workflows/leaf.yml", Status: RunStatusRunning, StartedAt: root.StartedAt, Jobs: map[string]JobExecution{}}
+	leafSnap := snap
+	leafSnap.NativePlan = nativePlanChildBinding(snap.NativePlan)
+	leafSnap.ReusableInvocation = &reusableInvocation{ParentRunID: child.ID, JobID: "nested", Iteration: 1}
+	leafSnap.Metadata, _ = cloneJSONValue(snap.Metadata).(map[string]any)
+	leafSnap.Metadata["iteration_logical_run_id"] = actionHash([]any{nativeString(snap.Metadata, "iteration_logical_run_id"), "nested", 1})
+	if err := e.stageNativePlanOccurrence(t.Context(), *leaf, &leafSnap); err != nil {
+		t.Fatal(err)
+	}
+	v := &workflowClaimObservationBarrier{NativePlanVerifier: store.currentNativePlanVerifier(), ready: make(chan struct{}), joined: make(chan error, 1)}
+	store.nativePlanMu.Lock()
+	store.nativePlanEngine = v
+	store.nativePlanMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		select {
+		case <-v.ready:
+		case <-ctx.Done():
+			v.joined <- ctx.Err()
+			done <- ctx.Err()
+			return
+		}
+		err := store.Admit(ctx, child, snap)
+		if err == nil {
+			err = store.Admit(ctx, leaf, leafSnap)
+		}
+		v.joined <- err
+		done <- err
+	}()
+	got, err := e.LookupDispatcherWorkflow(ctx, expected)
+	if writer := <-done; writer != nil {
+		t.Fatal("nested actual admissions", writer)
+	}
+	if err != nil || got == nil || got.RunID != root.ID || v.calls.Load() < 4 {
+		t.Fatal("nested new members were not freshly proven", got, err, v.calls.Load())
+	}
+}
+
+func TestWorkflowPublicValidationAdmission(t *testing.T) {
+	for _, injury := range []string{"none", "foreign-parent", "changed-input", "foreign-source"} {
+		t.Run(injury, func(t *testing.T) {
+			store, root, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
+			e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
+			expected := workflowReadExpected(t, e, store, root, p)
+			_, snap, err := store.Load(t.Context(), root.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			validation := &Run{Version: 1, ID: randomID(), OriginID: root.ID, NativePlanSHA: root.NativePlanSHA, WorkflowRef: root.WorkflowRef, Status: RunStatusRunning, Owner: randomID(), Generation: 1, StartedAt: time.Now().UTC(), Jobs: map[string]JobExecution{}}
+			snap.RequestID = ""
+			snap.NativePlan = nativePlanChildBinding(snap.NativePlan)
+			snap.Metadata, _ = cloneJSONValue(snap.Metadata).(map[string]any)
+			snap.Metadata["native_plan_validation_of"] = root.ID
+			if err = e.stageNativePlanOccurrence(t.Context(), *validation, &snap); err != nil {
+				t.Fatal(err)
+			}
+			v := &workflowClaimObservationBarrier{NativePlanVerifier: store.currentNativePlanVerifier(), ready: make(chan struct{}), joined: make(chan error, 1)}
+			store.nativePlanMu.Lock()
+			store.nativePlanEngine = v
+			store.nativePlanMu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				select {
+				case <-v.ready:
+				case <-ctx.Done():
+					v.joined <- ctx.Err()
+					done <- ctx.Err()
+					return
+				}
+				err := store.Admit(context.WithValue(ctx, taskGroupValidationKey{}, root.ID), validation, snap)
+				if err == nil && injury != "none" {
+					switch injury {
+					case "foreign-parent":
+						snap.Metadata["native_plan_validation_of"] = "foreign"
+					case "changed-input":
+						snap.Inputs = map[string]any{"foreign": true}
+					case "foreign-source":
+						snap.NativePlan.Source.ID = strings.Repeat("f", 64)
+					}
+					var raw []byte
+					raw, err = json.Marshal(snap)
+					if err == nil {
+						_, err = store.db.ExecContext(ctx, "UPDATE runs SET snapshot=? WHERE id=?", raw, validation.ID)
+					}
+				}
+				v.joined <- err
+				done <- err
+			}()
+			got, err := e.LookupDispatcherWorkflow(ctx, expected)
+			if writer := <-done; writer != nil {
+				t.Fatal("actual validation admission", writer)
+			}
+			if injury == "none" {
+				if err != nil || got == nil || got.RunID != root.ID || v.calls.Load() < 3 {
+					t.Fatal("validation member not freshly proven", got, err, v.calls.Load())
+				}
+			} else if got != nil || err == nil || errors.Is(err, errDispatcherWorkflowLifecycleAdvanced) {
+				t.Fatal("unverified validation member accepted", got, err, v.calls.Load())
+			}
+		})
+	}
+}
+
+func TestWorkflowPublicLookupCrossesRepeatedReusableAdmission(t *testing.T) {
+	e, store, root, expected, child, snap := workflowPublicChildFixture(t, false, false, true)
+	if snap.ReusableInvocation == nil || snap.ReusableInvocation.Iteration != 2 {
+		t.Fatal("not the actual repeated-child coordinate")
+	}
+	v := &workflowClaimObservationBarrier{NativePlanVerifier: store.currentNativePlanVerifier(), ready: make(chan struct{}), joined: make(chan error, 1)}
+	store.nativePlanMu.Lock()
+	store.nativePlanEngine = v
+	store.nativePlanMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		select {
+		case <-v.ready:
+		case <-ctx.Done():
+			v.joined <- ctx.Err()
+			done <- ctx.Err()
+			return
+		}
+		err := store.Admit(ctx, child, snap)
+		v.joined <- err
+		done <- err
+	}()
+	got, err := e.LookupDispatcherWorkflow(ctx, expected)
+	if writer := <-done; writer != nil {
+		t.Fatal("actual repeat admission", writer)
+	}
+	if err != nil || got == nil || got.RunID != root.ID || v.calls.Load() < 3 {
+		t.Fatal("repeat child not freshly proven", got, err, v.calls.Load())
 	}
 }

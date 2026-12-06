@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -659,8 +660,17 @@ type nativePlanOrderedAdmission struct {
 
 const nativePlanOrderedAdmissionsQuery = `SELECT item_key,number,record FROM iteration_attempts WHERE run_id=? AND job_id=? AND phase='admitted'`
 
+type nativePlanOrderedQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 func (s *SQLiteStore) nativePlanOrderedAdmissions(ctx context.Context, parent, job string, needed map[string]bool, admitted map[string]nativePlanOrderedAdmission) error {
-	rows, err := s.db.QueryContext(ctx, nativePlanOrderedAdmissionsQuery, parent, job)
+	return readNativePlanOrderedAdmissions(ctx, s.db, parent, job, needed, admitted)
+}
+
+func readNativePlanOrderedAdmissions(ctx context.Context, query nativePlanOrderedQuery, parent, job string, needed map[string]bool, admitted map[string]nativePlanOrderedAdmission) error {
+	rows, err := query.QueryContext(ctx, nativePlanOrderedAdmissionsQuery, parent, job)
 	if err != nil {
 		return err
 	}
@@ -704,8 +714,12 @@ func (s *SQLiteStore) nativePlanOrderedAdmissions(ctx context.Context, parent, j
 	if len(relevant) == 0 {
 		return nil
 	}
-	plan, err := s.IterationPlan(ctx, parent, job)
-	if err != nil {
+	var plan IterationPlan
+	var raw []byte
+	if err := query.QueryRowContext(ctx, "SELECT record FROM iteration_plans WHERE run_id=? AND job_id=?", parent, job).Scan(&raw); err != nil {
+		return nativePlanVerificationError(err)
+	}
+	if err := decodeJSONWithNumbers(raw, &plan); err != nil {
 		return nativePlanVerificationError(err)
 	}
 	if plan.RunID != parent || plan.JobID != job {
