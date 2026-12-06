@@ -541,6 +541,13 @@ keep execution holds until those separate checks pass.
 
 ## Authenticated retained source closure
 
+Each identity read loads every distinct original-action, active-owner and root
+row through ordinary complete-family verification. When two coordinates name
+the same physical row, that read reuses its already loaded run/snapshot. The
+independent dispatcher projection and final admission/fence checks still run.
+This reuse ends with the individual read; subsequent reads freshly verify the
+family and reject source/admission/owner changes.
+
 The supplied-control consumer must associate its compact helper mount with the
 complete original staged source before using a component result. The bounded
 `get_current_source_closure_v1` task-state operation supplies that missing

@@ -34,7 +34,7 @@ func (b *sourceClosureBoundary) CheckDefinitions(all map[string]*Workflow) error
 	return b.executor.pinHelperBundles(context.Background(), all)
 }
 
-func sourceClosureEndpoint(t *testing.T) (*taskStateService, *SQLiteStore, *Run, context.Context, ActionContext, *NativePlanCapture) {
+func sourceClosureEndpoint(t *testing.T, nested ...bool) (*taskStateService, *SQLiteStore, *Run, context.Context, ActionContext, *NativePlanCapture) {
 	t.Helper()
 	source := `jobs:
   accept:
@@ -55,6 +55,14 @@ func sourceClosureEndpoint(t *testing.T) (*taskStateService, *SQLiteStore, *Run,
 	})
 	e.Boundary = &sourceClosureBoundary{boundary}
 	recaptureEnvelopeFixture(t, &req, engine, func(record *NativePlanRecord) {
+		if len(nested) == 1 && nested[0] {
+			for i := range record.Sources {
+				if record.Sources[i].Input.Path == "workflows/main.yml" {
+					record.Sources[i].Input.Data = []byte("jobs: {call: {uses: workflows/helper.yml}}\n")
+				}
+			}
+			record.Sources = append(record.Sources, NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "workflows/helper.yml", Mode: 0644, Data: []byte("on: {workflow_call: {}}\n" + source)}})
+		}
 		record.Sources = append(record.Sources,
 			NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "originals", Mode: fs.ModeDir | 0750}},
 			NativePlanSource{Classification: "nonsecret", Input: AssetInput{Path: "originals/closure.json", Mode: 0640, Data: []byte(`{"original":true}`)}},
