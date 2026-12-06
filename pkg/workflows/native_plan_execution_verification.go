@@ -42,6 +42,7 @@ type verifiedNativePlanRead struct {
 	id       string
 	run      *Run
 	snapshot Snapshot
+	identity *helperIdentityFamilyRead
 }
 
 func (e *Executor) loadVerifiedNativePlanRead(ctx context.Context, id string, view *verifiedNativePlanRead) (*Run, Snapshot, *NativePlanExecution, error) {
@@ -66,7 +67,11 @@ func (e *Executor) loadVerifiedNativePlanRead(ctx context.Context, id string, vi
 	}
 	engine, _ := e.Agents.(NativePlanEngine)
 	verifier := &executionFamilyVerifier{installed: store.currentNativePlanVerifier(), current: executorPlanVerifier{executor: e, engine: engine}, read: view}
-	if err := store.verifyNativePlan(ctx, id, verifier); err != nil {
+	var identity []*helperIdentityFamilyRead
+	if view != nil && view.identity != nil {
+		identity = append(identity, view.identity)
+	}
+	if err := store.verifyNativePlan(ctx, id, verifier, identity...); err != nil {
 		return nil, snap, nil, err
 	}
 	if snap.NativePlan != nil && verifier.execution == nil {

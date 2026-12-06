@@ -708,12 +708,13 @@ independent admission and owner fences.
 
 ## Authenticated retained source closure
 
-Each identity read loads every distinct original-action, active-owner and root
-row through ordinary complete-family verification. When two coordinates name
-the same physical row, that read reuses its already loaded run/snapshot. The
-independent dispatcher projection and final admission/fence checks still run.
-This reuse ends with the individual read; subsequent reads freshly verify the
-family and reject source/admission/owner changes.
+Each identity read obtains the original-action, active-owner and root rows from
+one complete-family verification. Its final transaction checks the exact family
+membership and every retained record, snapshot, generation, owner and origin,
+then independently joins the original admission and active execution fence.
+Private row observations are bounded to 4096 members and 64 MiB and never leave
+the query. Subsequent reads freshly verify the family and reject changed source,
+admission or ownership.
 
 The supplied-control consumer must associate its compact helper mount with the
 complete original staged source before using a component result. The bounded
@@ -727,7 +728,9 @@ captured file declarations. It requires the independently retained, root-owned
 helper bundle to match those declarations and verifies its owned files. Missing
 or unpinned bundles, unsupported nested/foreach helper coordinates and ordinary
 commands cannot supply this proof. After projection, admission and the current
-owner/generation are verified again. Recovery keeps the original physical helper
+owner/generation are verified again by a separate complete-family read. The entry
+identity and source projection share the same verified capture; the final read
+never adopts that earlier proof. Recovery keeps the original physical helper
 coordinate and bundle while reporting the active runtime owner.
 
 The version-1 response has kind `helper-source-closure-v1`,

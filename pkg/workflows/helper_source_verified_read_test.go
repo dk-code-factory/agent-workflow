@@ -16,11 +16,10 @@ func TestHelperSourceClosureUsesOneVerifiedOriginalView(t *testing.T) {
 	store.nativePlanMu.Unlock()
 	for i := 1; i <= 2; i++ {
 		got, err := s.readHelperSourceClosure(ctx, &helperInvocation{helperCoordinate(ac), "reconcile"})
-		// Each owner read shares one original/root family pass, retaining the
-		// independent admission pass (four callbacks). Source adds two more.
-		// Previously these same independent reads required fourteen callbacks.
-		if err != nil || got == nil || verifier.calls != 10*i {
-			t.Fatalf("source verified-family callbacks=%d want=%d error=%v", verifier.calls, 10*i, err)
+		// Entry identity/source share one complete pass; the final ownership
+		// observation independently verifies both physical rows again.
+		if err != nil || got == nil || verifier.calls != 4*i {
+			t.Fatalf("source verified-family callbacks=%d want=%d error=%v", verifier.calls, 4*i, err)
 		}
 	}
 }
