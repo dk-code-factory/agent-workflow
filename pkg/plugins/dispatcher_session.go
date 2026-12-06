@@ -402,6 +402,9 @@ func (b *dispatcherBridge) handleBoundKind(ctx context.Context, call dispatcherC
 		if err = r.Validate(); err != nil {
 			return nil, err
 		}
+		if err = b.retainIdentityClip(ctx, r); err != nil {
+			return nil, err
+		}
 		result = r
 	case "session_result":
 		if b.ops.SessionResult == nil {

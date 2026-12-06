@@ -206,11 +206,12 @@ type dispatcherOperations struct {
 }
 
 type dispatcherBridge struct {
-	scope     DispatchScope
-	ops       dispatcherOperations
-	mu        sync.Mutex
-	attempted bool
-	sessions  map[string]bool
+	scope        DispatchScope
+	ops          dispatcherOperations
+	mu           sync.Mutex
+	attempted    bool
+	identityClip *dispatcherIdentityClip
+	sessions     map[string]bool
 }
 
 func newDispatcherBridge(scope DispatchScope, request json.RawMessage, ops dispatcherOperations) (*dispatcherBridge, error) {
@@ -237,6 +238,12 @@ func (b *dispatcherBridge) retained(p *workflows.DispatchProjection, derived str
 }
 
 func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (json.RawMessage, error) {
+	bounded, cancel, clipErr := b.identityClipContext(ctx, call.Operation)
+	if clipErr != nil {
+		return nil, clipErr
+	}
+	defer cancel()
+	ctx = bounded
 	if err := b.scope.Validate(); err != nil {
 		return nil, err
 	}
