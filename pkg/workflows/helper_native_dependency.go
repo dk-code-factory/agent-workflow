@@ -67,6 +67,12 @@ func decodeHelperNativeDependency(raw []byte) error {
 // captured direct Needs can select a result; neither a caller selector nor a
 // workflow output participates. Nested/foreach boundaries remain unsupported.
 func (s *taskStateService) readHelperNativeDependency(ctx context.Context, invocation *helperInvocation) (*HelperNativeDependencyEvidence, error) {
+	return s.readHelperNativeDependencyBound(ctx, invocation, nil)
+}
+
+// v1 supplies no extra projection and retains its original wire and checks.
+// v2 receives only fields built inside this same fully fenced observation.
+func (s *taskStateService) readHelperNativeDependencyBound(ctx context.Context, invocation *helperInvocation, extra *helperNativeDependencyV2Fields) (*HelperNativeDependencyEvidence, error) {
 	current, err := s.store.currentHelperRun(ctx, invocation)
 	if err != nil {
 		return nil, err
@@ -158,6 +164,11 @@ func (s *taskStateService) readHelperNativeDependency(ctx context.Context, invoc
 	if worker.Skill != nil {
 		out.SkillIdentity = actionHash(worker.Skill)
 	}
+	if extra != nil {
+		if err = s.projectHelperNativeDependencyV2(ctx, extra, selected, worker, message); err != nil {
+			return nil, err
+		}
+	}
 	// Re-read exact original sources after projection; a result is not a lease.
 	again, againCoordinate, err := s.helperNativeAttempt(ctx, current, bound.Capture)
 	if err != nil {
@@ -173,6 +184,12 @@ func (s *taskStateService) readHelperNativeDependency(ctx context.Context, invoc
 	}
 	if againCoordinate != coordinate || actionHash(again) != actionHash(selected) || actionHash(workerAfter) != actionHash(worker) || actionHash(messagesAfter) != actionHash(messages) {
 		return nil, fmt.Errorf("native dependency changed during read")
+	}
+	if extra != nil && extra.ownerAttempt != nil {
+		ownerAfter, err := s.helperNativeOriginalAttempt(ctx, selected.RunID, extra.ownerAttempt.ID)
+		if err != nil || actionHash(ownerAfter) != actionHash(extra.ownerAttempt) {
+			return nil, fmt.Errorf("native dependency v2 message owner changed during read")
+		}
 	}
 	after, err := s.store.currentHelperRun(ctx, invocation)
 	if err != nil {
