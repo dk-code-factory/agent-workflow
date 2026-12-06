@@ -9,7 +9,7 @@ import (
 )
 
 // HelperComponentSelection contains query data, never source or identity claims.
-// V1 supports baseline components only; skill sources cannot be supplied here.
+// Both read operations use this selection; skill sources cannot be supplied here.
 type HelperComponentSelection struct {
 	Workflow       string         `json:"workflow"`
 	Job            string         `json:"job"`
@@ -42,8 +42,23 @@ type NativeComponentEffectiveControls struct {
 	FormattingTool bool        `json:"formatting_tool"`
 }
 
+// NativeSelectedSkillControls preserves the engine-owned selected projection.
+// Argument and child text remain bound by digests and are never echoed.
+type NativeSelectedSkillControls struct {
+	Identity                     string   `json:"identity"`
+	BindingRef                   string   `json:"binding_ref"`
+	Profile                      string   `json:"profile"`
+	ArgumentsDigest              string   `json:"arguments_digest"`
+	ChildrenDigest               string   `json:"children_digest"`
+	Resources                    []string `json:"resources"`
+	EffectiveTools               []string `json:"effective_parent_tools"`
+	ResolvedEffort               string   `json:"resolved_effort"`
+	ContinuationRequiresEvidence bool     `json:"continuation_requires_evidence"`
+}
+
 // NativeComponentControls is produced only by the actual configured engine.
 type NativeComponentControls struct {
+	SelectedSkill     *NativeSelectedSkillControls      `json:"selected_skill,omitempty"`
 	Status            string                            `json:"status"`
 	Reason            string                            `json:"reason,omitempty"`
 	DefinitionSHA256  string                            `json:"definition_sha256,omitempty"`
@@ -59,6 +74,12 @@ type NativeComponentControls struct {
 // The caller supplies owned retained sources and the engine verification record.
 type NativePlanComponentInspector interface {
 	InspectNativePlanComponentControls(context.Context, *NativePlanCapture, json.RawMessage, HelperComponentSelection) (*NativeComponentControls, error)
+}
+
+// NativePlanSelectedComponentInspector reads only selected sources already
+// owned by the retained capture. Query data cannot supply a source mapping.
+type NativePlanSelectedComponentInspector interface {
+	InspectNativePlanSelectedComponentControls(context.Context, *NativePlanCapture, json.RawMessage, HelperComponentSelection) (*NativeComponentControls, error)
 }
 
 type HelperComponentEvidence struct {
@@ -99,6 +120,12 @@ func decodeHelperComponent(raw []byte) (HelperComponentSelection, error) {
 }
 
 func (s *taskStateService) inspectHelperComponent(ctx context.Context, invocation *helperInvocation, selected HelperComponentSelection) (*HelperComponentEvidence, error) {
+	return s.inspectHelperComponentMode(ctx, invocation, selected, false)
+}
+func (s *taskStateService) inspectHelperSelectedComponent(ctx context.Context, invocation *helperInvocation, selected HelperComponentSelection) (*HelperComponentEvidence, error) {
+	return s.inspectHelperComponentMode(ctx, invocation, selected, true)
+}
+func (s *taskStateService) inspectHelperComponentMode(ctx context.Context, invocation *helperInvocation, selected HelperComponentSelection, selectedSkills bool) (*HelperComponentEvidence, error) {
 	current, err := s.store.currentHelperRun(ctx, invocation)
 	if err != nil {
 		return nil, err
@@ -106,9 +133,19 @@ func (s *taskStateService) inspectHelperComponent(ctx context.Context, invocatio
 	if s.executor == nil {
 		return nil, fmt.Errorf("actual component inspector unavailable")
 	}
-	inspector, ok := s.executor.Agents.(NativePlanComponentInspector)
-	if !ok {
-		return nil, fmt.Errorf("actual component inspector unavailable")
+	var inspect func(context.Context, *NativePlanCapture, json.RawMessage, HelperComponentSelection) (*NativeComponentControls, error)
+	if selectedSkills {
+		inspector, ok := s.executor.Agents.(NativePlanSelectedComponentInspector)
+		if !ok {
+			return nil, fmt.Errorf("actual selected component inspector unavailable")
+		}
+		inspect = inspector.InspectNativePlanSelectedComponentControls
+	} else {
+		inspector, ok := s.executor.Agents.(NativePlanComponentInspector)
+		if !ok {
+			return nil, fmt.Errorf("actual component inspector unavailable")
+		}
+		inspect = inspector.InspectNativePlanComponentControls
 	}
 	if err = s.executor.VerifyNativePlan(ctx, current.RuntimeOwner.RunID); err != nil {
 		return nil, err
@@ -120,7 +157,7 @@ func (s *taskStateService) inspectHelperComponent(ctx context.Context, invocatio
 	if err = s.executor.checkCapturedNativePlanEnvelope(bound.Capture); err != nil {
 		return nil, err
 	}
-	controls, err := inspector.InspectNativePlanComponentControls(ctx, bound.Capture, bound.Engine, selected)
+	controls, err := inspect(ctx, bound.Capture, bound.Engine, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -142,8 +179,12 @@ func (s *taskStateService) inspectHelperComponent(ctx context.Context, invocatio
 	if err != nil {
 		return nil, err
 	}
-	inputSHA := sha256.Sum256(append([]byte("helper-component-controls-v1\x00"), inputs...))
-	return &HelperComponentEvidence{Version: 1, Kind: "helper-component-controls-v1", ExecutionAuthority: "none", TaskPayload: "not_validated", CurrentRun: current,
+	kind := "helper-component-controls-v1"
+	if selectedSkills {
+		kind = "helper-selected-component-controls-v1"
+	}
+	inputSHA := sha256.Sum256(append([]byte(kind+"\x00"), inputs...))
+	return &HelperComponentEvidence{Version: 1, Kind: kind, ExecutionAuthority: "none", TaskPayload: "not_validated", CurrentRun: current,
 		Coordinate:      fmt.Sprintf("%s/jobs/%s/steps/%d", selected.Workflow, selected.Job, selected.Step),
 		ComponentSHA256: hex.EncodeToString(source[:]), InputsDigest: hex.EncodeToString(inputSHA[:]), Controls: controls}, nil
 }

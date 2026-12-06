@@ -489,10 +489,62 @@ read-only validation occurrence while preserving the original helper receipt.
 These fixtures establish deterministic contracts only. They make no released
 engine, provider/login, network containment or publication conformance claim.
 
+## Authenticated helper component reads
+
+An active structured helper can inspect one captured component through the
+authenticated task-state capability. The existing
+`inspect_component_controls_v1` operation rejects selected skills. The separate
+`inspect_selected_component_controls_v1` operation reads selected skills only
+from the original retained capture. Both requests have the same closed shape:
+
+```json
+{
+  "operation": "inspect_selected_component_controls_v1",
+  "component": {
+    "workflow": "./native.yml",
+    "job": "assessment",
+    "step": 1,
+    "inputs_classification": "nonsecret",
+    "inputs": {}
+  }
+}
+```
+
+Supply the component's complete original nonsecret inputs in `inputs`. No source,
+skill, identity or path authority can be added to this request. The selected
+operation requires every captured skill reference to match its original resolved
+root input, including declared defaults. Unsupported nested source mappings
+remain unsupported. A helper cannot change a directory string to authorize a
+different skill source.
+
+The response retains the current run/root identity and runtime owner, the exact
+component coordinate and source SHA256, and an inputs digest. Selected responses
+use kind `helper-selected-component-controls-v1`; the inputs digest is SHA256 of
+that kind, a NUL byte and the canonical JSON encoding of the owned input map.
+The engine verifies the original capture and current configuration, then checks
+ownership and admission again after inspection. Revoked capabilities and stale
+owners cannot retain access through an earlier inspection.
+
+An admitted result includes the effective model, effort, tools, grants, turns,
+role/runtime and definition/output digests. Its `selected_skill` object preserves
+the engine's `identity`, `binding_ref`, `profile`, `arguments_digest`,
+`children_digest`, `resources`, `effective_parent_tools`, `resolved_effort` and
+`continuation_requires_evidence`. Argument and child text are not returned.
+Admission also requires nonempty engine-owned scoped skill identity. Baseline
+results omit `selected_skill` and retain their existing evidence kind.
+
+These reads establish configured controls only. Every response carries
+`execution_authority: "none"` and `task_payload: "not_validated"`. They do not
+prove native execution, required child completion, continuation, independent
+verification or a mounted consumer's complete source closure. Consumers must
+keep execution holds until those separate checks pass.
+
 ## Deterministic acceptance evidence
 
 | Contract | Regression evidence |
 | --- | --- |
+| Authenticated selected-component controls match the actual configured engine; original source mappings and ordinary siblings stay strict | `TestRetainedSelectedComponentActualConfiguredControls`, `TestRetainedSelectedComponentRejectsSourceRemapAndEngineDrift`, `TestRetainedSelectedComponentKeepsOrdinarySiblingStrict` (recorded clean build metadata required) |
+| Closed selected queries retain read-only phase, capability and owner fencing | `TestHelperSelectedComponentAuthenticatedPhasesAndClosedQuery`, existing helper component ownership and schema regression tests |
 | Unchanged assessment/configuration leaves; typed/numeric defaults/overrides agree with imminent controls | `TestInspectPlanUnchangedConsumerLeavesResolveEffectiveControls`, `TestNativeOccurrenceControlsAgreeWithInspectedDefaults`; original consumer files retained under `pkg/clirunner/testdata/captured-consumer` |
 | Configured selection available before catalog; independent same-provider native/broker grants; Claude effort rejection | `TestInspectPlanRuntimeSelectionPrecedesCatalogAdmission`, `TestActualRuntimeSelectionRejectsChangedConfigBeforeGraphAdmission`, `TestInspectPlanEngineBrokerRoleGrantsAreIndependent`, `TestInspectPlanParameterizedClaudeEffortRejected` |
 | Unknown native controls/conditional/reusable/item occurrences stay pending until actual admission | `TestInspectPlanEnvelopePendingDoesNotAdmitRuntimeBranches`, `TestNativeEnvelopeAdmitsActualPendingOccurrenceAndRetainsWitness`, `TestNativeEnvelopeDynamicReusableInputsAndConditionRemainCaptured`, `TestNativeEnvelopeOrderedItemsAreIndependentlyAdmitted` |
