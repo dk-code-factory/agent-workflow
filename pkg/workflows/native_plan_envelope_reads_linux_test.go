@@ -71,8 +71,8 @@ func TestNativeEnvelopeSharedSourceReadsDoNotScaleWithFamily(t *testing.T) {
 					}
 				}
 				// Fresh restoration consumes the same owned bytes from complete
-				// Source/Record verification: one read, independent of F.
-				if opens[source] != 1 || opens[record] != 1 {
+				// Source/Record verification: two independent payload hashes, independent of F.
+				if opens[source] != 2 || opens[record] != 2 {
 					t.Fatal("shared bytes reread per member or trusted across Loads", count, load, opens[source], opens[record])
 				}
 				for _, witness := range witnesses {
