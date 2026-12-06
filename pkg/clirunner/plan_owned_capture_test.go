@@ -21,9 +21,11 @@ import (
 // changes classification, cancellation, or the capture implementation.
 type ownedCaptureContext struct {
 	context.Context
-	sourceChecks int
-	atHandoff    func() error
-	fired        bool
+	sourceChecks  int
+	atHandoff     func() error
+	fired         bool
+	handoffChecks int
+	fireAt        int
 }
 
 func (c *ownedCaptureContext) Err() error {
@@ -47,7 +49,10 @@ func (c *ownedCaptureContext) Err() error {
 	if strings.HasSuffix(direct, "/workflows.CaptureNativePlan") {
 		c.sourceChecks++
 	}
-	if strings.HasSuffix(direct, "/clirunner.capturePlan") && !inspector && !c.fired && c.atHandoff != nil {
+	if strings.HasSuffix(direct, "/clirunner.capturePlan") && !inspector {
+		c.handoffChecks++
+	}
+	if strings.HasSuffix(direct, "/clirunner.capturePlan") && !inspector && !c.fired && c.atHandoff != nil && (c.fireAt == 0 || c.handoffChecks == c.fireAt) {
 		c.fired = true
 		return c.atHandoff()
 	}
@@ -120,6 +125,11 @@ func TestOwnedCapturePrivateInspectorModesAndDetachment(t *testing.T) {
 	if got := inspectPlanOwned(t.Context(), request, testPlanBuild(), false, component); got.capture != nil {
 		t.Fatal("component inspection retained whole-plan capture")
 	}
+	unknown := testPlanBuild()
+	unknown["commit"] = "development"
+	if got := inspectPlanOwned(t.Context(), nativePlanFixture(), unknown, false, nil); got.capture != nil || got.report.Bound {
+		t.Fatal("unknown engine retained capture")
+	}
 	request.WorkspaceClassification = "secret"
 	if got := inspectPlanOwned(t.Context(), request, testPlanBuild(), false, nil); got.capture != nil {
 		t.Fatal("refusal retained capture")
@@ -169,7 +179,7 @@ func TestOwnedCaptureOriginalReferenceAndSingleSourcePass(t *testing.T) {
 
 func TestOwnedCaptureHandoffMutationsAndCancellationRefuse(t *testing.T) {
 	requireOwnedRecordedBuild(t)
-	variants := []string{"bytes", "path", "mode", "classification", "order", "credential", "utf8", "input", "skill", "secret-map", "cancel", "deadline", "reentrant", "secret-reference"}
+	variants := []string{"bytes", "path", "mode", "classification", "order", "credential", "utf8", "input", "skill", "secret-map", "cancel", "deadline", "reentrant", "secret-reference", "marshaler", "second-source", "second-input", "second-cancel"}
 	for _, variant := range variants {
 		t.Run(variant, func(t *testing.T) {
 			request := selectedSkillPlanFixture()
@@ -177,9 +187,13 @@ func TestOwnedCaptureHandoffMutationsAndCancellationRefuse(t *testing.T) {
 				request = ownedSecretMappingFixture()
 			}
 			ctx := &ownedCaptureContext{Context: t.Context()}
+			if strings.HasPrefix(variant, "second-") {
+				ctx.fireAt = 2
+			}
+			called := false
 			ctx.atHandoff = func() error {
 				switch variant {
-				case "bytes":
+				case "bytes", "second-source":
 					request.Sources[0].Input.Data[0] ^= 1
 				case "path":
 					request.Sources[0].Input.Path = "foreign"
@@ -193,15 +207,17 @@ func TestOwnedCaptureHandoffMutationsAndCancellationRefuse(t *testing.T) {
 					request.Sources[0].Input.Data = []byte("sk-abcdefghijklmnop")
 				case "utf8":
 					request.Sources[0].Input.Data = []byte{0xff}
-				case "input":
+				case "input", "second-input":
 					request.Inputs["subject"] = json.Number("123")
 				case "skill":
 					request.Skills[0].Prefix = "foreign"
+				case "marshaler":
+					request.Inputs["subject"] = planMarshalerTrap{called: &called}
 				case "secret-reference":
 					request.Envelope.SecretRefs["github_token"] = "FOREIGN_REFERENCE"
 				case "secret-map":
 					request.Inputs["subject"] = map[string]any{"secret": "sk-abcdefghijklmnop"}
-				case "cancel":
+				case "cancel", "second-cancel":
 					return context.Canceled
 				case "deadline":
 					return context.DeadlineExceeded
@@ -218,7 +234,10 @@ func TestOwnedCaptureHandoffMutationsAndCancellationRefuse(t *testing.T) {
 			if !ctx.fired || got != nil || err == nil {
 				t.Fatal("changed/expired handoff accepted", variant, got, err)
 			}
-			if variant == "cancel" && !errors.Is(err, context.Canceled) || variant == "deadline" && !errors.Is(err, context.DeadlineExceeded) {
+			if called {
+				t.Fatal("handoff invoked custom marshaler")
+			}
+			if (variant == "cancel" || variant == "second-cancel") && !errors.Is(err, context.Canceled) || variant == "deadline" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("lost cancellation", err)
 			}
 		})
