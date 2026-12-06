@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { isolatedSettings, isolatedEnvironment, assertIsolatedInitialization, assertSkillAcknowledgement, assertSelectedInitialization, assertNativeTaskPolicy, assertNativeTaskAcknowledgement, assertNativeTaskInitialization } from './isolation.mjs';
+import { isolatedSettings, isolatedEnvironment, assertIsolatedInitialization, assertSkillAcknowledgement, assertSelectedInitialization, selectedInitializationRefusalOutputs, assertNativeTaskPolicy, assertNativeTaskAcknowledgement, assertNativeTaskInitialization } from './isolation.mjs';
 
 const sdkVersion = '0.3.332';
 const sdkMetadata = JSON.parse(await readFile(new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk')), 'utf8'));
@@ -516,7 +516,7 @@ try {
 } catch (error) {
   if (brokerStream || effortRequested) { invalidateOriginal(error); if (nativeExit) await nativeExit; }
   terminal = true;
-  emit({ type: 'result', session_id: sessionID, status: 'failed', error_class: effortIntegrityFailed || isNativeEffortIntegrityError(error) ? 'action_integrity' : effortAuthenticationFailed ? 'authentication' : undefined, outputs: { ...(knownEffortTerminal ?? { usage: knownMessageUsage ?? partialUsage }), usage_incomplete: true, ...(attemptEvidence ? { native_attempt_error: attemptEvidence } : {}) }, error: effortControl ? effortIntegrityFailed || isNativeEffortIntegrityError(error) ? (effortAuthenticationFailed ? 'Native effort control integrity failed; authentication failed' : 'Native effort control integrity failed') : effortAuthenticationFailed ? 'Native effort original authentication failed' : 'Native effort original turn failed' : String(error) }); process.exitCode = 1;
+  emit({ type: 'result', session_id: sessionID, status: 'failed', error_class: effortIntegrityFailed || isNativeEffortIntegrityError(error) ? 'action_integrity' : effortAuthenticationFailed ? 'authentication' : undefined, outputs: { ...(knownEffortTerminal ?? { usage: knownMessageUsage ?? partialUsage }), usage_incomplete: true, ...(attemptEvidence ? { native_attempt_error: attemptEvidence } : {}), ...selectedInitializationRefusalOutputs(error) }, error: effortControl ? effortIntegrityFailed || isNativeEffortIntegrityError(error) ? (effortAuthenticationFailed ? 'Native effort control integrity failed; authentication failed' : 'Native effort control integrity failed') : effortAuthenticationFailed ? 'Native effort original authentication failed' : 'Native effort original turn failed' : String(error) }); process.exitCode = 1;
 } finally { terminal = true; clearTimeout(attemptTimer); releasePrompt(false); settleEffort(new Error('provider turn ended')); rejectPending(new Error('provider turn ended')); running?.close(); lines.close(); }
 
 function canonical(value) {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Pinned Claude Code 2.1.332 builtins. Unknown additions are rejected using the
 // actual system/init plugin set, rather than trusting this list alone.
 export const isolatedSettings = {
@@ -71,7 +73,7 @@ export function assertSelectedInitialization(message, skill) {
       // Hooks/model requests still use Agent; only that pinned alias is allowed.
       (Boolean(skill.child) && (message.tools.length !== 3 || !['Task', 'Read', 'Skill'].every(name => message.tools.includes(name)))) ||
       (message.plugin_errors !== undefined && (!Array.isArray(message.plugin_errors) || message.plugin_errors.length))) {
-    throw new Error('Provider initialization differs from admitted skill/plugin set');
+    throw selectedInitializationRefusal(message);
   }
 }
 
@@ -81,3 +83,24 @@ export const isolatedEnvironment = {
   DISABLE_COMPACT: '1',
   DISABLE_AUTO_COMPACT: '1',
 };
+
+// Refusal diagnostics retain the public SDK-decoded value, never a synthesized
+// init or permission. Only errors created by this guard can expose this output.
+const selectedInitializationRefusals = new WeakMap();
+function selectedInitializationRefusal(message) {
+  const error = new Error('Provider initialization differs from admitted skill/plugin set');
+  try {
+    const raw = JSON.stringify(message);
+    const diagnostic = { version: 1, kind: 'claude-selected-init-refusal-v1', raw_scope: 'sdk.system/init', bytes: Buffer.byteLength(raw, 'utf8'), sha256: createHash('sha256').update(raw).digest('hex'), raw };
+    if (Buffer.byteLength(JSON.stringify(diagnostic), 'utf8') > 1 << 20) {
+      delete diagnostic.raw;
+      diagnostic.raw_omitted = 'serialized_diagnostic_exceeds_1MiB';
+    }
+    selectedInitializationRefusals.set(error, JSON.stringify(diagnostic));
+  } catch { /* A diagnostic failure cannot replace the original refusal. */ }
+  return error;
+}
+export function selectedInitializationRefusalOutputs(error) {
+  const diagnostic = selectedInitializationRefusals.get(error);
+  return diagnostic === undefined ? {} : { native_selected_init_refusal_diagnostic: diagnostic };
+}
