@@ -5,9 +5,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,7 +31,10 @@ func TestDispatcherWorkflowReadNonLinuxHTTPCompatibility(t *testing.T) {
 	}}
 	defer transport.CloseIdleConnections()
 	client := &Client{HTTP: &http.Client{Transport: transport}}
-	scope := dispatcherHTTPIntent(t, t.TempDir()).Scope
+	scope := plugins.DispatchScope{Version: 1, RequestID: "original-observation", RequestDigest: strings.Repeat("1", 64), Skill: "compatibility", Workspace: t.TempDir(), OriginalRoot: t.TempDir(), OriginalDigest: strings.Repeat("2", 64), HostDigest: strings.Repeat("3", 64)}
+	if err := scope.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	for _, endpoint := range []string{"/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result", "/dispatcher/read-workflow-gates"} {
