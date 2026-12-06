@@ -187,7 +187,45 @@ func (i *Invocation) setLifetimeOwner(uid, gid int) error {
 	return nil
 }
 
+const (
+	containerHeartbeatStartupWindow = 3 * time.Second
+	containerHeartbeatStartupPeriod = 25 * time.Millisecond
+	containerHeartbeatPeriod        = 250 * time.Millisecond
+)
+
+// The faster sampling phase is bounded by the existing guardian lifetime window.
+// A delayed container still requires two live observations at the steady cadence.
+func heartbeatPeriod(elapsed time.Duration) time.Duration {
+	if elapsed < containerHeartbeatStartupWindow {
+		return containerHeartbeatStartupPeriod
+	}
+	return containerHeartbeatPeriod
+}
+
+// runHeartbeat keeps timer delivery and writes serial. Ticker delivery drops
+// missed periods; it never catches up a delayed startup with a write burst.
+func runHeartbeat(ctx context.Context, write func() error, elapsed func() time.Duration, period time.Duration, ticks <-chan time.Time, reset func(time.Duration)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+			if ctx.Err() != nil {
+				return
+			}
+			if next := heartbeatPeriod(elapsed()); next != period {
+				reset(next)
+				period = next
+			}
+			if write() != nil {
+				return
+			}
+		}
+	}
+}
+
 func (i *Invocation) StartHeartbeat() error {
+	started := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
 	i.stopHeartbeat = cancel
 	i.heartbeatDone = make(chan struct{})
@@ -213,18 +251,11 @@ func (i *Invocation) StartHeartbeat() error {
 	}
 	go func() {
 		defer close(i.heartbeatDone)
-		ticker := time.NewTicker(250 * time.Millisecond)
+		elapsed := func() time.Duration { return time.Since(started) }
+		period := heartbeatPeriod(elapsed())
+		ticker := time.NewTicker(period)
 		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if write() != nil {
-					return
-				}
-			}
-		}
+		runHeartbeat(ctx, write, elapsed, period, ticker.C, ticker.Reset)
 	}()
 	return nil
 }
