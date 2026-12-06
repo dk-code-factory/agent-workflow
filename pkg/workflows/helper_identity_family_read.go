@@ -5,8 +5,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
+
+// Only checkpoint bytes advanced while their original physical fences remained
+// identical. A bounded typed wait may discard the whole observation and verify
+// anew. Owner, membership, admission and verification errors never use this tag.
+var errHelperObservationAdvanced = errors.New("helper family changed during identity observation")
 
 // These observations belong to one identity request. They contain no mutable
 // workflow/input graph and are never installed on the store or a verifier.
@@ -48,6 +54,7 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	}
 	defer rows.Close()
 	count := 0
+	advanced := false
 	for rows.Next() {
 		var id, owner, origin string
 		var record, snapshot []byte
@@ -56,8 +63,11 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 			return err
 		}
 		prior, ok := v.rows[id]
-		if !ok || prior.generation != generation || prior.owner != owner || prior.origin != origin || !bytes.Equal(prior.record, record) || !bytes.Equal(prior.snapshot, snapshot) {
+		if !ok || prior.generation != generation || prior.owner != owner || prior.origin != origin {
 			return fmt.Errorf("helper family changed during identity observation")
+		}
+		if !bytes.Equal(prior.record, record) || !bytes.Equal(prior.snapshot, snapshot) {
+			advanced = true
 		}
 		count++
 		if err := ctx.Err(); err != nil {
@@ -69,6 +79,9 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	}
 	if count != len(v.rows) {
 		return fmt.Errorf("helper family membership changed during identity observation")
+	}
+	if advanced {
+		return errHelperObservationAdvanced
 	}
 	return rows.Close()
 }
