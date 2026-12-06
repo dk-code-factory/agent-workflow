@@ -237,14 +237,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				return nil, err
 			}
 			defer close()
-			p, err := s.lookupDispatcherBound(ctx, read.Session)
+			expected, err := s.dispatcherWorkflowReadExpected(ctx, read.Session)
 			if err != nil {
 				return nil, err
 			}
-			if p.RunID != read.RunID {
-				return nil, fmt.Errorf("dispatcher workflow run differs")
-			}
-			return s.Store.DispatchWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+			return s.Executor.ReadDispatcherWorkflowStatus(ctx, read.RunID, expected)
 		},
 		WaitWorkflowStatus: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error) {
 			if _, err := read.Session.WorkflowIntent(); err != nil {
@@ -270,17 +267,14 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				return nil, err
 			}
 			defer close()
-			p, err := s.lookupDispatcherBound(ctx, read.Session)
+			expected, err := s.dispatcherWorkflowReadExpected(ctx, read.Session)
 			if err != nil {
 				return nil, err
 			}
-			if p.RunID != read.RunID {
-				return nil, fmt.Errorf("dispatcher workflow run differs")
-			}
 			if _, present := ctx.Deadline(); !present {
-				return s.Store.DispatchWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+				return s.Executor.ReadDispatcherWorkflowStatus(ctx, read.RunID, expected)
 			}
-			return s.Executor.WaitDispatcherWorkflowStatus(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+			return s.Executor.WaitDispatcherWorkflowRead(ctx, read.RunID, expected)
 		},
 		WorkflowResult: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowResult, error) {
 			if _, err := read.Session.WorkflowIntent(); err != nil {
@@ -306,14 +300,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				return nil, err
 			}
 			defer close()
-			p, err := s.lookupDispatcherBound(ctx, read.Session)
+			expected, err := s.dispatcherWorkflowReadExpected(ctx, read.Session)
 			if err != nil {
 				return nil, err
 			}
-			if p.RunID != read.RunID {
-				return nil, fmt.Errorf("dispatcher workflow run differs")
-			}
-			return s.Store.DispatchWorkflowResult(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+			return s.Executor.ReadDispatcherWorkflowResult(ctx, read.RunID, expected)
 		},
 		ReadGates: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchGateProjection, error) {
 			s, close, err := open(ctx, read.Session)

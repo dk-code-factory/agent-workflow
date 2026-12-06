@@ -248,6 +248,12 @@ family gate reads work from owned captured bytes without current configuration
 or the old installation; unrelated roots and changed pure identities reject.
 The configured-boundary restriction for retained session reads also applies.
 
+Each typed lookup, status or result query compares the original pure capture,
+then performs a fresh complete current-engine/source/family verification. Its
+original admission, package, inputs, secret references and optional identity
+capture deadline must agree. The final family-row fence rejects changes during
+that observation. Queries share no verification result with later requests.
+
 `read_workflow_result` uses that same exact `workflow`/`run_id` binding. It adds
 `ready` and, only when ready, an `outputs` object to the lifecycle result.
 Readiness means that the successful root has finalized and its declared output

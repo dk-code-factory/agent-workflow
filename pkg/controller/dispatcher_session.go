@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,31 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
+
+// This preparatory comparison proves no result. The workflows reader performs
+// the final full family/current/source verification against these exact values.
+func (s *Server) dispatcherWorkflowReadExpected(ctx context.Context, i plugins.DispatchSessionIntent) (workflows.DispatchWorkflowReadExpected, error) {
+	if err := s.dispatcherSessionWorkspace(i); err != nil {
+		return workflows.DispatchWorkflowReadExpected{}, err
+	}
+	if _, err := i.WorkflowIntent(); err != nil {
+		return workflows.DispatchWorkflowReadExpected{}, err
+	}
+	bound, err := s.Store.DispatchSessionExecution(ctx, i.Provenance().AdmissionRequestID(), i.ExpectedIdentity)
+	if err != nil {
+		return workflows.DispatchWorkflowReadExpected{}, err
+	}
+	record := bound.Capture.Record()
+	if record.Selection.Envelope == nil {
+		return workflows.DispatchWorkflowReadExpected{}, fmt.Errorf("missing enclosing workflow envelope")
+	}
+	record.Selection.Envelope.BoundaryIdentity = ""
+	request := clirunner.PlanAdmissionRequest{NativeRole: record.Selection.NativeRole, SchemaVersion: 1, Config: "agents.yml", WorkspaceClassification: "nonsecret", Workspace: record.Selection.Workspace, Workflow: bound.Entry, Sources: record.Sources, InputsClassification: record.Selection.Classification, Inputs: record.Selection.Inputs, Skills: record.Selection.Skills, Envelope: record.Selection.Envelope}
+	if err = plugins.CompareDispatchPureIdentity(i, clirunner.InspectPlan(ctx, request)); err != nil {
+		return workflows.DispatchWorkflowReadExpected{}, err
+	}
+	return workflows.DispatchWorkflowReadExpected{PlanIdentity: i.ExpectedIdentity, Provenance: i.Provenance(), PackageDigest: i.Intent.DerivedDigest, Inputs: i.Intent.Inputs, SecretRefs: i.Intent.SecretRefs, Entry: bound.Entry, SourceIdentity: bound.Capture.Identity(), EngineSHA256: fmt.Sprintf("%x", sha256.Sum256(bound.Engine)), CaptureIdentity: i.CaptureIdentity}, nil
+}
 
 func (s *Server) dispatcherSessionWorkspace(i plugins.DispatchSessionIntent) error {
 	if err := i.Validate(true); err != nil {
@@ -114,6 +140,13 @@ func (s *Server) LookupDispatcherSession(ctx context.Context, i plugins.Dispatch
 }
 
 func (s *Server) lookupDispatcherBound(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
+	if i.Purpose == "workflow" {
+		expected, err := s.dispatcherWorkflowReadExpected(ctx, i)
+		if err != nil {
+			return nil, err
+		}
+		return s.Executor.LookupDispatcherWorkflow(ctx, expected)
+	}
 	if err := s.dispatcherSessionWorkspace(i); err != nil {
 		return nil, err
 	}
@@ -343,6 +376,22 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			}
 			defer cancel()
 			readContext = bounded
+		}
+		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/wait-workflow-status" || operation == "/dispatcher/read-workflow-result" {
+			expected, e := s.dispatcherWorkflowReadExpected(readContext, session)
+			if e != nil {
+				err = e
+				break
+			}
+			switch operation {
+			case "/dispatcher/workflow-status":
+				result, err = s.Executor.ReadDispatcherWorkflowStatus(readContext, read.RunID, expected)
+			case "/dispatcher/wait-workflow-status":
+				result, err = s.Executor.WaitDispatcherWorkflowRead(readContext, read.RunID, expected)
+			case "/dispatcher/read-workflow-result":
+				result, err = s.Executor.ReadDispatcherWorkflowResult(readContext, read.RunID, expected)
+			}
+			break
 		}
 		p, e := s.lookupDispatcherBound(readContext, session)
 		if e != nil {

@@ -1,0 +1,162 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+// DispatchWorkflowReadExpected contains comparisons, not a verified snapshot or
+// admission authority. Each method independently verifies the actual retained
+// family and original capture before consuming these expected values.
+type DispatchWorkflowReadExpected struct {
+	PlanIdentity    string
+	Provenance      DispatchProvenance
+	PackageDigest   string
+	Inputs          map[string]any
+	SecretRefs      map[string]string
+	Entry           string
+	SourceIdentity  string
+	EngineSHA256    string
+	CaptureIdentity string
+}
+
+func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*Run, Snapshot, *DispatchProjection, error) {
+	fail := func() (*Run, Snapshot, *DispatchProjection, error) {
+		return nil, Snapshot{}, nil, fmt.Errorf("original workflow read binding differs")
+	}
+	if expected.Provenance.Purpose != "workflow" || expected.Provenance.CorrelationKey != "" || expected.Provenance.Validate(expected.Provenance.Skill) != nil || len(expected.PlanIdentity) != 64 || !hexID(expected.PlanIdentity) || len(expected.SourceIdentity) != 64 || !hexID(expected.SourceIdentity) || len(expected.EngineSHA256) != 64 || !hexID(expected.EngineSHA256) {
+		return fail()
+	}
+	// Detach caller-owned comparison maps before any verifier can reenter.
+	raw, err := json.Marshal(expected)
+	if err != nil {
+		return fail()
+	}
+	var detached DispatchWorkflowReadExpected
+	if decodeJSONWithNumbers(raw, &detached) != nil {
+		return fail()
+	}
+	expected = detached
+	store := invocationStore(e.Store)
+	if store == nil {
+		return fail()
+	}
+	var admitted string
+	if err = store.db.QueryRowContext(ctx, "SELECT run_id FROM admission_requests WHERE request_id=?", expected.Provenance.AdmissionRequestID()).Scan(&admitted); err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	if id == "" {
+		id = admitted
+	}
+	if id != admitted {
+		return fail()
+	}
+	var budget *CallerDeadline
+	if expected.CaptureIdentity != "" {
+		budget, err = store.DispatcherIdentityCaptureDeadline(ctx, expected.Provenance, expected.CaptureIdentity)
+		if err != nil {
+			return nil, Snapshot{}, nil, err
+		}
+	}
+	family, err := store.newHelperIdentityFamily(ctx, id, id)
+	if err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	view := &verifiedNativePlanRead{id: id, identity: family}
+	_, _, bound, err := e.loadVerifiedNativePlanRead(ctx, id, view)
+	if err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	run, snap := view.run, view.snapshot
+	if run == nil || bound == nil || run.ID != id || run.OriginID != id || run.NativePlanSHA != expected.PlanIdentity || snap.NativePlan == nil || snap.NativePlan.SHA256 != expected.PlanIdentity || snap.RequestID != expected.Provenance.AdmissionRequestID() || bound.ExpectedIdentity != expected.PlanIdentity || bound.Entry != expected.Entry || bound.Capture == nil || bound.Capture.Identity() != expected.SourceIdentity || digestBytes(bound.Engine) != expected.EngineSHA256 || !JSONValuesEqual(snap.Inputs, expected.Inputs) || !JSONValuesEqual(snap.SecretRefs, expected.SecretRefs) {
+		return fail()
+	}
+	if expected.CaptureIdentity != "" && !JSONValuesEqual(snap.CallerDeadline, budget) {
+		return fail()
+	}
+	projection, err := store.dispatchProjection(ctx, run, snap)
+	if err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	if projection.Provenance != expected.Provenance || projection.Package.Digest != expected.PackageDigest {
+		return fail()
+	}
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	defer tx.Rollback()
+	if err = family.checkRows(ctx, tx); err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	var finalAdmission string
+	if err = tx.QueryRowContext(ctx, "SELECT run_id FROM admission_requests WHERE request_id=?", expected.Provenance.AdmissionRequestID()).Scan(&finalAdmission); err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	if finalAdmission != id {
+		return fail()
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	return run, snap, projection, nil
+}
+
+func (e *Executor) LookupDispatcherWorkflow(ctx context.Context, expected DispatchWorkflowReadExpected) (*DispatchProjection, error) {
+	_, _, projection, err := e.readDispatcherWorkflow(ctx, "", expected)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return projection, err
+}
+
+func (e *Executor) ReadDispatcherWorkflowStatus(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*DispatchWorkflowStatus, error) {
+	run, _, projection, err := e.readDispatcherWorkflow(ctx, id, expected)
+	if err != nil {
+		return nil, err
+	}
+	result := &DispatchWorkflowStatus{Version: 1, Workflow: projection, PlanIdentity: expected.PlanIdentity, Terminal: dispatchWorkflowTerminal(run.Status), Succeeded: run.Status == RunStatusSucceeded}
+	if err = result.Validate(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (e *Executor) ReadDispatcherWorkflowResult(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*DispatchWorkflowResult, error) {
+	run, snap, projection, err := e.readDispatcherWorkflow(ctx, id, expected)
+	if err != nil {
+		return nil, err
+	}
+	result := &DispatchWorkflowResult{Version: 1, Workflow: projection, PlanIdentity: expected.PlanIdentity, Terminal: dispatchWorkflowTerminal(run.Status), Succeeded: run.Status == RunStatusSucceeded}
+	if result.Succeeded && !run.FinishedAt.IsZero() {
+		root := snap.Definitions[run.WorkflowRef]
+		if root == nil {
+			return nil, fmt.Errorf("captured root workflow missing")
+		}
+		if root.On.WorkflowCall != nil && len(root.On.WorkflowCall.Outputs) > 0 {
+			result.Outputs = make(map[string]any, len(root.On.WorkflowCall.Outputs))
+			for key := range root.On.WorkflowCall.Outputs {
+				value, present := run.Outputs[key]
+				if !present {
+					return nil, fmt.Errorf("declared enclosing workflow result missing")
+				}
+				result.Outputs[key] = value
+			}
+			result.Ready = true
+		}
+	}
+	if err = result.Validate(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

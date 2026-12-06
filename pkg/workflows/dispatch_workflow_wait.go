@@ -22,10 +22,6 @@ func (e *Executor) WaitDispatcherWorkflowStatus(ctx context.Context, id, expecte
 	if _, ok := ctx.Deadline(); !ok {
 		return nil, fmt.Errorf("workflow wait requires existing caller deadline")
 	}
-	before, err := store.workflowWaitMarker(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	read := func() (*DispatchWorkflowStatus, error) {
 		run, snap, err := e.ReadVerifiedRun(ctx, id)
 		if err != nil {
@@ -51,6 +47,30 @@ func (e *Executor) WaitDispatcherWorkflowStatus(ctx context.Context, id, expecte
 			return nil, err
 		}
 		return result, ctx.Err()
+	}
+	return store.waitDispatcherWorkflowStatus(ctx, id, read)
+}
+
+// WaitDispatcherWorkflowRead keeps the complete typed original-root binding at
+// entry and at every changed/terminal return. Scalar markers are never results.
+func (e *Executor) WaitDispatcherWorkflowRead(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*DispatchWorkflowStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	store := invocationStore(e.Store)
+	if store == nil {
+		return nil, fmt.Errorf("workflow wait store unavailable")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return e.ReadDispatcherWorkflowStatus(ctx, id, expected)
+	}
+	return store.waitDispatcherWorkflowStatus(ctx, id, func() (*DispatchWorkflowStatus, error) { return e.ReadDispatcherWorkflowStatus(ctx, id, expected) })
+}
+
+func (store *SQLiteStore) waitDispatcherWorkflowStatus(ctx context.Context, id string, read func() (*DispatchWorkflowStatus, error)) (*DispatchWorkflowStatus, error) {
+	before, err := store.workflowWaitMarker(ctx, id)
+	if err != nil {
+		return nil, err
 	}
 	initial, err := read()
 	if err != nil {
