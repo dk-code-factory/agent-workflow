@@ -104,8 +104,9 @@ func (v *helperIdentityFamilyRead) checkPublicWorkflowRows(ctx context.Context, 
 	return rows.Close()
 }
 
-// Claim and normal completion retain the same immutable admitted snapshot and
-// SQL generation. Their owner change invalidates this observation, never helper
+// Claim, normal completion and suspended recovery outcomes retain the same
+// immutable admitted snapshot and SQL generation. Their owner change invalidates
+// this observation, never helper
 // authority. Replacement owners, new generations and source changes stay errors.
 func publicWorkflowOriginalOwnerTransition(id string, prior nativePlanFamilyCheckpoint, record, snapshot []byte, generation int64, owner, origin string) bool {
 	if prior.generation != generation || generation <= 0 || prior.origin != origin || id != origin || !bytes.Equal(prior.snapshot, snapshot) {
@@ -131,7 +132,7 @@ func publicWorkflowOriginalOwnerTransition(id string, prior nativePlanFamilyChec
 	// Jobs, attempts, outputs and outcome fields legitimately advance at normal
 	// completion. They are discarded here and decoded again only from the next
 	// fully verified private family witness, under all original admission fences.
-	return dispatchWorkflowTerminal(after.Status) || after.Status == RunStatusWaiting || after.Status == RunStatusInterrupted
+	return dispatchWorkflowTerminal(after.Status) || after.Status == RunStatusWaiting || after.Status == RunStatusInterrupted || after.Status == RunStatusNeedsAttention
 }
 
 // Candidate descendants are never accepted here. Their original captured edge
