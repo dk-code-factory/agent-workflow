@@ -284,7 +284,7 @@ func (r *Runner) codexTurn(ctx context.Context, agent Agent, req workflows.Sessi
 			return result, fmt.Errorf("selected-skill native retry left original usage/effects uncertain")
 		}
 		if frame.Method == "rawResponseItem/completed" && req.Skill != nil {
-			observation, skillErr := codexSkillObservation(req, result.SessionID, started.Turn.ID, frame.Params)
+			observation, skillErr := codexSkillObservationWithDiagnostics(req, result.SessionID, started.Turn.ID, frame.Params, &result)
 			if skillErr != nil {
 				return result, skillErr
 			}

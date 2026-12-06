@@ -37,7 +37,7 @@ func codexSkillFrame(t *testing.T, req workflows.SessionRequest) map[string]any 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return map[string]any{"threadId": "original-session", "turnId": "original-turn", "item": map[string]any{"id": "native-item", "type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "<skill>\n<name>probe</name>\n<path>" + path + "</path>\n" + string(body) + "\n</skill>"}}, "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": "original-turn", "content_item_kinds": []string{"skills.selected_skill_instructions"}, "content_item_metadata": []any{map[string]any{"provenance": map[string]any{"type": "skills"}}}}}}
+	return map[string]any{"threadId": "original-session", "turnId": "original-turn", "item": map[string]any{"id": "native-item", "type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "<skill>\n<name>aw-probe:probe</name>\n<path>" + path + "</path>\n" + string(body) + "\n</skill>"}}, "internal_chat_message_metadata_passthrough": map[string]any{"turn_id": "original-turn", "content_item_kinds": []string{"skills.selected_skill_instructions"}, "content_item_metadata": []any{map[string]any{"provenance": map[string]any{"type": "skills"}}}}}}
 }
 
 func TestCodexNativeSkillReceiptRejectsReportsAndChangedProvenance(t *testing.T) {
@@ -64,7 +64,7 @@ func TestCodexNativeSkillReceiptRejectsReportsAndChangedProvenance(t *testing.T)
 			case "metadata-turn":
 				metadata["turn_id"] = "foreign-turn"
 			case "name":
-				content["text"] = strings.Replace(content["text"].(string), "<name>probe</name>", "<name>foreign</name>", 1)
+				content["text"] = strings.Replace(content["text"].(string), "<name>aw-probe:probe</name>", "<name>foreign</name>", 1)
 			case "path":
 				content["text"] = strings.Replace(content["text"].(string), "<path>", "<path>/foreign", 1)
 			case "bytes":
@@ -77,7 +77,7 @@ func TestCodexNativeSkillReceiptRejectsReportsAndChangedProvenance(t *testing.T)
 			raw, _ := json.Marshal(frame)
 			observation, err := codexSkillObservation(req, "original-session", "original-turn", raw)
 			if variant == "native" {
-				if err != nil || observation == nil || string(observation.Raw) != string(raw) {
+				if err != nil || observation == nil || observation.Name != req.Skill.Binding.Name || string(observation.Raw) != string(raw) {
 					t.Fatalf("original receipt lost: %+v %v", observation, err)
 				}
 				ledger := &workflows.SkillEvidence{}
@@ -103,6 +103,39 @@ func TestCodexNativeSkillReceiptRejectsReportsAndChangedProvenance(t *testing.T)
 				}
 			} else if observation != nil {
 				t.Fatal("foreign/report-only receipt accepted", observation)
+			}
+		})
+	}
+}
+
+// The real retained plugin renders its engine-owned qualified name. This
+// comparison admits one exact native spelling and keeps the canonical binding
+// name on the observation consumed by the original continuation ledger.
+func TestCodexNativeSkillReceiptRequiresExactQualifiedName(t *testing.T) {
+	for _, name := range []string{"aw-probe:probe", "probe", "foreign:probe", "aw-probe:foreign"} {
+		t.Run(name, func(t *testing.T) {
+			req := codexSkillFixture(t)
+			frame := codexSkillFrame(t, req)
+			content := frame["item"].(map[string]any)["content"].([]any)[0].(map[string]any)
+			content["text"] = strings.Replace(content["text"].(string), "<name>aw-probe:probe</name>", "<name>"+name+"</name>", 1)
+			raw, err := json.Marshal(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result workflows.SessionResult
+			observation, err := codexSkillObservationWithDiagnostics(req, "original-session", "original-turn", raw, &result)
+			if name == "aw-probe:probe" {
+				if err != nil || observation == nil || observation.Name != "probe" || string(observation.Raw) != string(raw) || len(result.Outputs) != 0 {
+					t.Fatal("qualified native receipt lost canonical admitted identity", observation, err, result)
+				}
+				return
+			}
+			if observation != nil || err == nil || err.Error() != "native skill fragment differs from admitted identity or bytes" {
+				t.Fatal("bare or foreign native name escaped exact guard", name, observation, err)
+			}
+			diagnostic, ok := result.Outputs[codexSkillRefusalKey].(map[string]any)
+			if !ok || diagnostic["raw"] != string(raw) || diagnostic["execution_authority"] != "none" {
+				t.Fatal("original refusal diagnostic lost", name, diagnostic)
 			}
 		})
 	}
