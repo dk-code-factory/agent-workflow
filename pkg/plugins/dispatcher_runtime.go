@@ -194,7 +194,13 @@ func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill strin
 		if handler == nil {
 			callErr = errors.New("dispatcher engine bridge unavailable")
 		} else {
-			value, callErr = handler(ctx, *frame.Call)
+			value, callErr = handler(owned, *frame.Call)
+		}
+		if err = owned.Err(); err != nil {
+			// Never resume Python with a result after an authenticated budget
+			// ended during its read. The independent result endpoint remains
+			// observable; the supervised continuation must stop and reap now.
+			return nil, err
 		}
 		response := struct {
 			Result json.RawMessage `json:"result,omitempty"`
@@ -300,6 +306,10 @@ func Dispatch(ctx context.Context, python, root, workspace, requestID, skill str
 	if err != nil {
 		return nil, err
 	}
+	owned, cancel := context.WithCancel(ctx)
+	bridge.ownIdentityClipRuntime(owned, cancel)
+	defer cancel()
+	defer bridge.closeIdentityClip()
 	manifest, _ := p.DispatcherManifest(skill)
-	return p.runDispatcher(ctx, python, skill, *manifest, request, stderr, bridge.handle, scope)
+	return p.runDispatcher(owned, python, skill, *manifest, request, stderr, bridge.handle, scope)
 }

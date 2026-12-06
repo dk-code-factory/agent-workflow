@@ -22,7 +22,9 @@ contract case. Discovery also selects the related scoped-role, enclosing-workflo
 original caller-deadline and Iter helper-capture fixtures when present. The
 capture fixtures exercise the real configured controller, original action journal,
 first-budget join, cold lookup after source removal, expiry, foreign evidence,
-transport refusals and closed helper-only source contracts.
+transport refusals and closed helper-only source contracts. The private clip fixtures verify local
+child cleanup, expired-result refusal before Python continuation and cancellation
+of in-flight configured controller inspection.
 The enclosing-workflow fixture must execute both `typed-inputs` and `empty-inputs`.
 JSON execution evidence must show a run and pass for every discovered case and
 every executed child. A missing case, skipped child, nonzero exit, malformed or

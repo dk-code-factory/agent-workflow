@@ -635,6 +635,22 @@ request through the existing preflight; original and routed request paths need
 not be identical. The runtime route still performs its independent identity
 recheck.
 
+The authenticated ready capture result also binds the private dispatcher
+continuation to that first budget. Every subsequent semantic or admission call
+intersects its actual context, including in-flight controller HTTP. The supervised
+Python lifetime uses the same end; its existing guardian stops and reaps local
+children, including Git descendants. A later authenticated result cannot extend
+an earlier budget. No host deadline setter or deadline JSON field exists.
+
+If the ready budget already expired or belongs to another Linux boot, the
+supervised dispatcher is canceled before the result can resume Python. Completed
+receipts remain independently readable from the typed controller endpoint. A
+fixed read-only observation allowlist cannot start work; the host still checks
+its authenticated end and boot before local preflight. An unready or rejected
+result installs no budget or timer. Runtime cleanup removes timers and outer
+cancellation remains effective. The enclosing workflow's explicit
+`capture_identity` and independent controller check remain required.
+
 ## Dispatcher startup observation
 
 Before recovery, the controller checks retained dispatcher admissions without
