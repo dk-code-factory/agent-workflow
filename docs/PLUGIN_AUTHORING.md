@@ -1355,3 +1355,22 @@ definition, worker, invocation, task attempt and session fingerprint. Raw SDK
 settings and hooks are excluded; application outputs cannot supply this receipt.
 Absent effort retains its existing contract. This capability does not certify
 organization cap enforcement or live provider/workflow conformance.
+
+Authenticated native dependency delivery reads
+--------------------------------------------
+
+`get_current_native_dependency_v2` accepts exactly `{"operation":"get_current_native_dependency_v2"}`. It selects the same unique successful committed native occurrence from the current physical helper's captured direct `needs` as v1. It accepts no caller path, run, selector or retry controls. Nested, reusable and foreach dependency traversal remains unsupported. V1's operation, evidence and behavior are unchanged.
+
+V2 retains v1's association fields and uses `version: 2`, `kind: helper-native-dependency-v2` and `execution_authority: none`. `selected_attempt_id` equals the physical `attempt_id`; `message_owner_attempt_id` equals the original message's `task_attempt_id`. A recovery alias must point to an earlier original attempt at the same physical source coordinate with the same retained dispatch. Its historical status is preserved. The selected successful report's `structured_sha256` retains its existing meaning. No result or provider session contents are exposed.
+
+The reader requires exact equality between the selected dispatch and its durable message's Prompt, Input and Output before emitting these SHA-256 digests. Each prefix below includes one final NUL byte:
+
+| Field | Prefix | Following bytes |
+| --- | --- | --- |
+| `prompt_sha256` | `helper-native-dependency-prompt-v2` | Exact UTF-8 retained dispatch Prompt, including the original output-contract instruction appended by the engine; no JSON quoting and no appended typed input |
+| `input_sha256` | `helper-native-dependency-task-input-v2` | `encoding/json.Marshal` of the retained Input, preserving original JSON numbers; absent input encodes `null` |
+| `output_sha256` | `helper-native-dependency-output-contract-v2` | `encoding/json.Marshal` of the retained typed `AgentOutputContract`; absent output encodes `null` |
+
+The output contract's exported JSON fields are ordered `format`, `schema`, `repair_attempts`, each with `omitempty`; the private compiled patterns are excluded. Map keys use Go's JSON ordering. For example the original zero-repair object contract is `{"format":"json","schema":{"type":"object"}}`, with no `repair_attempts` field. These digest domains are distinct from v1's full internal dispatch-input digest.
+
+`message` contains the actual durable `sequence`, `generation` and `status`. Message generation belongs to its historical admission and can differ from the current runtime owner after recovery. `worker` contains current `task_turns`, `remaining_turns` and `status`, alongside the original session fingerprint. Remaining turns are a current allowance that can include child allocations; they are not per-message before/after consumption evidence. No consumed, uncertainty reconciliation, acceptance or reuse authority is inferred. The reader preserves independent before/after checks of the selected attempt, worker and all messages, plus the current source, admission and ownership fence. Every call reads afresh.
