@@ -84,3 +84,31 @@ func CaptureDispatcherCallerDeadline(ctx context.Context, scope DispatchScope) (
 	}
 	return workflows.CaptureCallerDeadline(d.EndNS)
 }
+
+// CaptureDispatcherStatusWaitDeadline carries only an existing observation end.
+// Historical execution opt-in is unchanged; no default timeout is introduced.
+func CaptureDispatcherStatusWaitDeadline(ctx context.Context, scope DispatchScope) (*workflows.CallerDeadline, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if owned, err := CaptureDispatcherCallerDeadline(ctx, scope); err != nil || owned != nil {
+		return owned, err
+	}
+	if err := scope.Validate(); err != nil {
+		return nil, err
+	}
+	end, present := ctx.Deadline()
+	if !present {
+		return nil, nil
+	}
+	// Sample raw first so translating Go's remaining allowance can only shorten it.
+	tick, err := dispatcherMonotonicNS()
+	if err != nil {
+		return nil, err
+	}
+	remaining := time.Until(end)
+	if remaining <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	return workflows.CaptureCallerDeadline(tick + int64(remaining))
+}

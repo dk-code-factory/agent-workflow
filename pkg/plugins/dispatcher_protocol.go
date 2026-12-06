@@ -198,6 +198,7 @@ type dispatcherOperations struct {
 	SessionResult         func(context.Context, DispatchSessionRead) (*workflows.DispatchSessionResult, error)
 	WorkflowStatus        func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error)
 	WorkflowResult        func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowResult, error)
+	WaitWorkflowStatus    func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error)
 	IdentityCaptureResult func(context.Context, DispatchSessionRead) (*workflows.DispatchIdentityCaptureResult, error)
 	ReadGates             func(context.Context, DispatchSessionRead) (*workflows.DispatchGateProjection, error)
 	Lookup                func(context.Context, string) (*workflows.DispatchProjection, error)
@@ -258,7 +259,7 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 		return b.handleEntryPlanPure(ctx, call)
 	case "inspect_identity_capture_pure_v1", "inspect_identity_capture", "lookup_identity_capture", "start_identity_capture", "read_identity_capture_result":
 		return b.handleIdentityCapture(ctx, call)
-	case "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates", "read_workflow_result":
+	case "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "wait_workflow_status", "read_workflow_gates", "read_workflow_result":
 		return b.handleWorkflow(ctx, call)
 	case "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
 		return b.handleSession(ctx, call)

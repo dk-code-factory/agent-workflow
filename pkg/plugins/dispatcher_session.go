@@ -230,7 +230,7 @@ func (b *dispatcherBridge) handleBoundKind(ctx context.Context, call dispatcherC
 	enclosing := kind == "workflow"
 	var i DispatchSessionIntent
 	var read DispatchSessionRead
-	if call.Operation == "identity_capture_result" || call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" || call.Operation == "read_workflow_result" {
+	if call.Operation == "identity_capture_result" || call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" || call.Operation == "wait_workflow_status" || call.Operation == "read_workflow_result" {
 		if err := decodeDispatchPayload(call.Payload, &read); err != nil {
 			return nil, err
 		}
@@ -349,11 +349,15 @@ func (b *dispatcherBridge) handleBoundKind(ctx context.Context, call dispatcherC
 			return nil, errors.Join(errDispatchUncertain, err)
 		}
 		result = p
-	case "workflow_status":
-		if b.ops.WorkflowStatus == nil {
+	case "workflow_status", "wait_workflow_status":
+		readStatus := b.ops.WorkflowStatus
+		if call.Operation == "wait_workflow_status" {
+			readStatus = b.ops.WaitWorkflowStatus
+		}
+		if readStatus == nil {
 			return nil, fmt.Errorf("dispatcher workflow status unavailable")
 		}
-		r, err := b.ops.WorkflowStatus(ctx, read)
+		r, err := readStatus(ctx, read)
 		if err != nil {
 			return nil, err
 		}
