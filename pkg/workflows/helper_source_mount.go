@@ -71,15 +71,26 @@ func jobSourceIterationFits(job Job, iteration int) bool {
 	return job.Repeat.MaxAttemptsExpression != "" || iteration <= job.Repeat.MaxAttempts
 }
 
-func (e *Executor) newJobCapturedSource(ctx context.Context, req RunRequest, id string, job Job) (*jobCapturedSource, error) {
-	if !sharedStructuredJob(job) {
-		return nil, nil // Preserve the original legacy launch shape.
+// Only actual installed dispatcher bindings require this job-launch resource.
+// Check the owned package before the capture: losing native execution cannot
+// turn an installed job into a generic native compatibility launch.
+func (e *Executor) installedSourceMountRequired() bool {
+	if e.packageBinding != nil && e.packageBinding.Dispatch != nil {
+		return true
 	}
-	if req.nativePlanBinding == nil {
-		if req.NativePlan != nil || e.nativePlan != nil {
-			return nil, nativePlanInvalid() // Eligible native jobs cannot downgrade.
-		}
-		return nil, nil
+	if e.nativePlan == nil || e.nativePlan.Capture == nil {
+		return false
+	}
+	envelope := e.nativePlan.Capture.selection.Envelope
+	return envelope != nil && envelope.Package != nil && envelope.Package.Binding.Dispatch != nil
+}
+
+func (e *Executor) newJobCapturedSource(ctx context.Context, req RunRequest, id string, job Job) (*jobCapturedSource, error) {
+	if !sharedStructuredJob(job) || !e.installedSourceMountRequired() {
+		return nil, nil // Preserve legacy and generic native launch shapes.
+	}
+	if req.nativePlanBinding == nil || e.nativePlan == nil || e.nativePlan.Capture == nil {
+		return nil, nativePlanInvalid() // Installed jobs cannot downgrade.
 	}
 	f, ok := ctx.Value(fenceKey{}).(executionFence)
 	store := invocationStore(e.Store)

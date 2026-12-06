@@ -444,9 +444,121 @@ func TestJobCapturedSourceAdmittedIterationBoundsAndNoNativeDowngrade(t *testing
 			t.Fatal("source-declared repeat semantics changed", c)
 		}
 	}
-	e := &Executor{nativePlan: &NativePlanExecution{}}
-	p, err := e.newJobCapturedSource(t.Context(), RunRequest{}, "job", Job{Container: &JobContainer{}, Steps: []Step{{Protocol: ContainerActionV1}}})
+	_, e, _, ctx, _ := jobSourceFixture(t, false)
+	p, err := e.newJobCapturedSource(ctx, RunRequest{}, "job", Job{Container: &JobContainer{}, Steps: []Step{{Protocol: ContainerActionV1}}})
 	if p != nil || err == nil {
 		t.Fatal("eligible native job silently downgraded after lost binding", p, err)
+	}
+}
+
+// This is a generic (non-dispatcher) native capture through the production
+// executor, resident source decision and physical container API. The existing
+// deterministic Docker fixture supplies no external container/runtime credit.
+func TestJobCapturedSourceGenericNativeReachesPhysicalAPI(t *testing.T) {
+	e, _, docker := containerExecutor(t)
+	store := retainedAssetStore(t)
+	e.Store = store
+	e.MaxParallel, e.Slots, e.Workers = 4, make(chan struct{}, 4), &WorkerManager{}
+	protocol := &protocolFixture{binding: "generic-original"}
+	docker.helper = protocol.call
+	capture, err := CaptureNativePlan(t.Context(), []NativePlanSource{{Classification: "nonsecret", Input: AssetInput{Path: "workflows/main.yml", Mode: 0644, Data: []byte(structuredWorkflow)}}}, NativePlanSelection{Classification: "nonsecret", Workspace: e.WorkspaceDir, Envelope: &NativePlanEnvelope{Version: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &envelopeExecutionEngine{boundExecutionEngine: boundExecutionEngine{source: capture.Identity()}}
+	e.Agents = engine
+	req := RunRequest{Ref: "workflows/main.yml", NativePlan: &NativePlanExecution{ExpectedIdentity: capture.Identity(), Entry: "workflows/main.yml", Capture: capture, Engine: json.RawMessage(`{"fixture":"actual-boundary"}`)}}
+	run, err := e.Run(t.Context(), req)
+	if err != nil || run == nil || run.Status != RunStatusSucceeded || protocol.execute != 1 {
+		t.Fatal("generic native structured execution", run, err, protocol.execute)
+	}
+	retained, err := store.ReadNativePlanExecution(t.Context(), run.ID, run.NativePlanSHA)
+	if err != nil || retained == nil || retained.ExpectedIdentity != capture.Identity() {
+		t.Fatal("actual native binding absent", retained, err)
+	}
+	e.nativePlan = retained // Run uses a private executor copy.
+	if e.installedSourceMountRequired() {
+		t.Fatal("generic capture acquired installed dispatch authority")
+	}
+	docker.mu.Lock()
+	defer docker.mu.Unlock()
+	if docker.creates == 0 || docker.executions == 0 {
+		t.Fatal("resident physical API never reached", docker.creates, docker.executions)
+	}
+	for _, container := range docker.containers {
+		select {
+		case <-container.removed:
+		default:
+			t.Fatal("owned generic container not removed")
+		}
+	}
+}
+
+func TestJobCapturedSourceInstalledEligibilityCannotDowngrade(t *testing.T) {
+	for _, injury := range []string{"missing-request-binding", "owned-package-only", "owned-package-missing-execution", "owned-package-missing-capture", "capture-only", "missing-source", "missing-admission", "foreign-capture"} {
+		t.Run(injury, func(t *testing.T) {
+			p, e, store, ctx, _ := jobSourceFixture(t, false)
+			physical, snap, _, err := store.loadNativePlanCheckpoint(ctx, p.coordinate.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := snap.Definitions[physical.WorkflowRef].Jobs[p.coordinate.job]
+			e.packageBinding = snap.Package // Restore the actual private Run projection for this inverse.
+			req := RunRequest{runID: p.coordinate.run, Ref: physical.WorkflowRef, iteration: p.coordinate.iteration, nativePlanBinding: snap.NativePlan}
+			switch injury {
+			case "missing-request-binding":
+				req.nativePlanBinding = nil
+			case "owned-package-only":
+				e.nativePlan = nil
+				req.nativePlanBinding = nil
+			case "owned-package-missing-execution":
+				e.nativePlan = nil
+			case "owned-package-missing-capture":
+				copy := *e.nativePlan
+				copy.Capture = nil
+				e.nativePlan = &copy
+			case "capture-only":
+				e.packageBinding = nil
+				req.nativePlanBinding = nil
+			case "missing-source":
+				directory, err := store.assetBundleDirectory(snap.NativePlan.Source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := filepath.Join(directory, "files", "workflows", "main.yml")
+				if err = os.Chmod(filepath.Dir(name), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.Remove(name); err != nil {
+					t.Fatal(err)
+				}
+			case "missing-admission":
+				if _, err = store.db.ExecContext(ctx, "DELETE FROM admission_requests"); err != nil {
+					t.Fatal(err)
+				}
+			case "foreign-capture":
+				_, _, _, _, foreign := boundExecutionFixture(t)
+				e.nativePlan = foreign.NativePlan
+				e.WorkspaceDir = foreign.NativePlan.Capture.selection.Workspace
+			}
+			if !e.installedSourceMountRequired() {
+				t.Fatal("installed source requirement lost", injury)
+			}
+			pin, err := e.newJobCapturedSource(ctx, req, p.coordinate.job, job)
+			if err == nil && pin != nil {
+				defer pin.close()
+				var read *jobSourceLaunchRead
+				read, err = pin.prepare(ctx, e)
+				if read != nil {
+					defer read.pin.handle.Close()
+				}
+			}
+			if injury == "foreign-capture" && err == nil {
+				t.Fatal("foreign capture accepted")
+			}
+			if err == nil {
+				t.Fatal("installed injury silently selected legacy or accepted", injury, pin)
+			}
+		})
 	}
 }
