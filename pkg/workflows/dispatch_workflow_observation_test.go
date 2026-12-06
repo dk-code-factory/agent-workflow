@@ -161,6 +161,20 @@ func TestWorkflowReadExpectedSingleFreshFamilyAndDeclaredOutputs(t *testing.T) {
 	}
 }
 
+func TestWorkflowReadExpectedDetachesReentrantComparisonMaps(t *testing.T) {
+	store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
+	e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
+	expected := workflowReadExpected(t, e, store, run, p)
+	current := &helperSourceCurrentEngine{AgentRunner: e.Agents, NativePlanEngine: e.Agents.(NativePlanEngine), during: func() error { expected.Inputs["count"] = json.Number("1"); return nil }}
+	e.Agents = current
+	if got, err := e.ReadDispatcherWorkflowStatus(t.Context(), run.ID, expected); err != nil || got == nil {
+		t.Fatal("caller mutation altered in-flight comparisons", got, err)
+	}
+	if got, err := e.ReadDispatcherWorkflowStatus(t.Context(), run.ID, expected); err == nil || got != nil {
+		t.Fatal("prior observation authorized a changed later request", got, err)
+	}
+}
+
 func TestWorkflowReadExpectedRejectsForeignComparisons(t *testing.T) {
 	for _, injury := range []string{"plan", "entry", "source", "engine", "package", "provenance", "input", "secret", "capture", "run"} {
 		t.Run(injury, func(t *testing.T) {

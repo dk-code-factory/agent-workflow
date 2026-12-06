@@ -54,6 +54,7 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	}
 	defer rows.Close()
 	count := 0
+	advanced := false
 	for rows.Next() {
 		var id, owner, origin string
 		var record, snapshot []byte
@@ -66,7 +67,7 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 			return fmt.Errorf("helper family changed during identity observation")
 		}
 		if !bytes.Equal(prior.record, record) || !bytes.Equal(prior.snapshot, snapshot) {
-			return errHelperObservationAdvanced
+			advanced = true
 		}
 		count++
 		if err := ctx.Err(); err != nil {
@@ -78,6 +79,9 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	}
 	if count != len(v.rows) {
 		return fmt.Errorf("helper family membership changed during identity observation")
+	}
+	if advanced {
+		return errHelperObservationAdvanced
 	}
 	return rows.Close()
 }

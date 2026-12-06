@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 )
@@ -53,7 +54,16 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 		return fail()
 	}
 	var budget *CallerDeadline
+	var captureRun string
+	var captureFence identityCaptureFence
 	if expected.CaptureIdentity != "" {
+		if err = store.db.QueryRowContext(ctx, "SELECT run_id FROM admission_requests WHERE request_id=?", IdentityCaptureProvenance(expected.Provenance).AdmissionRequestID()).Scan(&captureRun); err != nil {
+			return nil, Snapshot{}, nil, err
+		}
+		captureFence, err = store.identityCaptureReadFence(ctx, captureRun)
+		if err != nil {
+			return nil, Snapshot{}, nil, err
+		}
 		budget, err = store.DispatcherIdentityCaptureDeadline(ctx, expected.Provenance, expected.CaptureIdentity)
 		if err != nil {
 			return nil, Snapshot{}, nil, err
@@ -87,15 +97,30 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 		return nil, Snapshot{}, nil, err
 	}
 	defer tx.Rollback()
-	if err = family.checkRows(ctx, tx); err != nil {
-		return nil, Snapshot{}, nil, err
-	}
 	var finalAdmission string
 	if err = tx.QueryRowContext(ctx, "SELECT run_id FROM admission_requests WHERE request_id=?", expected.Provenance.AdmissionRequestID()).Scan(&finalAdmission); err != nil {
 		return nil, Snapshot{}, nil, err
 	}
 	if finalAdmission != id {
 		return fail()
+	}
+	if captureRun != "" {
+		var admittedCapture string
+		if err = tx.QueryRowContext(ctx, "SELECT run_id FROM admission_requests WHERE request_id=?", IdentityCaptureProvenance(expected.Provenance).AdmissionRequestID()).Scan(&admittedCapture); err != nil {
+			return nil, Snapshot{}, nil, err
+		}
+		var rawRecord, rawSnapshot []byte
+		var after identityCaptureFence
+		if err = tx.QueryRowContext(ctx, "SELECT record,snapshot,generation,owner FROM runs WHERE id=?", captureRun).Scan(&rawRecord, &rawSnapshot, &after.generation, &after.owner); err != nil {
+			return nil, Snapshot{}, nil, err
+		}
+		after.record, after.snapshot = sha256.Sum256(rawRecord), sha256.Sum256(rawSnapshot)
+		if admittedCapture != captureRun || after != captureFence {
+			return fail()
+		}
+	}
+	if err = family.checkRows(ctx, tx); err != nil {
+		return nil, Snapshot{}, nil, err
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, Snapshot{}, nil, err
