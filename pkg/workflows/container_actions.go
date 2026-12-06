@@ -430,24 +430,15 @@ func (e *Executor) validateContainerRecoveryRequestWithDeadline(ctx context.Cont
 	}
 	var reserved *taskStateDescriptor
 	if store := invocationStore(e.Store); store != nil {
-		group, err := store.checkpointTaskGroup(ctx, f.id)
+		metadata, err := store.checkpointHelperMetadata(ctx, f.id)
 		if err != nil {
 			cancelContainerRevalidation(ctx)
 			return err
 		}
-		identityOnly := false
-		if group == "" {
-			_, snap, err := store.Load(ctx, f.id)
-			if err != nil {
-				cancelContainerRevalidation(ctx)
-				return err
-			}
-			identityOnly = snap.NativePlan != nil && snap.Package != nil && snap.Package.Dispatch != nil
-		}
-		if group != "" || identityOnly {
+		if metadata.group != "" || metadata.identityOnly {
 			// Reserve the descriptor for grouped and native dispatcher helpers.
 			// Every future hook receives a fresh 64-character token.
-			reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: group}
+			reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: metadata.group}
 		}
 	}
 	// Future validation uses a fresh 32-character run ID; reserve the full
