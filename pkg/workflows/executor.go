@@ -1023,14 +1023,14 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	defer func() { result, err = safeResult(result, err, e.redactionValues) }()
 	e.Store = redactedStore{Journal: journal, secrets: e.redactionValues}
 	if snap.NativePlan != nil {
-		if err := e.realizeNativePlanCapacity(); err != nil {
+		if bound == nil {
+			return nil, nativePlanInvalid()
+		}
+		if err := e.realizeNativePlanCapacity(bound.Capture); err != nil {
 			return nil, err
 		}
 		e.MaxParallel = snap.Parallel
 		if len(secrets) != 0 && len(snap.SecretRefs) == 0 {
-			return nil, nativePlanInvalid()
-		}
-		if bound == nil {
 			return nil, nativePlanInvalid()
 		}
 		if env := bound.Capture.selection.Envelope; env != nil {

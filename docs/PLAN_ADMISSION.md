@@ -409,6 +409,21 @@ illustrative):
 }
 ```
 
+The optional `envelope.capacity_profile` accepts only `single-slot-v1`.
+Omission preserves the historical four-slot scheduler and its serialized capture
+bytes. The selected profile binds the capture and retained selection; it does
+not change worker limits, task turns, child allowances, tools, secrets or caller
+deadlines. Actual snapshots expose the resolved scheduler size in `parallel`.
+
+The executor checks the captured choice before admission and during current,
+installed and resumed verification. Every configured scheduler/worker channel
+must have the selected size and share the same channel and `Capacity` object.
+An explicit four-slot pool refuses a one-slot capture, and a default capture
+refuses a one-slot pool. Missing infrastructure may realize the captured choice;
+existing pools are never replaced to fit it. `run-plan` and `resume-plan` derive
+their isolated pool from the actual fresh or retained capture. Ordinary unbound
+execution keeps its existing capacity behavior.
+
 Package paths select exact supplied capture entries. The engine recomputes the
 existing package asset identity; missing bytes, changed modes or stale digest
 reject. `binding.assets` is absent before owned staging. Dispatcher provenance,

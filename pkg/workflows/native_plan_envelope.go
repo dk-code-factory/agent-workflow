@@ -23,6 +23,7 @@ type NativePlanEnvelope struct {
 	RequestID          string                    `json:"request_id,omitempty"`
 	SecretRefs         map[string]string         `json:"secret_refs,omitempty"`
 	ApplicationActions map[string]ActionContract `json:"application_actions,omitempty"`
+	CapacityProfile    string                    `json:"capacity_profile,omitempty"`
 }
 
 // NativePlanPackage selects exact captured paths. No installation or host read
@@ -46,6 +47,9 @@ var nativePlanSecretReference = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func nativePlanEnvelopeValue(e *NativePlanEnvelope) (any, error) {
 	if e == nil {
 		return nil, nil
+	}
+	if _, err := nativePlanEnvelopeCapacity(e); err != nil {
+		return nil, err
 	}
 	if e.Version != 1 || len(e.RequestID) > 128 || strings.ContainsAny(e.RequestID, "\x00\r\n") || containsExpression(e.RequestID) {
 		return nil, fmt.Errorf("invalid_plan_envelope")
@@ -97,6 +101,32 @@ func nativePlanEnvelopeValue(e *NativePlanEnvelope) (any, error) {
 		return nil, fmt.Errorf("input_identity_unverified")
 	}
 	return value, nil
+}
+
+// ExecutionCapacity returns the finite scheduler capacity declared by the
+// captured envelope. It does not change or initialize any executor boundary.
+func (c *NativePlanCapture) ExecutionCapacity() (int, error) {
+	if c == nil {
+		return 0, nativePlanInvalid()
+	}
+	return nativePlanEnvelopeCapacity(c.selection.Envelope)
+}
+
+func nativePlanEnvelopeCapacity(env *NativePlanEnvelope) (int, error) {
+	if env == nil {
+		return 4, nil
+	}
+	if env.Version != 1 {
+		return 0, fmt.Errorf("invalid_plan_envelope")
+	}
+	switch env.CapacityProfile {
+	case "":
+		return 4, nil
+	case "single-slot-v1":
+		return 1, nil
+	default:
+		return 0, fmt.Errorf("invalid_plan_envelope")
+	}
 }
 
 func (c *NativePlanCapture) packageSource(ctx context.Context) (*PackageSource, error) {
