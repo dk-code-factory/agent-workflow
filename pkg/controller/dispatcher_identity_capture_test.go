@@ -307,7 +307,7 @@ func (b *identityCaptureBoundary) RunContainerAction(_ context.Context, r workfl
 	return out, nil
 }
 
-func identityCaptureIntents(t *testing.T, workspace string) (plugins.DispatchIdentityCaptureIntent, plugins.DispatchWorkflowIntent) {
+func identityCaptureIntents(t *testing.T, workspace string, hosts ...string) (plugins.DispatchIdentityCaptureIntent, plugins.DispatchWorkflowIntent) {
 	t.Helper()
 	source := t.TempDir()
 	writePackage(t, source, "identity-capture-fixture", "data", `on: {workflow_call: {inputs: {request: {type: string, required: true}}}}
@@ -332,7 +332,11 @@ jobs:
 	d.Resources = append(d.Resources, "workflows/iter-identity.yml")
 	d.Skills[0].HostDispatcher = &plugins.HostDispatcher{ProtocolVersion: 1, Entrypoint: "host/main.py"}
 	raw, _ := yaml.Marshal(d)
-	for name, data := range map[string][]byte{"plugin.yaml": raw, "skills/task/SKILL.md": []byte("---\nname: dk-pr-iter\ndescription: Fixed test capture\n---\nUse the original workflow.\n"), "host/main.py": []byte("def dispatch(context,engine): return {}\n"), "workflows/iter-identity.yml": []byte(identityCaptureWorkflow)} {
+	hostSource := "def dispatch(context,engine): return {}\n"
+	if len(hosts) == 1 {
+		hostSource = hosts[0]
+	}
+	for name, data := range map[string][]byte{"plugin.yaml": raw, "skills/task/SKILL.md": []byte("---\nname: dk-pr-iter\ndescription: Fixed test capture\n---\nUse the original workflow.\n"), "host/main.py": []byte(hostSource), "workflows/iter-identity.yml": []byte(identityCaptureWorkflow)} {
 		name = filepath.Join(source, name)
 		if err = os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)
