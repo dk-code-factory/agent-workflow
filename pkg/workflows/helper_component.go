@@ -147,12 +147,15 @@ func (s *taskStateService) inspectHelperComponentMode(ctx context.Context, invoc
 		}
 		inspect = inspector.InspectNativePlanComponentControls
 	}
-	if err = s.executor.VerifyNativePlan(ctx, current.RuntimeOwner.RunID); err != nil {
-		return nil, err
-	}
-	bound, err := s.store.ReadNativePlanExecution(ctx, current.RootRunID, current.NativePlanIdentity)
+	// Consume the actual capture from this request's installed/current family
+	// verification. Restoring it again would add source reads without authority.
+	view := &verifiedNativePlanRead{id: current.OriginalAction.RunID}
+	_, _, bound, err := s.executor.loadVerifiedNativePlanRead(ctx, view.id, view)
 	if err != nil {
 		return nil, err
+	}
+	if view.run == nil || view.run.ID != view.id || view.run.OriginID != current.RootRunID || view.run.NativePlanSHA != current.NativePlanIdentity || bound == nil || bound.ExpectedIdentity != current.NativePlanIdentity {
+		return nil, fmt.Errorf("component verified original binding differs")
 	}
 	if err = s.executor.checkCapturedNativePlanEnvelope(bound.Capture); err != nil {
 		return nil, err
