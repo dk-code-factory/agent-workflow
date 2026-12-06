@@ -388,7 +388,10 @@ func nativePlanSnapshotHasMarkers(snapshot []byte) (bool, error) {
 
 // verifyNativePlan performs only owned reads and the configured engine's pure
 // verification. It never queues, restores, claims, invokes a factory or writes.
-func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier NativePlanVerifier) error {
+func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier NativePlanVerifier, identityRead ...*helperIdentityFamilyRead) error {
+	if len(identityRead) > 1 {
+		return nativePlanInvalid()
+	}
 	statement, err := s.journalStatement(ctx, nativePlanOriginStatement)
 	if err != nil {
 		return err
@@ -487,7 +490,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		return err
 	}
 	if capture.selection.Envelope != nil {
-		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier)
+		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier, identityRead...)
 	}
 	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
 	if err != nil {
