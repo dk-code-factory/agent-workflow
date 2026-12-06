@@ -175,6 +175,31 @@ settings are static; structured commands cannot interpolate inputs or secrets.
 Structured helpers cannot own or appear inside ordinary command lifecycle
 handlers.
 
+A Linux helper that must pass the physical caller end to its own subprocesses
+can declare `caller-deadline: original-context-v1` beside `protocol: action-v1`.
+The captured declaration participates in implementation and recovery identities.
+It adds one ephemeral `caller_deadline` member to each hook request:
+
+```json
+{"version":1,"clock":"linux-clock-monotonic-v1","end_ns":123456789,
+ "scope":{"phase":"execute","context":{"run_id":"original","job_id":"job",
+ "step_id":"helper","iteration":1,"attempt_id":"attempt","attempt":1,
+ "generation":1,"operation_key":"operation"},
+ "runtime_owner":{"run_id":"current","generation":2}}}
+```
+
+`end_ns` is an absolute Linux `CLOCK_MONOTONIC` timestamp converted conservatively
+from the existing caller context before the per-hook timeout is applied. This
+extension adds no duration and changes neither cancellation nor the shorter hook
+execution timeout. The original action coordinates and current runtime owner
+must match the enclosing request. Credential references and execution fingerprints
+are excluded. The helper must intersect this end with its existing local limits,
+stop and reap owned descendants before returning, and never retain the timestamp
+as recovery authority. Missing or expired caller deadlines, cancellation and
+non-Linux opt-in fail before helper dispatch. Without the declaration the
+historical action-v1 request bytes remain unchanged. This scope identifies a
+helper hook; it is not the installed dispatcher's source-selection scope.
+
 Completed physical container helpers can explicitly opt independently safe
 validators into two-operation revalidation inside an existing recovery barrier:
 
