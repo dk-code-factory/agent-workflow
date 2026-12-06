@@ -753,7 +753,11 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 				}
 			}
 		}
-		scope := &jobContainerScope{implementation: job.Container.Implementation, slots: slots, executor: e}
+		source, err := e.newJobCapturedSource(ctx, req, id, job)
+		if err != nil {
+			return fail(err)
+		}
+		scope := &jobContainerScope{implementation: job.Container.Implementation, slots: slots, executor: e, source: source}
 		ctx = context.WithValue(ctx, jobContainerKey{}, scope)
 		defer func() {
 			if err := scope.close(ctx); err != nil {
