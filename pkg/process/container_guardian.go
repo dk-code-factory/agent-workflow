@@ -109,23 +109,15 @@ func runContainerWorkload(ctx context.Context, path, token string, argv []string
 	if err != nil {
 		return -1, err
 	}
-	ticker := time.NewTicker(interval)
+	// Before any effects, sample only for the second actual lease observation.
+	// Restore the original running monitor as soon as that proof exists.
+	ticker := time.NewTicker(min(interval, 10*time.Millisecond))
 	defer ticker.Stop()
 	deadline := time.NewTimer(window)
 	defer deadline.Stop()
-	last := initial
-	for last == initial {
-		select {
-		case <-ctx.Done():
-			return -1, ctx.Err()
-		case <-deadline.C:
-			return -1, fmt.Errorf("controller lifetime did not advance")
-		case <-ticker.C:
-			last, err = readLifetime(path, token)
-			if err != nil {
-				return -1, err
-			}
-		}
+	last, err := awaitContainerLifetime(ctx, initial, func() (uint64, error) { return readLifetime(path, token) }, ticker.C, deadline.C, func() { ticker.Reset(interval) })
+	if err != nil {
+		return -1, err
 	}
 	turn, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -178,4 +170,42 @@ func runContainerWorkload(ctx context.Context, path, token string, argv []string
 			}
 		}
 	}
+}
+
+// Both observations come from actual lease reads. A timer or owner-provided
+// timestamp never substitutes for the second observed sequence.
+func awaitContainerLifetime(ctx context.Context, initial uint64, read func() (uint64, error), ticks, expired <-chan time.Time, restoreRunningCadence func()) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	last := initial
+	var err error
+	for last == initial {
+		select {
+		case <-expired:
+			return 0, fmt.Errorf("controller lifetime did not advance")
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-expired:
+			return 0, fmt.Errorf("controller lifetime did not advance")
+		case <-ticks:
+			last, err = read()
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	select {
+	case <-expired:
+		return 0, fmt.Errorf("controller lifetime did not advance")
+	default:
+	}
+	restoreRunningCadence()
+	return last, nil
 }
