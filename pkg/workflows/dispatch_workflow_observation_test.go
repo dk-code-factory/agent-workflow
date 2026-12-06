@@ -211,6 +211,69 @@ func TestWorkflowReadExpectedNeverConsumesVerifierOutputAliases(t *testing.T) {
 	}
 }
 
+func TestWorkflowReadExpectedPrivateRootBytesRejectSQLABAAliases(t *testing.T) {
+	store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
+	e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
+	run.Status = RunStatusSucceeded
+	run.FinishedAt = time.Now().UTC()
+	run.Outputs = map[string]any{"complete": false}
+	saveWorkflowResult(t, store, run)
+	_ = workflowReadExpected(t, e, store, run, p)
+	family, err := store.newHelperIdentityFamily(t.Context(), run.ID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := &verifiedNativePlanRead{id: run.ID, identity: family}
+	if _, _, _, err = e.loadVerifiedNativePlanRead(t.Context(), run.ID, view); err != nil {
+		t.Fatal(err)
+	}
+	original := append([]byte(nil), family.rows[run.ID].record...)
+	var forged map[string]any
+	if err = json.Unmarshal(original, &forged); err != nil {
+		t.Fatal(err)
+	}
+	forged["outputs"] = map[string]any{"complete": "forged-intermediate"}
+	middle, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, restore, joined := make(chan error, 1), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := store.db.Exec("UPDATE runs SET record=? WHERE id=?", middle, run.ID)
+		installed <- err
+		<-restore
+		_, err = store.db.Exec("UPDATE runs SET record=? WHERE id=?", original, run.ID)
+		joined <- err
+	}()
+	if err = <-installed; err != nil {
+		close(restore)
+		<-joined
+		t.Fatal(err)
+	}
+	// Reproduce the rejected fresh-SELECT approach against actual transient
+	// SQL bytes: a later equality fence alone cannot authenticate its data.
+	unsafeRun, _, _, unsafeErr := store.loadNativePlanCheckpoint(t.Context(), run.ID)
+	privateRun, _, _, privateErr := decodeDispatcherWorkflowRoot(family, run.ID)
+	close(restore)
+	if err = <-joined; err != nil {
+		t.Fatal(err)
+	}
+	tx, err := store.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = family.checkRows(t.Context(), tx); err != nil {
+		t.Fatal("exact restored final row should match original proof", err)
+	}
+	if unsafeErr != nil || unsafeRun.Outputs["complete"] != "forged-intermediate" {
+		t.Fatal("ABA pre-fix causal control did not observe intermediate SQL", unsafeRun, unsafeErr)
+	}
+	if privateErr != nil || privateRun.Outputs["complete"] != false {
+		t.Fatal("intermediate SQL replaced private verified output", privateRun, privateErr)
+	}
+}
+
 func TestWorkflowReadExpectedRejectsForeignComparisons(t *testing.T) {
 	for _, injury := range []string{"plan", "entry", "source", "engine", "package", "provenance", "input", "secret", "capture", "run"} {
 		t.Run(injury, func(t *testing.T) {

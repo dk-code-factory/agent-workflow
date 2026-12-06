@@ -81,10 +81,11 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 	if err != nil {
 		return nil, Snapshot{}, nil, err
 	}
-	// Arbitrary verifier callbacks may retain or mutate the graph they saw.
-	// Decode a private final root row instead; the final exact-byte witness
-	// comparison proves this is the SAME fully verified physical checkpoint.
-	run, snap, origin, err := store.loadNativePlanCheckpoint(ctx, id)
+	// Arbitrary verifier callbacks may retain the graph they saw. Decode only
+	// the private original SQL bytes consumed by the full family proof. A new
+	// SELECT could contain unverified intermediate data restored before the
+	// final fence (ABA), so it cannot supply any output or definition here.
+	run, snap, origin, err := decodeDispatcherWorkflowRoot(family, id)
 	if err != nil {
 		return nil, Snapshot{}, nil, err
 	}
@@ -138,6 +139,21 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 		return nil, Snapshot{}, nil, err
 	}
 	return run, snap, projection, nil
+}
+
+func decodeDispatcherWorkflowRoot(family *helperIdentityFamilyRead, id string) (*Run, Snapshot, string, error) {
+	if family == nil || family.origin != id {
+		return nil, Snapshot{}, "", nativePlanInvalid()
+	}
+	row, ok := family.rows[id]
+	if !ok || row.origin != id {
+		return nil, Snapshot{}, "", nativePlanInvalid()
+	}
+	run, snap, err := decodeNativePlanCheckpoint(row.record, row.snapshot, row.generation, row.owner, true)
+	if err != nil || run.ID != id {
+		return nil, Snapshot{}, "", nativePlanInvalid()
+	}
+	return run, snap, row.origin, nil
 }
 
 func (e *Executor) LookupDispatcherWorkflow(ctx context.Context, expected DispatchWorkflowReadExpected) (*DispatchProjection, error) {
