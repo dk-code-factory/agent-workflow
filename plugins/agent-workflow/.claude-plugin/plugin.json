@@ -1,6 +1,6 @@
 {
   "name": "agent-workflow",
-  "version": "0.2.19",
+  "version": "0.2.20",
   "description": "Design, validate and run durable agent workflows, and prepare reviewed engine bug reports.",
   "license": "MIT",
   "skills": "./skills/"

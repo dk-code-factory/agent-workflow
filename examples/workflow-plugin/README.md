@@ -72,7 +72,7 @@ Engine setup is explicit: the generated payload's
 `brief-workflow/plugins/brief-workflow/scripts/agent-workflow` launcher supports
 `check`, then authorized `ensure`, and `exec -- ...`. It downloads only its exact
 engine release after provenance/digest/build verification. Third-party plugin
-version `0.1.0` deliberately differs from engine `0.2.19`.
+version `0.1.0` deliberately differs from engine `0.2.20`.
 
 For a Claude-only machine, install Python 3.11+, GitHub CLI attestation support,
 Node/npm and the locked SDK bridge through explicit `ensure --claude-bridge`.
