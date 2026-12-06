@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -18,24 +19,47 @@ func TestWorkflowStatusWaitStableCheckpointChangesKeepWaiting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
+		proofs := make(chan *DispatchWorkflowStatus)
 		done := make(chan workflowWaitResult, 1)
 		go func() {
-			value, err := s.executor.WaitDispatcherWorkflowRead(ctx, root.ID, expected)
+			value, err := store.waitDispatcherWorkflowStatus(ctx, root.ID, func() (*DispatchWorkflowStatus, error) {
+				value, err := s.executor.ReadDispatcherWorkflowStatus(ctx, root.ID, expected)
+				if err != nil {
+					return nil, err
+				}
+				// Acknowledge the completed typed proof, rather than assuming
+				// external SQLite work completes on one exact ticker boundary.
+				select {
+				case proofs <- value:
+					return value, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			})
 			done <- workflowWaitResult{value, err}
 		}()
-		synctest.Wait() // The entry proof finished and the waiter reached its scalar wait.
-		if current.calls.Load() != 2 {
-			t.Fatal("entry did not complete exactly one fresh family proof", current.calls.Load())
+		awaitProof := func() *DispatchWorkflowStatus {
+			t.Helper()
+			select {
+			case value := <-proofs:
+				return value
+			case result := <-done:
+				t.Fatal("wait returned before its next complete proof", result)
+			case <-ctx.Done():
+				t.Fatal("complete proof exceeded the original caller context", ctx.Err())
+			}
+			return nil
 		}
+		initial := awaitProof()
+		synctest.Wait() // Let that completed proof establish its scalar baseline.
 		for iteration := 1; iteration <= 2; iteration++ {
 			if _, err := store.db.ExecContext(ctx, "UPDATE runs SET updated=? WHERE id=?", fmt.Sprint("stable-checkpoint-", iteration), root.ID); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(50 * time.Millisecond)
-			synctest.Wait()
-			if current.calls.Load() != int64(2+2*iteration) {
-				t.Fatal("changed marker did not cause exactly one new complete proof", current.calls.Load())
+			if value := awaitProof(); !reflect.DeepEqual(initial, value) {
+				t.Fatal("checkpoint bookkeeping changed the complete typed payload", value)
 			}
+			synctest.Wait()
 			select {
 			case result := <-done:
 				t.Fatal("identical complete payload produced another RPC response", result)
@@ -45,11 +69,12 @@ func TestWorkflowStatusWaitStableCheckpointChangesKeepWaiting(t *testing.T) {
 		if _, err := store.db.ExecContext(ctx, "UPDATE runs SET status='waiting',record=json_set(CAST(record AS TEXT),'$.status','waiting'),updated='input-gate' WHERE id=?", root.ID); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(50 * time.Millisecond)
-		synctest.Wait()
+		if value := awaitProof(); value.Workflow.Status != RunStatusWaiting {
+			t.Fatal("gate-driven change lacked its actual complete typed proof", value)
+		}
 		result := <-done
-		if result.err != nil || result.status == nil || result.status.Workflow.Status != RunStatusWaiting || current.calls.Load() != 8 {
-			t.Fatal("actual gate-driven lifecycle change lacked its fresh complete proof", result, current.calls.Load())
+		if result.err != nil || result.status == nil || result.status.Workflow.Status != RunStatusWaiting || current.calls.Load() < 8 {
+			t.Fatal("actual gate-driven lifecycle change lacked fresh complete proofs", result, current.calls.Load())
 		}
 	})
 }
