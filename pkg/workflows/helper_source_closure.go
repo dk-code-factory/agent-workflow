@@ -97,7 +97,7 @@ func (s *taskStateService) readHelperSourceClosure(ctx context.Context, invocati
 	return out, nil
 }
 
-func helperSourceClosure(ctx context.Context, current *HelperCurrentRun, capture *NativePlanCapture, snap Snapshot) (*HelperSourceClosureEvidence, error) {
+func helperSourceClosureMetadata(ctx context.Context, current *HelperCurrentRun, capture *NativePlanCapture, snap Snapshot) (*HelperSourceClosureEvidence, error) {
 	fail := func() (*HelperSourceClosureEvidence, error) {
 		return nil, fmt.Errorf("source closure requires one captured structured helper bundle")
 	}
@@ -149,6 +149,15 @@ func helperSourceClosure(ctx context.Context, current *HelperCurrentRun, capture
 	if !matched || len(declarations) == 0 {
 		return fail()
 	}
+	return helperSourceMetadataFromBundle(current, capture, ref, declarations, bundle)
+}
+
+// Both finite source projections use the same original bundle/alias geometry.
+// This private builder establishes no authority and never selects a workflow.
+func helperSourceMetadataFromBundle(current *HelperCurrentRun, capture *NativePlanCapture, ref string, declarations []string, bundle *HelperBundle) (*HelperSourceClosureEvidence, error) {
+	fail := func() (*HelperSourceClosureEvidence, error) {
+		return nil, fmt.Errorf("source closure requires one captured structured helper bundle")
+	}
 	files, err := capture.capturedHelperFiles(ref, declarations)
 	if err != nil {
 		return nil, err
@@ -160,14 +169,27 @@ func helperSourceClosure(ctx context.Context, current *HelperCurrentRun, capture
 	}
 	ownedBundle := &HelperBundle{OriginID: bundle.OriginID, ID: bundle.ID, Files: actual}
 	out := &HelperSourceClosureEvidence{Version: 1, Kind: "helper-source-closure-v1", ExecutionAuthority: "none", CurrentRun: current, CaptureIdentity: capture.Identity(), SourceManifest: capture.SourceManifest(), HelperCapture: HelperSourceCapture{Workflow: ref, Bundle: ownedBundle, Aliases: []HelperSourceAlias{}}, Sources: []HelperSourceComplement{}}
-	mounted := make(map[string]bool, len(files))
 	for _, file := range files {
 		source := path.Join(path.Dir(ref), file.Path)
 		if _, ok := capture.files[source]; !ok {
 			return fail()
 		}
-		mounted[source] = true
 		out.HelperCapture.Aliases = append(out.HelperCapture.Aliases, HelperSourceAlias{SourcePath: source, MountPath: file.Path})
+	}
+	return out, nil
+}
+
+func helperSourceClosure(ctx context.Context, current *HelperCurrentRun, capture *NativePlanCapture, snap Snapshot) (*HelperSourceClosureEvidence, error) {
+	out, err := helperSourceClosureMetadata(ctx, current, capture, snap)
+	if err != nil {
+		return nil, err
+	}
+	fail := func() (*HelperSourceClosureEvidence, error) {
+		return nil, fmt.Errorf("source closure requires one captured structured helper bundle")
+	}
+	mounted := make(map[string]bool, len(out.HelperCapture.Aliases))
+	for _, alias := range out.HelperCapture.Aliases {
+		mounted[alias.SourcePath] = true
 	}
 	// Account for base64 expansion and per-file JSON before copying any source
 	// bytes. Keep the existing one-megabyte task-state response ceiling; an

@@ -581,6 +581,7 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 		ctx = context.WithValue(ctx, taskStateServiceKey{}, service)
 	}
 	var descriptor *taskStateDescriptor
+	var sourceLaunch *helperSourceLaunch
 	if service != nil {
 		var revoke func()
 		descriptor, revoke, err = service.capability(ctx, phase, ac)
@@ -592,9 +593,26 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 			if credit != nil {
 				credit.unlock()
 			}
-			revoke()
+			if sourceLaunch != nil {
+				returned = errors.Join(returned, sourceLaunch.close())
+			} else {
+				revoke()
+			}
 		}()
+		if e.installedSourceMountRequired() {
+			service.mu.Lock()
+			capability := service.caps[descriptor.Token]
+			service.mu.Unlock()
+			if capability == nil {
+				return containerResponse{}, fmt.Errorf("source launch capability unavailable")
+			}
+			sourceLaunch = &helperSourceLaunch{service: service, capability: capability, invocation: *capability.invocation, implementation: p, revoke: revoke}
+			ctx = context.WithValue(capability.ctx, helperSourceLaunchKey{}, sourceLaunch)
+		}
 		ctx = context.WithValue(ctx, taskStateServiceKey{}, service)
+	}
+	if e.installedSourceMountRequired() && service == nil {
+		return containerResponse{}, fmt.Errorf("native source launch requires task-state capability")
 	}
 	raw, err := encodeContainerRequestWithDeadline(f, ac, phase, input, bindings, result, deadline, descriptor)
 	if err != nil {
