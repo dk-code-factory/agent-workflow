@@ -2,7 +2,9 @@ package workflows
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,111 @@ func workflowReadExpected(t *testing.T, e *Executor, store *SQLiteStore, run *Ru
 		t.Fatal(err)
 	}
 	return DispatchWorkflowReadExpected{PlanIdentity: run.NativePlanSHA, Provenance: p, PackageDigest: snap.Package.Digest, Inputs: snap.Inputs, SecretRefs: snap.SecretRefs, Entry: bound.Entry, SourceIdentity: bound.Capture.Identity(), EngineSHA256: digestBytes(bound.Engine)}
+}
+
+type workflowReadAdvancingVerifier struct {
+	NativePlanVerifier
+	store *SQLiteStore
+	calls int
+}
+
+func (v *workflowReadAdvancingVerifier) VerifyNativePlan(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, run Run, snap Snapshot) error {
+	if err := v.NativePlanVerifier.VerifyNativePlan(ctx, c, raw, run, snap); err != nil {
+		return err
+	}
+	v.calls++
+	_, err := v.store.db.ExecContext(ctx, "UPDATE runs SET record=record || ' ' WHERE id=?", run.ID)
+	return err
+}
+
+func TestWorkflowReadExpectedContinuousAdvanceEndsAtOriginalCallerDeadline(t *testing.T) {
+	store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
+	e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
+	expected := workflowReadExpected(t, e, store, run, p)
+	v := &workflowReadAdvancingVerifier{NativePlanVerifier: store.currentNativePlanVerifier(), store: store}
+	store.nativePlanMu.Lock()
+	store.nativePlanEngine = v
+	store.nativePlanMu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := e.WaitDispatcherWorkflowRead(ctx, run.ID, expected)
+	if got != nil || !errors.Is(err, context.DeadlineExceeded) || v.calls < 2 {
+		t.Fatal("advancing observation extended caller or published partial status", got, err, v.calls)
+	}
+}
+
+func TestWorkflowReadExpectedWaitDoesNotRetryAuthorityOrCorruptState(t *testing.T) {
+	for _, injury := range []string{"owner", "generation", "member-removed", "corrupt", "admission", "source", "policy"} {
+		t.Run(injury, func(t *testing.T) {
+			s, store, root, ctx, ac, capture := sourceClosureEndpoint(t, true)
+			_, snap, err := store.Load(ctx, root.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := workflowReadExpected(t, s.executor, store, root, *snap.Package.Dispatch)
+			v := &helperObservationBarrier{NativePlanVerifier: store.currentNativePlanVerifier(), ready: make(chan struct{}), joined: make(chan error, 1)}
+			store.nativePlanMu.Lock()
+			store.nativePlanEngine = v
+			store.nativePlanMu.Unlock()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			writer := make(chan error, 1)
+			go func() {
+				select {
+				case <-v.ready:
+				case <-ctx.Done():
+					v.joined <- ctx.Err()
+					writer <- ctx.Err()
+					return
+				}
+				var err error
+				switch injury {
+				case "owner":
+					_, err = store.db.ExecContext(ctx, "UPDATE runs SET owner='foreign' WHERE id=?", root.ID)
+				case "generation":
+					_, err = store.db.ExecContext(ctx, "UPDATE runs SET generation=generation+1 WHERE id=?", root.ID)
+				case "member-removed":
+					_, err = store.db.ExecContext(ctx, "UPDATE runs SET origin_id='foreign' WHERE id=?", ac.RunID)
+				case "corrupt":
+					_, err = store.db.ExecContext(ctx, "UPDATE runs SET snapshot='{' WHERE id=?", root.ID)
+				case "admission":
+					_, err = store.db.ExecContext(ctx, "DELETE FROM admission_requests WHERE request_id=?", expected.Provenance.AdmissionRequestID())
+				case "source": // Removing the source's independently owned journal link must fail a new proof.
+					_, err = store.db.ExecContext(ctx, "DELETE FROM run_helper_assets WHERE run_id=? AND asset_id=?", root.ID, capture.SourceManifest().ID)
+					if err == nil {
+						_, err = store.db.ExecContext(ctx, "UPDATE runs SET record=record || ' ' WHERE id=?", root.ID)
+					}
+				case "policy":
+					s.executor.Agents.(*envelopeExecutionEngine).denied = true
+					_, err = store.db.ExecContext(ctx, "UPDATE runs SET record=record || ' ' WHERE id=?", root.ID)
+				}
+				v.joined <- err
+				writer <- err
+			}()
+			got, err := s.executor.WaitDispatcherWorkflowRead(ctx, root.ID, expected)
+			if w := <-writer; w != nil {
+				t.Fatal(w)
+			}
+			if got != nil || err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal("authority/corruption became continuing retry", got, err, v.calls)
+			}
+		})
+	}
+}
+
+// Keep the standard sql error domain distinguishable from the private row
+// advancement marker; storage failures never become retryable observations.
+func TestWorkflowReadExpectedMissingAdmissionIsNotAdvance(t *testing.T) {
+	store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
+	e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
+	expected := workflowReadExpected(t, e, store, run, p)
+	if _, err := store.db.Exec("DELETE FROM admission_requests WHERE request_id=?", p.AdmissionRequestID()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.WaitDispatcherWorkflowRead(t.Context(), run.ID, expected)
+	if got != nil || !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(got, err)
+	}
 }
 
 func TestWorkflowReadExpectedSingleFreshFamilyAndDeclaredOutputs(t *testing.T) {
