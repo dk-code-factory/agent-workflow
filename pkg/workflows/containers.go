@@ -321,6 +321,7 @@ func cancelContainerCleanup(ctx context.Context) {
 }
 
 type jobContainerScope struct {
+	source         *jobCapturedSource
 	taskState      *taskStateService
 	failed         error
 	implementation *ContainerImplementation
@@ -362,8 +363,11 @@ func (s *jobContainerScope) closeSession() error {
 	return err
 }
 func (s *jobContainerScope) close(ctx context.Context) error {
+	if s.source != nil {
+		s.source.cancel()
+	}
 	err := s.closeSession()
-	err = errors.Join(err, s.taskState.close())
+	err = errors.Join(err, s.taskState.close(), s.source.close())
 	if err != nil {
 		// Cancel before releasing capacity even if cleanup uncertainty could not be journaled.
 		cancelContainerCleanup(ctx)
@@ -376,7 +380,18 @@ func (s *jobContainerScope) close(ctx context.Context) error {
 }
 func (s *jobContainerScope) start(ctx context.Context) (returned error) {
 	if s.session != nil {
+		if s.source != nil {
+			if s.source.pin == nil {
+				return fmt.Errorf("captured job source session has no pin")
+			}
+			return s.source.pin.handle.Check(ctx)
+		}
 		return nil
+	}
+	if s.source != nil {
+		if err := s.source.checkImplementation(s.implementation); err != nil {
+			return err
+		}
 	}
 	if err := s.ensureTaskState(ctx); err != nil {
 		return err
@@ -391,6 +406,19 @@ func (s *jobContainerScope) start(ctx context.Context) (returned error) {
 	if err != nil {
 		return err
 	}
+	var sourceRead *jobSourceLaunchRead
+	if s.source != nil {
+		sourceRead, err = s.source.prepare(parent, s.executor)
+		if err != nil {
+			return err
+		}
+		o.CapturedSource = sourceRead.pin.handle
+		defer func() {
+			if returned != nil {
+				returned = errors.Join(returned, sourceRead.pin.handle.Close())
+			}
+		}()
+	}
 	session, err := runtimeexec.LaunchContainer(parent, o)
 	if err != nil {
 		return err
@@ -401,6 +429,12 @@ func (s *jobContainerScope) start(ctx context.Context) (returned error) {
 			returned = errors.Join(returned, s.closeSession())
 		}
 	}()
+	if sourceRead != nil {
+		if err = sourceRead.check(parent); err != nil {
+			return err
+		}
+		s.source.pin = sourceRead.pin
+	}
 	a, err := session.Start(parent)
 	if err != nil {
 		return err
