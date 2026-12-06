@@ -421,7 +421,7 @@ func (e *Executor) executeIterationItem(ctx context.Context, id string, job Job,
 				if secretErr != nil {
 					return fail(secretErr)
 				}
-				child, loadErr = e.execute(ctx, child.WorkflowRef, RunRequest{NativePlan: req.NativePlan, nativePlanBinding: childSnap.NativePlan, credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: child.WorkflowRef, runID: child.ID, Inputs: childSnap.Inputs, Secrets: childSecrets, SecretRefs: req.SecretRefs, Metadata: childSnap.Metadata, Event: req.Event, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, ordered: true}, all, slots, depth+1, child)
+				child, loadErr = e.execute(ctx, child.WorkflowRef, RunRequest{callerDeadline: req.callerDeadline, NativePlan: req.NativePlan, nativePlanBinding: childSnap.NativePlan, credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: child.WorkflowRef, runID: child.ID, Inputs: childSnap.Inputs, Secrets: childSecrets, SecretRefs: req.SecretRefs, Metadata: childSnap.Metadata, Event: req.Event, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, ordered: true}, all, slots, depth+1, child)
 			}
 		}
 		if loadErr == nil && child.Status == RunStatusSucceeded && !iterationRetry(child) {
@@ -483,7 +483,7 @@ func (e *Executor) executeIterationItem(ctx context.Context, id string, job Job,
 		logical = req.runID
 	}
 	metadata["iteration_logical_run_id"] = actionHash([]any{logical, id, item.Key})
-	childReq := RunRequest{NativePlan: req.NativePlan, nativePlanBinding: nativePlanChildBinding(req.nativePlanBinding), credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: ref, Inputs: item.Inputs, Secrets: secrets, SecretRefs: req.SecretRefs, Event: req.Event, Metadata: metadata, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, runID: r.ChildID, ordered: true}
+	childReq := RunRequest{callerDeadline: req.callerDeadline, NativePlan: req.NativePlan, nativePlanBinding: nativePlanChildBinding(req.nativePlanBinding), credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), Ref: ref, Inputs: item.Inputs, Secrets: secrets, SecretRefs: req.SecretRefs, Event: req.Event, Metadata: metadata, Execution: req.Execution, actionContracts: req.actionContracts, RetryUncertain: req.RetryUncertain, runID: r.ChildID, ordered: true}
 	if waitingChild != nil {
 		_, retained, err := journal.Load(ctx, waitingChild.ID)
 		if err != nil {
