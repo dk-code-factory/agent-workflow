@@ -21,7 +21,7 @@ The version 1 descriptor uses this format:
 schema-version: 1
 name: example-plugin
 version: 0.1.0
-engine-version: 0.2.19
+engine-version: 0.2.20
 hosts: [codex, claude]
 skills:
   - name: example-plugin
