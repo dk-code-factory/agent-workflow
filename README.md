@@ -281,6 +281,10 @@ agent-workflow cleanup RUN_ID
 ```
 
 `status`, `list`, `logs`, and artifact inspection work without the controller.
+For native-bound runs, `status` verifies the owned captured family with the
+current configured pure engine, including after restore. Use `--config` for an
+alternate configuration path. This read starts no workers or controller and
+does not supply a custom execution boundary.
 New run checkpoint events retain compact transition metadata rather than the
 aggregate job results. These `run.<status>` events advertise event `version: 2`
 and carry `data.event_version: 2`, run ID, optional origin run ID, execution
@@ -368,8 +372,9 @@ A lost PR-create response is reconciled against the exact head, base, and commit
 If the create result remains uncertain and no matching PR can be found, creation
 stops for manual attention rather than issuing another create request.
 
-Legacy `.agent-workflow/runs/*.json` records remain readable through `status`;
-they cannot resume. `FileStore` remains available to library callers for JSON
+Legacy `.agent-workflow/runs/*.json` records remain readable through `status`
+when no SQLite run row exists; a verification failure cannot select that fallback.
+They cannot resume. `FileStore` remains available to library callers for JSON
 exports/checkpoints, without durable replay semantics.
 
 Use `--secret-env NAME=ENV_VARIABLE` for workflow secrets. A background controller

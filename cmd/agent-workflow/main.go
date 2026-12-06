@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -233,14 +234,23 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		}
 		if err != nil {
 			if verb == "status" && !*dispatchProvenance && len(id) == 32 && strings.Trim(id, "0123456789abcdef") == "" {
-				if b, legacyErr := os.ReadFile(filepath.Join(dir, "runs", id+".json")); legacyErr == nil {
-					_, err = stdout.Write(b)
-					return err
+				if _, databaseErr := os.Stat(filepath.Join(dir, "state.db")); os.IsNotExist(databaseErr) {
+					if b, legacyErr := os.ReadFile(filepath.Join(dir, "runs", id+".json")); legacyErr == nil {
+						_, err = stdout.Write(b)
+						return err
+					}
 				}
 			}
 			return err
 		}
 		defer store.Close()
+		if verb == "status" {
+			// Native status needs the current configured pure verifier, just as
+			// database maintenance does. This starts no worker or controller.
+			if err := configureMaintenanceStore(store, root, *configPath); err != nil {
+				return err
+			}
+		}
 		if *dispatchProvenance {
 			var p *workflows.DispatchProjection
 			if requestStatus {
@@ -355,6 +365,9 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 				}
 				run.Usage = &usage.Summary
 				return encode(run)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
 			}
 			if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
 				return fmt.Errorf("invalid run id")
