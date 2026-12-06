@@ -25,6 +25,7 @@ func TestHelperNativeContinuationOriginalAliasAndClosedRecovery(t *testing.T) {
 				return nil
 			})
 			if retained {
+				preparePositiveContinuationFixture(t, e)
 				// Source-only alias coverage: the test owns the live WorkerManager until
 				// its registered cleanup. It deliberately retains the idle session rather
 				// than configuring terminal StopRun. No SQL flag is reopened or allowance

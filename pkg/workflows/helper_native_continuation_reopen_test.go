@@ -67,6 +67,7 @@ func TestClosedNativeContinuationActualResumeCuts(t *testing.T) {
 				}
 				return err
 			}, func(cancel context.CancelFunc, done <-chan struct{}) { stop, joined = cancel, done })
+			preparePositiveContinuationFixture(t, e)
 			if cut == "phase_completed" {
 				if _, err := store.db.Exec(`CREATE TRIGGER continuation_reopen_lost_completion BEFORE UPDATE OF status ON attempts WHEN OLD.job_id='initial' AND OLD.step_id='task' AND NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'fixture lost native completion'); END`); err != nil {
 					t.Fatal(err)
