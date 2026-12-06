@@ -43,7 +43,7 @@ func TestCapturedSourceOwnerNamespaceChild(t *testing.T) {
 	}
 	defer os.Chmod(path, 0755)
 	ctx := WithBinding(t.Context(), Binding{Journal: &apiJournal{}, RunID: "run", Generation: 1, Owner: "owner"})
-	source, err := OpenCapturedSource(ctx, path)
+	source, err := OpenCapturedSource(ctx, ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,7 @@ func capturedSourceFixture(t *testing.T) (context.Context, *CapturedSource) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(root, 0755) })
 	ctx := WithBinding(t.Context(), Binding{Journal: &apiJournal{}, RunID: "run", Generation: 1, Owner: "owner", Dir: t.TempDir(), LogicalID: "original"})
-	source, err := OpenCapturedSource(ctx, root)
+	source, err := OpenCapturedSource(ctx, ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,33 +131,37 @@ func TestCapturedSourceRejectsReplacementSymlinkModeCancellationAndForeignBindin
 			}
 		})
 	}
-	if _, err := OpenCapturedSource(context.Background(), t.TempDir()); err == nil {
+	if _, err := OpenCapturedSource(context.Background(), context.Background(), t.TempDir()); err == nil {
 		t.Fatal("no execution binding accepted")
 	}
 }
 
-func TestCapturedSourceCloseJoinsLocalChecksAndNewHooksUseTheirOwnContext(t *testing.T) {
+func TestCapturedSourceCloseJoinsChecksAndLiveOwnerAllowsNewHooks(t *testing.T) {
 	ctx, source := capturedSourceFixture(t)
-	hook, cancel := context.WithCancel(ctx)
-	opened, err := OpenCapturedSource(hook, source.path)
+	owner, cancelOwner := context.WithCancel(ctx)
+	defer cancelOwner()
+	oldHook, cancelHook := context.WithCancel(owner)
+	opened, err := OpenCapturedSource(oldHook, owner, source.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer opened.Close()
-	cancel()
-	if _, err = opened.pathFor(nil); err == nil {
-		t.Fatal("canceled launch preparation accepted")
+	cancelHook()
+	if _, err = opened.pathFor(oldHook); err == nil {
+		t.Fatal("canceled current hook accepted")
 	}
-	// An immutable local identity is not an old hook's authority lease. A later
-	// actual hook supplies its own current execution binding; workflow proofs are
-	// an independent prerequisite and are deliberately outside this runtime type.
-	if _, err = opened.pathFor(ctx); err != nil {
+	// The pin is owned by the live job scope, never the old transient hook. A
+	// later hook supplies another current context within that SAME live scope.
+	// Independent workflow proofs remain required; no canceled owner can renew.
+	newHook, cancelNewHook := context.WithCancel(owner)
+	defer cancelNewHook()
+	if _, err = opened.pathFor(newHook); err != nil {
 		t.Fatal(err)
 	}
 	var joined sync.WaitGroup
 	start := make(chan struct{})
 	for range 8 {
-		joined.Go(func() { <-start; _, _ = opened.pathFor(ctx) })
+		joined.Go(func() { <-start; _, _ = opened.pathFor(newHook) })
 	}
 	close(start)
 	if err = opened.Close(); err != nil {
@@ -336,7 +340,7 @@ func TestCapturedSourceWorkspaceExceptionRequiresWholeActualEngineMask(t *testin
 			}
 			t.Cleanup(func() { _ = os.Chmod(root, 0755) })
 			ctx := WithBinding(t.Context(), Binding{Journal: &apiJournal{}, RunID: "run", Generation: 1, Owner: "owner", Dir: engine})
-			source, err := OpenCapturedSource(ctx, root)
+			source, err := OpenCapturedSource(ctx, ctx, root)
 			if err != nil {
 				t.Fatal(err)
 			}

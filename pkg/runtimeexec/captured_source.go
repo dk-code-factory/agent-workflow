@@ -30,19 +30,31 @@ type capturedSourceDirectory struct {
 
 // OpenCapturedSource seals a fixed launch-only root, not a caller-selected mount
 // or a source authority grant. Only trusted in-process workflow preparation may
-// use it, after its complete native/source/admission proof. Close is caller-owned.
-func OpenCapturedSource(ctx context.Context, filesRoot string) (*CapturedSource, error) {
-	if err := ctx.Err(); err != nil {
+// use it, after its complete native/source/admission proof. Preparation consumes
+// operationCtx; the handle never outlives owningScopeCtx. Close is caller-owned.
+func OpenCapturedSource(operationCtx, owningScopeCtx context.Context, filesRoot string) (*CapturedSource, error) {
+	if operationCtx == nil || owningScopeCtx == nil {
+		return nil, fmt.Errorf("captured source requires operation and owning scope contexts")
+	}
+	checkContexts := func() error {
+		if err := owningScopeCtx.Err(); err != nil {
+			return err
+		}
+		return operationCtx.Err()
+	}
+	if err := checkContexts(); err != nil {
 		return nil, err
 	}
-	b, ok := BindingFrom(ctx)
-	if !ok || b.RunID == "" || b.Generation <= 0 || b.Owner == "" {
+	b, ok := BindingFrom(owningScopeCtx)
+	operation, operationOK := BindingFrom(operationCtx)
+	if !ok || !operationOK || b.RunID == "" || b.Generation <= 0 || b.Owner == "" ||
+		operation.RunID != b.RunID || operation.Generation != b.Generation || operation.Owner != b.Owner {
 		return nil, fmt.Errorf("captured source requires execution ownership")
 	}
 	if !filepath.IsAbs(filesRoot) || filepath.Clean(filesRoot) != filesRoot {
 		return nil, fmt.Errorf("captured source requires a canonical files-root")
 	}
-	s := &CapturedSource{ctx: ctx, binding: b, path: filesRoot}
+	s := &CapturedSource{ctx: owningScopeCtx, binding: b, path: filesRoot}
 	failed := true
 	defer func() {
 		if failed {
@@ -50,7 +62,7 @@ func OpenCapturedSource(ctx context.Context, filesRoot string) (*CapturedSource,
 		}
 	}()
 	for path := filesRoot; ; path = filepath.Dir(path) {
-		if err := ctx.Err(); err != nil {
+		if err := checkContexts(); err != nil {
 			return nil, err
 		}
 		before, err := os.Lstat(path)
@@ -76,21 +88,36 @@ func OpenCapturedSource(ctx context.Context, filesRoot string) (*CapturedSource,
 			break
 		}
 	}
-	if err := s.checkLocked(); err != nil {
+	if err := s.checkLocked(operationCtx); err != nil {
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := checkContexts(); err != nil {
 		return nil, err
 	}
 	failed = false
 	return s, nil
 }
 
-func (s *CapturedSource) checkLocked() error {
+func (s *CapturedSource) checkLocked(operationCtx context.Context) error {
 	if s.closed || s.ctx == nil || len(s.dirs) == 0 || s.path == "" {
 		return fmt.Errorf("captured source handle is unavailable")
 	}
+	checkContexts := func() error {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		if operationCtx != nil {
+			return operationCtx.Err()
+		}
+		return nil
+	}
+	if err := checkContexts(); err != nil {
+		return err
+	}
 	for i, dir := range s.dirs {
+		if err := checkContexts(); err != nil {
+			return err
+		}
 		opened, err := dir.file.Stat()
 		if err != nil {
 			return err
@@ -112,13 +139,13 @@ func (s *CapturedSource) checkLocked() error {
 			return fmt.Errorf("captured source files-root must be immutable directory0555")
 		}
 	}
-	return nil
+	return checkContexts()
 }
 
 func (s *CapturedSource) pathFor(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkLocked(); err != nil {
+	if err := s.checkLocked(ctx); err != nil {
 		return "", err
 	}
 	if ctx != nil {
@@ -129,7 +156,8 @@ func (s *CapturedSource) pathFor(ctx context.Context) (string, error) {
 		if !ok || b.RunID != s.binding.RunID || b.Generation != s.binding.Generation || b.Owner != s.binding.Owner {
 			return "", fmt.Errorf("captured source execution binding changed")
 		}
-	} else if err := s.ctx.Err(); err != nil {
+	}
+	if err := s.ctx.Err(); err != nil {
 		return "", err
 	}
 	return s.path, nil
