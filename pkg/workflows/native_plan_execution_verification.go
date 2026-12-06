@@ -13,6 +13,38 @@ import (
 // Resume may use this freshly restored immutable input, but later effects still
 // require fresh family verification.
 func (e *Executor) loadVerifiedNativePlan(ctx context.Context, id string) (*Run, Snapshot, *NativePlanExecution, error) {
+	return e.loadVerifiedNativePlanRead(ctx, id, nil)
+}
+
+// ReadVerifiedRun returns one freshly checked observation. It checks both the
+// installed CURRENT policy and this executor's engine before exposing the
+// checkpoint, without a second storage Load/family pass. Nothing is retained
+// between calls; the returned view does not authorize a later mutation.
+func (e *Executor) ReadVerifiedRun(ctx context.Context, id string) (*Run, Snapshot, error) {
+	view := &verifiedNativePlanRead{id: id}
+	run, snap, _, err := e.loadVerifiedNativePlanRead(ctx, id, view)
+	if err != nil {
+		return nil, Snapshot{}, err
+	}
+	if run == nil {
+		return nil, Snapshot{}, nativePlanInvalid()
+	}
+	if snap.NativePlan != nil {
+		if view.run == nil {
+			return nil, Snapshot{}, nativePlanInvalid()
+		}
+		return view.run, view.snapshot, nil
+	}
+	return run, snap, nil
+}
+
+type verifiedNativePlanRead struct {
+	id       string
+	run      *Run
+	snapshot Snapshot
+}
+
+func (e *Executor) loadVerifiedNativePlanRead(ctx context.Context, id string, view *verifiedNativePlanRead) (*Run, Snapshot, *NativePlanExecution, error) {
 	if err := e.ConfigureNativePlanVerification(); err != nil {
 		return nil, Snapshot{}, nil, err
 	}
@@ -33,7 +65,7 @@ func (e *Executor) loadVerifiedNativePlan(ctx context.Context, id string) (*Run,
 		return nil, snap, nil, err
 	}
 	engine, _ := e.Agents.(NativePlanEngine)
-	verifier := &executionFamilyVerifier{installed: store.currentNativePlanVerifier(), current: executorPlanVerifier{executor: e, engine: engine}}
+	verifier := &executionFamilyVerifier{installed: store.currentNativePlanVerifier(), current: executorPlanVerifier{executor: e, engine: engine}, read: view}
 	if err := store.verifyNativePlan(ctx, id, verifier); err != nil {
 		return nil, snap, nil, err
 	}
@@ -47,6 +79,16 @@ type executionFamilyVerifier struct {
 	installed NativePlanVerifier
 	current   executorPlanVerifier
 	execution *NativePlanExecution
+	read      *verifiedNativePlanRead
+}
+
+func (v *executionFamilyVerifier) observed(run Run, snap Snapshot) {
+	if v.read != nil && v.read.id == run.ID {
+		// These values belong to this fresh family pass, not the preliminary
+		// lookup or a cache. The reader does not publish them until every member
+		// and the complete family linkage have passed verification.
+		v.read.run, v.read.snapshot = &run, snap
+	}
 }
 
 func (v *executionFamilyVerifier) VerifyNativePlan(context.Context, *NativePlanCapture, json.RawMessage, Run, Snapshot) error {
@@ -104,6 +146,7 @@ func (v *executionFamilyVerifier) PrepareNativePlanVerification(ctx context.Cont
 			execution.Entry, execution.ExpectedIdentity = run.WorkflowRef, run.NativePlanSHA
 			v.execution = execution
 		}
+		v.observed(run, snap)
 		return nil
 	})
 	return &preparedRetainedNativePlanVerifier{NativePlanVerifier: legacy, verify: func(ctx context.Context, actual *NativePlanCapture, engine json.RawMessage, member *nativePlanRetainedCheckpoint) error {
@@ -125,6 +168,7 @@ func (v *executionFamilyVerifier) PrepareNativePlanVerification(ctx context.Cont
 			execution.Entry, execution.ExpectedIdentity = member.run.WorkflowRef, member.run.NativePlanSHA
 			v.execution = execution
 		}
+		v.observed(member.run, member.snapshot)
 		return nil
 	}}, nil
 }
