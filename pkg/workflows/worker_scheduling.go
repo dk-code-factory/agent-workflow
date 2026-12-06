@@ -18,6 +18,7 @@ func (m *WorkerManager) notify() {
 func (m *WorkerManager) eligible(ctx context.Context) ([]Worker, error) {
 	rows, err := m.Store.db.QueryContext(ctx, `SELECT w.record FROM workers w
 WHERE w.status='idle' AND w.run_id IN (SELECT r.id FROM runs r JOIN executions e ON e.run_id=r.id AND e.generation=r.generation WHERE r.status='running' AND e.finalizing=0)
+AND NOT EXISTS(SELECT 1 FROM native_handle_workers h WHERE h.worker_id=w.id)
 AND EXISTS(SELECT 1 FROM messages WHERE worker_id=w.id AND status='queued')
 AND NOT EXISTS(SELECT 1 FROM messages WHERE worker_id=w.id AND status='running')
 ORDER BY w.rowid LIMIT 100`)

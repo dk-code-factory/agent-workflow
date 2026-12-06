@@ -171,6 +171,9 @@ func (s *SQLiteStore) AppendIteration(ctx context.Context, run, job string, r It
 		return fmt.Errorf("invalid item outcome %q", r.Status)
 	}
 	if phase == "admitted" {
+		if err = checkNativeHandleJobAdmission(ctx, tx, run, job); err != nil {
+			return err
+		}
 		var count, last int
 		if err = tx.QueryRowContext(ctx, "SELECT count(*),COALESCE(MAX(number),0) FROM iteration_attempts WHERE run_id=? AND job_id=? AND item_key=? AND phase='admitted'", run, job, r.Key).Scan(&count, &last); err != nil {
 			return err

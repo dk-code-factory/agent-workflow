@@ -400,6 +400,9 @@ func (m *WorkerManager) reopenAgentTask(ctx context.Context, run, id, role strin
 	if err = decodeJSONWithNumbers(raw, &worker); err != nil {
 		return err
 	}
+	if err = checkNativeHandleWorkerAdmission(ctx, tx, id); err != nil {
+		return err
+	}
 	// A continuation owns this session's producers, not healthy parallel
 	// sessions in the same originating run. Check inside the reopen transaction.
 	var pendingEffects int

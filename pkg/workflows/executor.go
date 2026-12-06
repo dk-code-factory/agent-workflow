@@ -583,6 +583,11 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		return out
 	}
 	ec := expressionContext{skillText: req.nativeSkillText, Package: e.packageContext(), CredentialAliases: req.credentialAliases, Inputs: inputs, Secrets: req.Secrets, Event: req.Event, Needs: needs, Steps: out.Steps, Metadata: req.Metadata, RunID: req.runID, JobID: id, Ordered: req.ordered, IterationNumber: req.iteration, Iteration: map[string]any{"number": req.iteration, "previous": previous}}
+	if store := invocationStore(e.Store); store != nil {
+		if err := checkNativeHandleJobAdmission(ctx, store.db, req.runID, id); err != nil {
+			return fail(err)
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}

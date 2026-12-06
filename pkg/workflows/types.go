@@ -134,6 +134,7 @@ type Job struct {
 }
 
 type Step struct {
+	NativeHandles           string                   `json:"native-handles,omitempty" yaml:"native-handles,omitempty"`
 	CallerDeadline          string                   `json:"caller-deadline,omitempty" yaml:"caller-deadline,omitempty"`
 	Revalidation            *ContainerRevalidation   `json:"revalidation,omitempty" yaml:"revalidation,omitempty"`
 	SkillAdmissions         map[string]*SkillBinding `json:"skill_admissions,omitempty" yaml:"-"`

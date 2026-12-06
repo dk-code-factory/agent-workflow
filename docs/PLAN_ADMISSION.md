@@ -539,6 +539,64 @@ prove native execution, required child completion, continuation, independent
 verification or a mounted consumer's complete source closure. Consumers must
 keep execution holds until those separate checks pass.
 
+## Scoped native assessment handle finalization
+
+The original issue-alternatives disposal barrier requires all assessment handles
+to close and all writers to stop. A terminal workflow result or `agent/status`
+projection does not prove that barrier. A dedicated inline root helper can opt
+in with these captured declarations:
+
+```yaml
+finalize_assessments:
+  needs: [analysis]
+  container: {files: [helpers/]}
+  steps:
+    - id: finalize
+      argv: [python3, /actions/helpers/finalizer.py]
+      protocol: action-v1
+      effect: external_mutation
+      caller-deadline: original-context-v1
+      native-handles: close-direct-needs-v1
+      input-schema: {type: object}
+      output-schema: {type: object}
+```
+
+The generic reusable helper remains undeclared. Both
+`get_current_native_handles_v1` and `finalize_current_native_handles_v1` accept
+only `operation`; callers cannot select a root, path, dependency or worker.
+The original immutable root source selects its direct `needs` and every actual
+physical reusable, repeat and ordered descendant journal under those jobs.
+Every selected job must be terminal. Unrelated root jobs remain outside the
+scope. Shared workers, ambiguous ancestry, provider-created child workers and
+supplied-skill child handles are refused rather than omitted.
+
+Bindings and checkpoint validation can only read. Execute and reconciliation
+may close only through that original external-mutation declaration, under the
+existing caller deadline. Schema v15 retains immutable scope, job and worker
+admission fences. Those fences prevent new subtree attempts, reusable/ordered
+children, worker turns, sends, reopens and recovery admissions. The engine then
+cancels and joins the selected manager producers and rechecks every message,
+managed attempt, invocation and unresolved tool effect. A fence alone never
+asserts cleanup. Owner changes and process restarts repeat that audit.
+
+The bounded `helper-native-handles-v1` response carries `current_run`,
+`capture_identity`, `scope_digest`, `finalized` and ordered `handles`, with
+`execution_authority: "none"`. Each handle preserves its original physical
+run/workflow/job/step/iteration/attempt, `attempt_status`, worker identity and
+presence, `closed`, and actual message observations. Each message retains its
+sequence, original generation/status, session fingerprint, result digest,
+terminal state and cleanup confirmation. Failed and partial outcomes remain
+historical. A pre-spawn failed dispatch can have no worker or messages.
+Recovery aliases name `message_owner_attempt_id`; only that original handle
+contains the messages. A completed successor can preserve a lost earlier
+physical completion without rewriting it or duplicating provider work.
+
+The response ceiling remains 1 MiB. Enumeration refuses more than 4096 physical
+members, 8192 nodes/attempts/messages, or 64 MiB of retained comparison bytes.
+These deterministic checks establish scoped handle closure with a scripted
+session backend. They do not qualify live providers, actual container mounts,
+the public issue procedure, or permission to dispose application evidence.
+
 ## Authenticated retained source closure
 
 Each identity read loads every distinct original-action, active-owner and root
