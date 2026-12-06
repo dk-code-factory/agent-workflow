@@ -214,3 +214,41 @@ func TestDispatcherWorkflowReadActualHTTPScopesAndExpiredCarrier(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatcherWorkflowReadFreshAfterExecutionExpiry(t *testing.T) {
+	server, client, _, workflow, _, ctx := admittedIdentityCapture(t, 10*time.Second)
+	pure, err := plugins.InspectDispatchPlanPure(ctx, workflow.BoundIntent())
+	if err != nil || !pure.Bound {
+		t.Fatal(pure, err)
+	}
+	workflow.ExpectedPureIdentity = pure.Identity
+	plan, _, _, err := server.captureDispatcherPlan(ctx, workflow.BoundIntent())
+	if err != nil || !plan.Bound {
+		t.Fatal(plan, err)
+	}
+	workflow.ExpectedIdentity = plan.Identity
+	var root workflows.DispatchProjection
+	if err = client.CallDispatcher(ctx, "POST", "/dispatcher/start-workflow", workflow, &root, workflow.Intent.Scope); err != nil {
+		t.Fatal(err)
+	}
+	awaitDispatcherSessionStatus(t, client, root.RunID, workflows.RunStatusSucceeded)
+	<-ctx.Done()
+	fresh, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	read := plugins.DispatchWorkflowRead{Workflow: workflow, RunID: root.RunID}
+	var found struct {
+		Found    bool                          `json:"found"`
+		Retained *workflows.DispatchProjection `json:"retained"`
+	}
+	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/lookup-workflow", workflow, &found, workflow.Intent.Scope); err != nil || !found.Found || found.Retained == nil || found.Retained.RunID != root.RunID {
+		t.Fatal("fresh completed lookup", found, err)
+	}
+	var status workflows.DispatchWorkflowStatus
+	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/workflow-status", read, &status, workflow.Intent.Scope); err != nil || !status.Terminal || !status.Succeeded {
+		t.Fatal("fresh completed status", status, err)
+	}
+	var result workflows.DispatchWorkflowResult
+	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/read-workflow-result", read, &result, workflow.Intent.Scope); err != nil || !result.Terminal || !result.Succeeded || !result.Ready {
+		t.Fatal("fresh completed result", result, err)
+	}
+}
