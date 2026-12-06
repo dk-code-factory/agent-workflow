@@ -482,7 +482,10 @@ func nativePlanBundles(b *NativePlanBinding) []*AssetBundle {
 // Envelope families have runtime-created child coordinates. Validate each
 // independent witness, exact root capture links and original ancestry before
 // allowing any family member to activate. No branch is synthesized by reads.
-func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, origin string, ids []string, root Run, rootSnap Snapshot, c *NativePlanCapture, record nativePlanStorageRecord, verifier NativePlanVerifier) error {
+func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, origin string, ids []string, root Run, rootSnap Snapshot, c *NativePlanCapture, record nativePlanStorageRecord, verifier NativePlanVerifier, identityRead ...*helperIdentityFamilyRead) error {
+	if len(identityRead) > 1 || len(identityRead) == 1 && (identityRead[0] == nil || identityRead[0].origin != origin) {
+		return nativePlanInvalid()
+	}
 	closure, err := nativePlanClosure(ctx, c.files, record.Entry, newNativePlanValidation(ctx))
 	if err != nil {
 		return nativePlanVerificationError(err)
@@ -537,6 +540,11 @@ func (s *SQLiteStore) verifyNativePlanEnvelopeFamily(ctx context.Context, id, or
 			// verification result survives this Load.
 			if bundle == snap.NativePlan.Occurrence && s.VerifyAssetBundle(bundle) != nil {
 				return nativePlanInvalid()
+			}
+		}
+		if len(identityRead) == 1 {
+			if err := identityRead[0].observe(*r, snap); err != nil {
+				return err
 			}
 		}
 		if retained != nil {

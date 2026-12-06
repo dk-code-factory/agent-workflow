@@ -52,30 +52,16 @@ func (s *SQLiteStore) currentHelperRun(ctx context.Context, invocation *helperIn
 	if !ok || f.owner == "" {
 		return nil, fmt.Errorf("current-run identity requires execution ownership")
 	}
-	// Read the actual physical action and current recovery owner independently.
-	original, originalSnap, err := s.Load(ctx, invocation.action.RunID)
+	// One fresh complete family pass supplies these independent physical rows.
+	// Its small detached identity observations are unavailable until every
+	// member and ancestry link has passed the installed policy.
+	family, err := s.loadHelperIdentityFamily(ctx, invocation.action.RunID, f.id)
 	if err != nil {
 		return nil, err
 	}
-	active, activeSnap := original, originalSnap
-	if f.id != original.ID {
-		active, activeSnap, err = s.Load(ctx, f.id)
-		if err != nil {
-			return nil, err
-		}
-	}
-	// Reuse only an identical physical row freshly loaded within this read.
-	// Every distinct original/active/root row still crosses ordinary Load's
-	// complete family verification, followed by the same final admission/fence.
-	root, snap := original, originalSnap
-	if original.OriginID == active.ID {
-		root, snap = active, activeSnap
-	} else if original.OriginID != original.ID {
-		root, snap, err = s.Load(ctx, original.OriginID)
-		if err != nil {
-			return nil, err
-		}
-	}
+	original := &family[invocation.action.RunID].run
+	active := &family[f.id].run
+	root, snap := &family[original.OriginID].run, family[original.OriginID].snapshot
 	if original.ID != invocation.action.RunID || active.ID != f.id || root.ID != original.OriginID || root.OriginID != root.ID || active.OriginID != root.ID || snap.NativePlan == nil || root.NativePlanSHA == "" || root.NativePlanSHA != snap.NativePlan.SHA256 {
 		return nil, fmt.Errorf("current helper has no verified original native root")
 	}

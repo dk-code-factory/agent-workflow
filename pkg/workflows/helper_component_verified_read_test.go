@@ -38,10 +38,12 @@ func TestHelperComponentUsesOneVerifiedOriginalView(t *testing.T) {
 			store.nativePlanMu.Unlock()
 			engine := &helperVerifiedComponentEngine{helperSourceCurrentEngine: &helperSourceCurrentEngine{AgentRunner: s.executor.Agents, NativePlanEngine: s.executor.Agents.(NativePlanEngine)}}
 			s.executor.Agents = engine
+			// Each final/initial owner read keeps independent typed admission (four
+			// callbacks), plus the component's fresh two-member family: ten, formerly fourteen.
 			for i := 1; i <= 2; i++ {
 				got, err := s.inspectHelperComponentMode(ctx, &helperInvocation{helperCoordinate(ac), "reconcile"}, HelperComponentSelection{Workflow: "workflows/main.yml"}, selectedSkills)
-				if err != nil || got == nil || verifier.calls != 14*i || engine.inspections != i {
-					t.Fatalf("component verified-family callbacks=%d want=%d inspections=%d error=%v", verifier.calls, 14*i, engine.inspections, err)
+				if err != nil || got == nil || verifier.calls != 10*i || engine.inspections != i {
+					t.Fatalf("component verified-family callbacks=%d want=%d inspections=%d error=%v", verifier.calls, 10*i, engine.inspections, err)
 				}
 				if engine.inspectedCapture != engine.verifiedCapture {
 					t.Fatal("component restored a second capture instead of consuming its actual verified capture")
