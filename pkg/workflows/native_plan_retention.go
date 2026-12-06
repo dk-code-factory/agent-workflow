@@ -438,6 +438,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		return err
 	}
 	var ids []string
+	checkpoints := &nativePlanFamilyCheckpointRead{}
 	count := 0
 	boundFamily := snap.NativePlan != nil || rootSnap.NativePlan != nil
 	for rows.Next() {
@@ -447,7 +448,8 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		if err := rows.Scan(&member, &record, &snapshot, &generation, &memberOwner, &memberOrigin); err != nil {
 			return nativePlanVerificationError(errors.Join(err, rows.Close()))
 		}
-		r, child, err := decodeNativePlanCheckpoint(record, snapshot, generation, memberOwner, true)
+		var retained *nativePlanRetainedCheckpoint
+		r, child, err := decodeNativePlanCheckpointRetained(record, snapshot, generation, memberOwner, true, &retained)
 		if err != nil || r.ID != member || memberOrigin != origin {
 			rows.Close()
 			return nativePlanInvalid()
@@ -456,6 +458,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 			return nativePlanVerificationError(errors.Join(err, rows.Close()))
 		}
 		boundFamily = boundFamily || child.NativePlan != nil
+		checkpoints.retain(member, record, snapshot, generation, memberOwner, memberOrigin, retained)
 		count++
 		if len(ids) < MaxHelperFiles {
 			ids = append(ids, member)
@@ -490,7 +493,7 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		return err
 	}
 	if capture.selection.Envelope != nil {
-		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier, identityRead...)
+		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier, checkpoints, identityRead...)
 	}
 	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
 	if err != nil {
