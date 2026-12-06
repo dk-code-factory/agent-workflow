@@ -62,7 +62,8 @@ export function assertSkillAcknowledgement(initialization, qualified) {
   }
 }
 
-export function assertSelectedInitialization(message, skill) {
+export function assertSelectedInitialization(message, skill, formattingTool = false) {
+  const childTools = ['Task', 'Read', 'Skill', ...(formattingTool ? ['StructuredOutput'] : [])];
   const expectedName = 'aw-' + skill.name;
   if (!Array.isArray(message.plugins) || message.plugins.length !== 1 ||
       message.plugins[0].name !== expectedName || message.plugins[0].path !== skill.root ||
@@ -71,7 +72,7 @@ export function assertSelectedInitialization(message, skill) {
       message.tools.some(name => ['agent', ...(skill.child ? [] : ['task']), 'toolsearch', 'teamcreate', 'teamdelete', 'sendmessage'].includes(String(name).toLowerCase().replace(/[_-]/g, ''))) ||
       // This exact CLI reports its model-facing Agent tool as Task in init.
       // Hooks/model requests still use Agent; only that pinned alias is allowed.
-      (Boolean(skill.child) && (message.tools.length !== 3 || !['Task', 'Read', 'Skill'].every(name => message.tools.includes(name)))) ||
+      (Boolean(skill.child) && (message.tools.length !== childTools.length || new Set(message.tools).size !== childTools.length || !childTools.every(name => message.tools.includes(name)))) ||
       (message.plugin_errors !== undefined && (!Array.isArray(message.plugin_errors) || message.plugin_errors.length))) {
     throw selectedInitializationRefusal(message);
   }

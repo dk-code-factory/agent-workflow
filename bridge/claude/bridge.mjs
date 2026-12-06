@@ -398,7 +398,7 @@ try {
       if (effortControl && (message.session_id !== undefined || message.type === 'system' && message.subtype === 'init')) effortControl.observeSession(message.session_id);
       if (message.type === 'system' && message.subtype === 'init') {
         if (taskPolicy) assertNativeTaskInitialization(message, taskPolicy, Boolean(request.schema));
-        else if (skill) assertSelectedInitialization(message, skill); else {
+        else if (skill) assertSelectedInitialization(message, skill, Boolean(request.schema)); else {
           try { assertIsolatedInitialization(message); } catch (error) { throw effortControl ? nativeEffortIntegrityError() : error; }
         }
         isolatedInitialization = true;
