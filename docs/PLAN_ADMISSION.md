@@ -605,6 +605,29 @@ These deterministic checks establish scoped handle closure with a scripted
 session backend. They do not qualify live providers, actual container mounts,
 the public issue procedure, or permission to dispose application evidence.
 
+A later disposal helper in that same fixed physical root job and iteration can
+declare `native-handles: inspect-prior-finalizer-v1` and
+`finalizer-step: finalize`. It must retain `action-v1`, `external_mutation` and
+the original caller deadline. The named step must occur strictly earlier in
+the captured job and itself declare `close-direct-needs-v1`. This grants only
+the operation-only `get_current_prior_finalizer_v1` read, never another close.
+
+The closed `helper-prior-finalizer-v1` response contains `version: 1`,
+`execution_authority: "none"`, the disposal helper's `current_run`, the proven
+historical `finalizer_action`, and `native_handles`. The nested handle evidence
+uses that historical original action and the current runtime owner and phase.
+The latest physical finalizer ActionAttempt must be completed and succeeded,
+match its captured contract and exact input/binding fingerprints, and survive
+a final byte/revision comparison. A fresh original scope audit must prove all
+durable fences, closed workers, terminal messages and joined runtime cleanup.
+Owner changes and process restarts repeat that audit; a closed worker row alone
+does not prove cleanup. No caller root, path, step or handle selector is accepted.
+
+This observation grants no disposal permission or writer lock. An application
+must still hold its canonical writer exclusion and join its committed ordinary
+receipt to fresh evidence before each unlink. The deterministic reader checks
+do not qualify the public disposal procedure or container/provider execution.
+
 ## Iter identity capture
 
 The finite typed identity-capture operations retain the original `dk-pr-iter`

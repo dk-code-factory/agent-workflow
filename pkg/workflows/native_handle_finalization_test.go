@@ -51,8 +51,11 @@ jobs:
 `
 
 func nativeHandleFixture(t *testing.T, inspect func(context.Context, *taskStateService, ActionContext) error, stages ...string) (*Executor, *SQLiteStore, RunRequest) {
+	return nativeHandleFixtureWithRoot(t, nativeHandleRoot, inspect, stages...)
+}
+func nativeHandleFixtureWithRoot(t *testing.T, root string, inspect func(context.Context, *taskStateService, ActionContext) error, stages ...string) (*Executor, *SQLiteStore, RunRequest) {
 	t.Helper()
-	e, store, engine, _, req := nativeDependencyFixture(t, nativeHandleRoot, inspect)
+	e, store, engine, _, req := nativeDependencyFixture(t, root, inspect)
 	stage, outer := nativeHandleStage, nativeHandleOuter
 	if len(stages) >= 1 {
 		stage = stages[0]
