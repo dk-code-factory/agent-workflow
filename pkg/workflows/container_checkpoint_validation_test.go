@@ -11,7 +11,7 @@ import (
 )
 
 // Keep the historical geometry oracle independent of the new pure helper.
-func originalCheckpointBudget(f executionFence, ac ActionContext, input, bindings json.RawMessage, result ActionValue, opted bool, group string, present bool) error {
+func originalCheckpointFrame(f executionFence, ac ActionContext, input, bindings json.RawMessage, result ActionValue, opted bool, group string, present bool) ([]byte, error) {
 	var reserved *taskStateDescriptor
 	if present {
 		reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: group}
@@ -22,39 +22,60 @@ func originalCheckpointBudget(f executionFence, ac ActionContext, input, binding
 	if opted {
 		deadline = helperDeadlineTuple(math.MaxInt64, f, ac, "validate_checkpoint")
 	}
-	_, err := encodeContainerRequestWithDeadline(f, ac, "validate_checkpoint", input, bindings, result, deadline, reserved)
-	return err
+	return encodeContainerRequestWithDeadline(f, ac, "validate_checkpoint", input, bindings, result, deadline, reserved)
 }
 func TestContainerCheckpointExactRecoveryGeometry(t *testing.T) {
 	for _, group := range []string{"", `quoted"\group`, strings.Repeat("g", 128)} {
 		for _, present := range []bool{false, true} {
 			for _, opted := range []bool{false, true} {
-				f := executionFence{id: strings.Repeat("r", 64), generation: 1}
-				ac := ActionContext{RunID: "original", JobID: "job", StepID: "step", AttemptID: "attempt", Attempt: 1, Generation: 1}
-				accepted, refused := false, false
-				// Locate the exact old boundary without estimating metadata overhead.
-				lo, hi := 0, 1<<20
-				for lo < hi {
-					mid := (lo + hi + 1) / 2
-					raw, _ := json.Marshal(strings.Repeat("x", mid))
-					if originalCheckpointBudget(f, ac, raw, nil, ActionValue{}, opted, group, present) == nil {
-						lo = mid
-					} else {
-						hi = mid - 1
+				for _, domain := range []string{"input", "bindings", "output", "evidence", "receipt"} {
+					f := executionFence{id: strings.Repeat("r", 64), generation: 1}
+					ac := ActionContext{RunID: "original", JobID: "job", StepID: "step", OperationKey: "original-operation", ExecutionFingerprint: "retained-execution", CredentialRefs: `{"TOKEN":"original-reference"}`, AttemptID: "attempt", Attempt: 1, Generation: 1}
+					// Always retain the complete other domains while locating one exact edge.
+					frame := func(n int) (json.RawMessage, json.RawMessage, ActionValue) {
+						input := json.RawMessage(`{"value":"retained-input"}`)
+						bindings := json.RawMessage(`{"resource":"retained-bindings"}`)
+						result := ActionValue{Output: json.RawMessage(`{"head":"retained-output"}`), Evidence: json.RawMessage(`{"digest":"retained-evidence"}`), Receipt: json.RawMessage(`{"receipt":"retained-receipt"}`)}
+						large, _ := json.Marshal(map[string]string{"payload": strings.Repeat("x", n)})
+						switch domain {
+						case "input":
+							input = large
+						case "bindings":
+							bindings = large
+						case "output":
+							result.Output = large
+						case "evidence":
+							result.Evidence = large
+						case "receipt":
+							result.Receipt = large
+						}
+						return input, bindings, result
 					}
-				}
-				for _, n := range []int{0, lo, lo + 1} {
-					raw, _ := json.Marshal(strings.Repeat("x", n))
-					want := originalCheckpointBudget(f, ac, raw, nil, ActionValue{}, opted, group, present)
-					got := validateContainerRecoveryEnvelope(f, ac, raw, nil, ActionValue{}, opted, group, present)
-					if (got == nil) != (want == nil) {
-						t.Fatalf("shape group=%d present=%v opted=%v size=%d old=%v new=%v", len(group), present, opted, n, want, got)
+					input, bindings, result := frame(0)
+					empty, err := originalCheckpointFrame(f, ac, input, bindings, result, opted, group, present)
+					if err != nil {
+						t.Fatal(err)
 					}
-					accepted = accepted || got == nil
-					refused = refused || got != nil
-				}
-				if !accepted || !refused {
-					t.Fatal("did not exercise both byte-boundary outcomes")
+					lo := (1 << 20) - len(empty)
+					input, bindings, result = frame(lo)
+					edge, err := originalCheckpointFrame(f, ac, input, bindings, result, opted, group, present)
+					if err != nil || len(edge) != 1<<20 {
+						t.Fatal("oracle did not reach exact original byte ceiling", len(edge), err)
+					}
+					accepted, refused := false, false
+					for _, n := range []int{0, lo, lo + 1} {
+						input, bindings, result := frame(n)
+						_, want := originalCheckpointFrame(f, ac, input, bindings, result, opted, group, present)
+						got := validateContainerRecoveryEnvelope(f, ac, input, bindings, result, opted, group, present)
+						if (got == nil) != (want == nil) {
+							t.Fatalf("domain=%s group=%d present=%v opted=%v size=%d old=%v new=%v", domain, len(group), present, opted, n, want, got)
+						}
+						accepted = accepted || got == nil
+						refused = refused || got != nil
+					}
+					if !accepted || !refused {
+						t.Fatal("did not exercise both byte-boundary outcomes")
+					}
 				}
 			}
 		}
