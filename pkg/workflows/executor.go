@@ -808,12 +808,12 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 			return nil, fmt.Errorf("%w: %v", operational.ErrUnavailable, err)
 		}
 	}
-	if ec.Ordered {
+	form := describeStep(step)
+	if ec.Ordered && form.Operation != stepAgent {
 		if err := e.iterationEvidence(ctx, RunRequest{runID: ec.RunID, Metadata: ec.Metadata}); err != nil {
 			return nil, err
 		}
 	}
-	form := describeStep(step)
 	if form.Operation == stepControllerAction {
 		if e.Actions == nil {
 			return nil, fmt.Errorf("controller actions are not configured")
@@ -827,16 +827,26 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 	if form.Operation == stepCommand || form.Operation == stepContainer {
 		return e.executeCommand(ctx, step, ec, slots)
 	}
+	// Native calls check the complete prefix at the imminent call boundary below.
+	// Preparation failures still retain the original integrity-first refusal.
+	prepareFailure := func(failure error) (map[string]any, error) {
+		if ec.Ordered && form.Operation == stepAgent {
+			if err := e.iterationEvidence(ctx, RunRequest{runID: ec.RunID, Metadata: ec.Metadata}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, failure
+	}
 	if e.Agents == nil {
-		return nil, fmt.Errorf("agent runner is required")
+		return prepareFailure(fmt.Errorf("agent runner is required"))
 	}
 	args, err := renderMap(step.With, ec)
 	if err != nil {
-		return nil, err
+		return prepareFailure(err)
 	}
 	prompt, err := agentTaskMessage(args)
 	if err != nil {
-		return nil, err
+		return prepareFailure(err)
 	}
 	workspace := nativeString(args, "workspace")
 	if workspace != "" && !filepath.IsAbs(workspace) {
@@ -844,16 +854,16 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 	}
 	contract, err := parseRuntimeAgentOutputContract(args["output"])
 	if err != nil {
-		return nil, err
+		return prepareFailure(err)
 	}
 	if contract != nil {
 		if err := contract.Validate(); err != nil {
-			return nil, structuredOutputFailure(err.Error())
+			return prepareFailure(structuredOutputFailure(err.Error()))
 		}
 		originalSchema, _ := json.Marshal(contract.Schema)
 		safeSchema, _ := json.Marshal(redactValue(contract.Schema, e.redactions(ec.Secrets)))
 		if string(originalSchema) != string(safeSchema) {
-			return nil, fmt.Errorf("structured schema contains credential material; use a credential reference outside the schema")
+			return prepareFailure(fmt.Errorf("structured schema contains credential material; use a credential reference outside the schema"))
 		}
 		prompt = agentTaskOutputPrompt(prompt, contract)
 	}
@@ -870,11 +880,11 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 		turns, err = resolveInteger(expression, ec, 1, 1<<31-1)
 	}
 	if err != nil {
-		return nil, err
+		return prepareFailure(err)
 	}
 	req := AgentRequest{RunID: owner, InvocationID: invocation, AgentID: e.nativeRole(), Definition: step.Definition, Skill: step.Skill, Input: args["input"], Turns: turns, Model: nativeString(args, "model"), Prompt: prompt, Workspace: workspace, Output: contract}
 	if step.Uses != "agent/run" {
-		return nil, fmt.Errorf("only agent/run accepts native definitions")
+		return prepareFailure(fmt.Errorf("only agent/run accepts native definitions"))
 	}
 	a := ec.Attempt
 	if a == nil {
@@ -897,6 +907,13 @@ func (e *Executor) executeStep(ctx context.Context, step Step, ec expressionCont
 
 	var outputs map[string]any
 	if contract != nil && schemaPhase(a.Phase) {
+		// Retained task/repair output can return without a native call. It still
+		// needs one fresh prefix check before reuse or schema repair admission.
+		if ec.Ordered {
+			if err := e.iterationEvidence(ctx, RunRequest{runID: ec.RunID, Metadata: ec.Metadata}); err != nil {
+				return nil, err
+			}
+		}
 		outputs = cloneJSONValue(a.TaskOutputs).(map[string]any)
 		if len(a.RepairOutputs) > 0 {
 			outputs = cloneJSONValue(a.RepairOutputs[len(a.RepairOutputs)-1]).(map[string]any)
