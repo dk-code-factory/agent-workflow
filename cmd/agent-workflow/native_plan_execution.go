@@ -89,6 +89,10 @@ func executeNativePlanCLI(ctx context.Context, verb string, args []string, stdin
 			return err
 		}
 	}
+	parallel, err := bound.Capture.ExecutionCapacity()
+	if err != nil {
+		return err
+	}
 	lock, err := controller.Own(*state)
 	if err != nil {
 		return err
@@ -98,10 +102,10 @@ func executeNativePlanCLI(ctx context.Context, verb string, args []string, stdin
 		return err
 	}
 	workers := workerManager(store, runner.Workspace)
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, parallel)
 	capacity := &workflows.Capacity{Slots: slots}
 	workers.Slots, workers.Capacity = slots, capacity
-	executor := &workflows.Executor{WorkspaceDir: runner.Workspace, Store: store, Agents: runner, Workers: workers, Slots: slots, Capacity: capacity, MaxParallel: 4, CommandExecution: runner.Config.CommandExecutionPolicy()}
+	executor := &workflows.Executor{WorkspaceDir: runner.Workspace, Store: store, Agents: runner, Workers: workers, Slots: slots, Capacity: capacity, MaxParallel: parallel, CommandExecution: runner.Config.CommandExecutionPolicy()}
 	binder := toolBinder(store, workers, runner.Workspace)
 	executor.BindTools, workers.BindTools = binder, binder
 	executor.BeforeFinalize = func(ctx context.Context, id string) error {

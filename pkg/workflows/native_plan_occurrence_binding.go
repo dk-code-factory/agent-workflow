@@ -293,7 +293,8 @@ func (v *NativePlanEnvelopeSnapshotVerifier) verifySourcesRetained(ctx context.C
 		return nativePlanInvalid()
 	}
 	env := c.selection.Envelope
-	if !JSONValuesEqual(env.SecretRefs, snap.SecretRefs) || snap.Parallel != 4 || len(snap.Event) != 0 {
+	parallel, capacityErr := c.ExecutionCapacity()
+	if capacityErr != nil || !JSONValuesEqual(env.SecretRefs, snap.SecretRefs) || snap.Parallel != parallel || len(snap.Event) != 0 {
 		return nativePlanInvalid()
 	}
 	if run.ID == run.OriginID {
