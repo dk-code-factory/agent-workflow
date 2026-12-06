@@ -338,7 +338,24 @@ func (s *SQLiteStore) CaptureAssetBundle(ctx context.Context, origin string, inp
 	return bundle, nil
 }
 
+// ownedAssetBundleRead is published only after the entire fresh tree passes.
+// It belongs to one caller; it is never retained by the store or a context.
+type ownedAssetBundleRead struct {
+	inputs []AssetInput
+}
+
 func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
+	return verifyAssetBundleDirectoryRead(context.Background(), directory, bundle, nil)
+}
+
+func verifyAssetBundleDirectoryRead(ctx context.Context, directory string, bundle *AssetBundle, read *ownedAssetBundleRead) error {
+	if read != nil {
+		read.inputs = nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if bundle != nil && bundle.nativePlanAssets != nil {
 		entries, err := bundle.ManifestEntries()
 		if err != nil {
@@ -371,9 +388,20 @@ func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
 	if err != nil || !os.SameFile(info, opened) {
 		return fmt.Errorf("retained asset storage identity changed while opening")
 	}
+	var observed map[string]os.FileInfo
+	if read != nil {
+		observed = make(map[string]os.FileInfo, len(bundle.Entries)+len(directories)+2)
+	}
 	for _, name := range []string{"owner.json", "bundle.json", "files"} {
 		if err = noSymlinkComponents(root, name); err != nil {
 			return err
+		}
+		if read != nil {
+			before, err := root.Lstat(name)
+			if err != nil {
+				return err
+			}
+			observed[name] = before
 		}
 	}
 	marker, err := readRegularAsset(root, "owner.json", 4097)
@@ -390,6 +418,12 @@ func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
 		return fmt.Errorf("retained asset manifest differs from admitted manifest")
 	}
 	files := make(map[string]AssetEntry, len(bundle.Entries))
+	// Only native-plan restoration needs owned bytes and a stable observation
+	// through the final tree walk. Path-only verification retains no file data.
+	var inputs []AssetInput
+	if read != nil {
+		inputs = make([]AssetInput, 0, len(bundle.Entries))
+	}
 	for name := range directories {
 		if err = noSymlinkComponents(root, path.Join("files", name)); err != nil {
 			return err
@@ -401,9 +435,20 @@ func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
 		if !info.IsDir() || info.Mode().Perm() != 0555 {
 			return fmt.Errorf("retained asset directory mode/type mismatch: %s", name)
 		}
+		if read != nil {
+			observed[path.Join("files", name)] = info
+		}
 	}
 	for _, entry := range bundle.Entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		input := AssetInput{Path: entry.Path, Mode: fs.FileMode(entry.Mode)}
 		if entry.Kind == "directory" {
+			if read != nil {
+				input.Mode |= fs.ModeDir
+				inputs = append(inputs, input)
+			}
 			continue
 		}
 		files[entry.Path] = entry
@@ -421,12 +466,30 @@ func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
 			return fmt.Errorf("retained asset mode/size mismatch: %s", entry.Path)
 		}
 		contents, readErr := io.ReadAll(io.LimitReader(file, entry.Size+1))
+		var after os.FileInfo
+		if read != nil {
+			after, statErr = file.Stat()
+		}
 		closeErr := file.Close()
 		if readErr != nil || closeErr != nil || int64(len(contents)) != entry.Size || digestBytes(contents) != entry.SHA256 {
 			return fmt.Errorf("retained asset checksum mismatch: %s", entry.Path)
 		}
+		if read != nil {
+			if statErr != nil || !sameAssetObservation(info, after) {
+				return fmt.Errorf("retained asset changed during read: %s", entry.Path)
+			}
+			observed[name] = after
+			input.Data = contents
+			inputs = append(inputs, input)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
-	return fs.WalkDir(root.FS(), "files", func(name string, entry fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(root.FS(), "files", func(name string, entry fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -443,6 +506,44 @@ func verifyAssetBundleDirectory(directory string, bundle *AssetBundle) error {
 		}
 		return fmt.Errorf("undeclared or unsafe retained asset: %s", name)
 	})
+	if err != nil {
+		return err
+	}
+	if read != nil {
+		// A rename, chmod, truncation or write after its content read must not
+		// publish stale bytes. All checks use the same opened owned root.
+		for name, before := range observed {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := noSymlinkComponents(root, name); err != nil {
+				return err
+			}
+			after, err := root.Lstat(name)
+			if err != nil || !sameAssetObservation(before, after) {
+				return fmt.Errorf("retained asset changed after read: %s", name)
+			}
+		}
+		after, err := os.Lstat(directory)
+		current, rootErr := root.Stat(".")
+		if err != nil || rootErr != nil || !sameAssetObservation(info, after) || !sameAssetObservation(info, current) {
+			return fmt.Errorf("retained asset storage changed during read")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		read.inputs = inputs
+	}
+	return nil
+}
+
+func sameAssetObservation(before, after os.FileInfo) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	beforeSec, beforeNS, beforeOK := assetObservationChangeTime(before)
+	afterSec, afterNS, afterOK := assetObservationChangeTime(after)
+	return beforeOK && afterOK && beforeSec == afterSec && beforeNS == afterNS && os.SameFile(before, after) && before.Mode() == after.Mode() && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 }
 
 // VerifyAssetBundle validates both the retained manifest and its complete tree.
