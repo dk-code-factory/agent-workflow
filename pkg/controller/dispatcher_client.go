@@ -150,7 +150,7 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			if err != nil {
 				return nil, err
 			}
-			err = client.Call(ctx, "POST", endpoint, payload, &result)
+			err = client.CallDispatcher(ctx, "POST", endpoint, payload, &result, i.Intent.Scope)
 			return &result, err
 		},
 		SessionResult: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchSessionResult, error) {

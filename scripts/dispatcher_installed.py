@@ -26,6 +26,7 @@ REQUIRED = (
 RELATED = (
     'TestDispatcherInstalledScopedNativeRoles',
     'TestDispatcherInstalledEnclosingWorkflowBindingAndRecovery',
+    'TestDispatcherInstalledOriginalCallerDeadline',
 )
 REQUIRED_CHILDREN = {
     'TestDispatcherInstalledComponentControlsEvidence': ('codex/ordinary', 'codex/skill', 'claude/ordinary', 'claude/skill'),

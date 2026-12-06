@@ -90,6 +90,7 @@ type Executor struct {
 }
 
 type RunRequest struct {
+	callerDeadline    *CallerDeadline
 	NativePlan        *NativePlanExecution
 	nativePlanBinding *NativePlanBinding
 	nativeSkillText   *nativePlanSkillTextContext
@@ -644,7 +645,7 @@ func (e *Executor) executeJobOnce(ctx context.Context, id string, job Job, input
 		if err != nil {
 			return fail(err)
 		}
-		childReq := RunRequest{NativePlan: req.NativePlan, nativePlanBinding: nativePlanChildBinding(req.nativePlanBinding), credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), ordered: req.ordered, Execution: req.Execution, Ref: job.Uses, Inputs: args, Event: req.Event, Secrets: map[string]string{}, Metadata: req.Metadata}
+		childReq := RunRequest{callerDeadline: req.callerDeadline, NativePlan: req.NativePlan, nativePlanBinding: nativePlanChildBinding(req.nativePlanBinding), credentialAliases: forwardCredentialAliases(job.Secrets, req.credentialAliases), ordered: req.ordered, Execution: req.Execution, Ref: job.Uses, Inputs: args, Event: req.Event, Secrets: map[string]string{}, Metadata: req.Metadata}
 		switch secretMap := job.Secrets.(type) {
 		case string:
 			if secretMap != "inherit" {
@@ -1006,6 +1007,11 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 	if err != nil {
 		return nil, err
 	}
+	ctx, deadlineCancel, err := WithOriginalCallerDeadline(ctx, snap.CallerDeadline)
+	if err != nil {
+		return nil, err
+	}
+	defer deadlineCancel()
 	secrets = maps.Clone(secrets)
 	e.runSecrets = secrets
 	e.redactionValues = e.redactions(secrets)
@@ -1174,7 +1180,7 @@ func (e *Executor) Resume(ctx context.Context, id string, secrets map[string]str
 		return run, errors.Join(err, e.save(fenceContext(ctx, run), run))
 	}
 	resetIterationDependents(run, snap.Definitions)
-	req := RunRequest{RequestID: snap.RequestID, NativePlan: e.nativePlan, nativePlanBinding: snap.NativePlan, skillInputs: snap.SkillInputs, reusable: snap.ReusableInvocation, credentialAliases: snap.CredentialAliases, actionContracts: snap.ActionContracts, Execution: snap.Execution, Ref: run.WorkflowRef, Inputs: snap.Inputs, Event: snap.Event, Secrets: secrets, SecretRefs: snap.SecretRefs, RetryUncertain: retry, Metadata: snap.Metadata}
+	req := RunRequest{callerDeadline: snap.CallerDeadline, RequestID: snap.RequestID, NativePlan: e.nativePlan, nativePlanBinding: snap.NativePlan, skillInputs: snap.SkillInputs, reusable: snap.ReusableInvocation, credentialAliases: snap.CredentialAliases, actionContracts: snap.ActionContracts, Execution: snap.Execution, Ref: run.WorkflowRef, Inputs: snap.Inputs, Event: snap.Event, Secrets: secrets, SecretRefs: snap.SecretRefs, RetryUncertain: retry, Metadata: snap.Metadata}
 	slots := e.Slots
 	if slots == nil {
 		limit := snap.Parallel

@@ -217,6 +217,25 @@ different bound content rejects. One-shot transport/admission receipts preserve
 uncertain starts across dispatcher reopen and controller restart; missing lookup
 never permits a replacement start.
 
+When the engine invoker supplies an existing Linux monotonic caller end, the
+engine carries that opt-in across asynchronous controller admission separately
+from host intent JSON. The private controller socket authenticates the local
+owner, and admission binds the control to the exact dispatcher scope. The admitted
+snapshot retains the original end and Linux boot identity. Queued execution,
+reusable children and explicit resume intersect that end with their existing
+limits; controller restart never starts a fresh caller budget. Duplicate starts
+return the original attempt without updating its end. An expired or foreign-boot
+budget refuses execution and leaves retained evidence available for inspection.
+Host JSON cannot supply this control. Invocations without the opt-in retain the
+historical controller timeout behavior.
+
+The deterministic `TestDispatcherInstalledOriginalCallerDeadline` component uses
+the existing `dispatcher-installed-test` prerequisites and timeout. Its observable
+result is an actual generated-host start, helper lifecycle ends no later than the
+original caller end, and unchanged original attempt/budget after controller restart.
+The focused `TestControllerOriginalCallerDeadline` controls additionally cover
+queued expiry, boot mismatch, duplicate calls, cancellation and stale generations.
+
 `lookup_workflow` returns the existing restricted run/package/provenance
 projection only after verifying the exact retained binding. `workflow_status`
 adds only `version`, `plan_identity`, `terminal` and `succeeded`, alongside that

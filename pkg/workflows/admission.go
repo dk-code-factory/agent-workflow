@@ -11,6 +11,7 @@ const RunStatusQueued = "queued"
 // Prepare validates and persists a queued run before acknowledging admission.
 // Controller admission resolves credentials separately from the snapshot.
 func (e *Executor) Prepare(ctx context.Context, req RunRequest) (*Run, error) {
+	req.callerDeadline = originalCallerDeadline(ctx)
 	copy := *e
 	e = &copy
 	runID := randomID()

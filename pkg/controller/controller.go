@@ -271,12 +271,27 @@ func (s *Server) loop() {
 				s.mu.Unlock()
 				continue
 			}
-			current, _, loadErr := s.Store.Load(s.ctx, r.ID)
+			current, snap, loadErr := s.Store.Load(s.ctx, r.ID)
 			if loadErr != nil || current.Status != workflows.RunStatusQueued {
 				s.mu.Unlock()
 				continue
 			}
 			ctx, cancel := context.WithTimeout(s.ctx, s.RunTimeout)
+			bounded, deadlineCancel, deadlineErr := workflows.WithOriginalCallerDeadline(ctx, snap.CallerDeadline)
+			if deadlineErr != nil {
+				cancel()
+				current.Status, current.Error, current.FailureClass = workflows.RunStatusNeedsAttention, deadlineErr.Error(), workflows.FailureClass(deadlineErr)
+				current.FinishedAt = time.Now().UTC()
+				if err := s.Store.Save(s.ctx, current); err != nil {
+					s.storageErrors.Add(1)
+					s.Logger.Error("caller deadline refusal could not be retained", "run_id", current.ID)
+				}
+				s.mu.Unlock()
+				continue
+			}
+			ownerCancel := cancel
+			cancel = func() { deadlineCancel(); ownerCancel() }
+			ctx = bounded
 			s.active[r.ID] = cancel
 			s.wg.Add(1)
 			s.mu.Unlock()
@@ -383,6 +398,19 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			if len(r.Header.Values(callerDeadlineHeader)) != 0 {
+				if req.Dispatcher == nil {
+					fail(400, fmt.Errorf("original caller deadline requires dispatcher admission"))
+					return
+				}
+				bounded, cancel, err := originalCallerContext(r, req.Dispatcher.Scope)
+				if err != nil {
+					fail(400, err)
+					return
+				}
+				defer cancel()
+				r = r.WithContext(bounded)
+			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			var packageSource *workflows.PackageSource
