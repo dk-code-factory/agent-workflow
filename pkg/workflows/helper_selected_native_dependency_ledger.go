@@ -44,16 +44,9 @@ func selectedNativeLedger(worker Worker, message WorkerMessage, frame nativeCont
 		return fail()
 	}
 	stage = "ledger"
-	ledger := &SkillEvidence{}
-	for _, o := range original.Observations {
-		if o.SessionID != worker.SessionID || ledger.Observe(plan, o) != nil {
-			return fail()
-		}
-	}
-	for _, o := range original.Children {
-		if o.SessionID != worker.SessionID || ledger.ObserveChild(plan, o) != nil {
-			return fail()
-		}
+	ledger, err := replaySelectedNativeLedger(plan, original, worker.SessionID)
+	if err != nil {
+		return fail()
 	}
 	raw, err := json.Marshal(ledger)
 	if err != nil || len(raw) > MaxSkillEvidenceBytes || actionHash(ledger) != actionHash(original) || ledger.InvocationComplete(plan) != nil || ledger.Complete(plan) != nil {
@@ -177,4 +170,39 @@ func selectedNativeLedger(worker Worker, message WorkerMessage, frame nativeCont
 	}
 	children = append(children, selectedNativeChild{ContractSHA256: selectedNativeDigest("children-contract", plan.Children), InvocationID: permit.InvocationID, ParentCallFingerprint: selectedNativeDigest("parent-call", permit.CallID), ChildIDFingerprint: selectedNativeDigest("child-id", childID), PermitFingerprint: permit.Fingerprint, Status: tool.Status, ResultSHA256: selectedNativeDigest("child-result", tool.Result), EvidenceSHA256: selectedNativeDigest("child-evidence", ledger.Children), Complete: true})
 	return skill, evidence, children, nil
+}
+
+// The original full encoding bounds hostile retained input before replay. Each
+// item still passes Observe's semantic checks; the caller retains the final full
+// encoding, exact original digest and completion checks before publishing.
+func replaySelectedNativeLedger(plan *SkillInvocation, original *SkillEvidence, session string) (*SkillEvidence, error) {
+	if original == nil {
+		return nil, fmt.Errorf("selected dependency ledger is missing")
+	}
+	raw, err := json.Marshal(original)
+	if err != nil || len(raw) > MaxSkillEvidenceBytes {
+		return nil, fmt.Errorf("selected dependency ledger exceeds retention limits")
+	}
+	ledger := &SkillEvidence{}
+	for _, o := range original.Observations {
+		if o.SessionID != session {
+			return nil, fmt.Errorf("selected dependency ledger changed session")
+		}
+		candidate, added, err := ledger.observationCandidate(plan, o)
+		if err != nil {
+			return nil, err
+		}
+		if added {
+			*ledger = candidate
+		}
+	}
+	for _, o := range original.Children {
+		if o.SessionID != session {
+			return nil, fmt.Errorf("selected dependency child changed session")
+		}
+		if err := ledger.ObserveChild(plan, o); err != nil {
+			return nil, err
+		}
+	}
+	return ledger, nil
 }
