@@ -58,6 +58,65 @@ func TestIndependentIntegrationImportsSourcesAndCompletedCommit(t *testing.T) {
 		t.Run(fmt.Sprint("source-present=", preload), func(t *testing.T) { testIndependentIntegration(t, preload) })
 	}
 }
+
+func TestIndependentWorkspacesImportDetachedWriterCommit(t *testing.T) {
+	for _, action := range []string{"workspace/snapshot", "workspace/create"} {
+		t.Run(action, func(t *testing.T) {
+			r, run := fixture(t)
+			ctx := t.Context()
+			base, err := r.git(ctx, r.Root, "rev-parse", "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := create(t, r, run, "writer")
+			if err := os.WriteFile(filepath.Join(str(writer, "path"), "marker.txt"), []byte("marker\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			committed, err := r.RunAction(ctx, workflows.ActionRequest{RunID: run, JobID: "writer", StepID: "commit", Uses: "git/commit", With: map[string]any{"path": writer["path"], "message": "Add marker"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha := str(committed, "commit")
+			refs, err := r.git(ctx, r.Root, "for-each-ref", "--contains="+sha, "--format=%(refname)")
+			if err != nil || refs != "" {
+				t.Fatal("writer commit must not be reachable from a ref", refs, err)
+			}
+			// Use the local file transport so clone transfers only advertised refs,
+			// independent of whether this Git version copies unreachable objects.
+			realGit, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+			script := "#!/bin/sh\nif [ \"$1\" = clone ]; then shift; exec " + quote(realGit) + " clone --no-local \"$@\"; fi\nexec " + quote(realGit) + " \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			req := workflows.ActionRequest{RunID: run, JobID: "reviewer", StepID: "workspace", Uses: action, With: map[string]any{"commit": sha, "independent": true}}
+			out, err := r.RunAction(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out["commit"] != sha {
+				t.Fatal("snapshot selected another commit", out)
+			}
+			contents, err := os.ReadFile(filepath.Join(str(out, "path"), "marker.txt"))
+			if err != nil || string(contents) != "marker\n" {
+				t.Fatal("snapshot lost writer content", string(contents), err)
+			}
+			again, err := r.RunAction(ctx, req)
+			if err != nil || again["commit"] != sha || again["path"] != out["path"] {
+				t.Fatal("replayed workspace changed", again, err)
+			}
+			if head, err := r.git(ctx, r.Root, "rev-parse", "HEAD"); err != nil || head != base {
+				t.Fatal("caller branch moved", head, err)
+			}
+		})
+	}
+}
+
 func testIndependentIntegration(t *testing.T, preload bool) {
 	r, run := fixture(t)
 	ctx := context.Background()
