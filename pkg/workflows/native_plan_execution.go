@@ -82,28 +82,32 @@ func (v executorPlanVerifier) PrepareNativePlanVerification(ctx context.Context,
 	}}, nil
 }
 
-func (e *Executor) standardNativePlanEnvelope() error {
+func (e *Executor) standardNativePlanEnvelope(c *NativePlanCapture) error {
+	expected, err := c.ExecutionCapacity()
+	if err != nil {
+		return err
+	}
 	parallel := e.MaxParallel
 	if parallel == 0 {
-		parallel = 4
+		parallel = expected
 	}
-	if parallel != 4 || e.Slots != nil && cap(e.Slots) != 4 || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
+	if parallel != expected || e.Slots != nil && cap(e.Slots) != expected || e.Workers == nil || !reflect.DeepEqual(WorkerLimitsWithDefaults(e.Workers.Limits), DefaultWorkerLimits()) {
 		return fmt.Errorf("unsupported_native_plan_execution_envelope")
 	}
 	e.Workers.mu.Lock()
 	defer e.Workers.mu.Unlock()
-	_, _, err := e.nativePlanCapacity()
+	_, _, err = e.nativePlanCapacity(expected)
 	return err
 }
 
 // nativePlanCapacity compares configured boundaries without initializing runtime
 // work. The worker lock must be held; nil fields retain standard default setup.
-func (e *Executor) nativePlanCapacity() (chan struct{}, *Capacity, error) {
+func (e *Executor) nativePlanCapacity(expected int) (chan struct{}, *Capacity, error) {
 	var slots chan struct{}
 	var pool *Capacity
 	for _, candidate := range []chan struct{}{e.Slots, e.Workers.Slots} {
 		if candidate != nil {
-			if cap(candidate) != 4 || slots != nil && candidate != slots {
+			if cap(candidate) != expected || slots != nil && candidate != slots {
 				return nil, nil, fmt.Errorf("unsupported_native_plan_execution_envelope")
 			}
 			slots = candidate
@@ -111,7 +115,7 @@ func (e *Executor) nativePlanCapacity() (chan struct{}, *Capacity, error) {
 	}
 	for _, candidate := range []*Capacity{e.Capacity, e.Workers.Capacity} {
 		if candidate != nil {
-			if candidate.Slots == nil || cap(candidate.Slots) != 4 || slots != nil && candidate.Slots != slots || pool != nil && candidate != pool {
+			if candidate.Slots == nil || cap(candidate.Slots) != expected || slots != nil && candidate.Slots != slots || pool != nil && candidate != pool {
 				return nil, nil, fmt.Errorf("unsupported_native_plan_execution_envelope")
 			}
 			slots, pool = candidate.Slots, candidate
@@ -120,17 +124,21 @@ func (e *Executor) nativePlanCapacity() (chan struct{}, *Capacity, error) {
 	return slots, pool, nil
 }
 
-// realizeNativePlanCapacity gives the standard zero/default setup the same
-// boundary as command execution, workers and suspended broker callbacks.
-func (e *Executor) realizeNativePlanCapacity() error {
+// realizeNativePlanCapacity gives the captured scheduler profile the same
+// boundary across commands, workers and suspended broker callbacks.
+func (e *Executor) realizeNativePlanCapacity(c *NativePlanCapture) error {
+	expected, err := c.ExecutionCapacity()
+	if err != nil {
+		return err
+	}
 	e.Workers.mu.Lock()
 	defer e.Workers.mu.Unlock()
-	slots, pool, err := e.nativePlanCapacity()
+	slots, pool, err := e.nativePlanCapacity(expected)
 	if err != nil {
 		return err
 	}
 	if slots == nil {
-		slots = make(chan struct{}, 4)
+		slots = make(chan struct{}, expected)
 	}
 	if pool == nil {
 		pool = &Capacity{Slots: slots}
@@ -232,7 +240,7 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 	if req.NativePlan == nil {
 		return nil
 	}
-	if err := e.standardNativePlanEnvelope(); err != nil {
+	if err := e.standardNativePlanEnvelope(req.NativePlan.Capture); err != nil {
 		return err
 	}
 	provided := req.NativePlan
@@ -297,7 +305,11 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 			req.packageBinding = &copy
 		}
 	}
-	snap, err := snapshotFor(all, *req, roles, 4)
+	parallel, err := bound.Capture.ExecutionCapacity()
+	if err != nil {
+		return err
+	}
+	snap, err := snapshotFor(all, *req, roles, parallel)
 	if err != nil {
 		return err
 	}
@@ -327,10 +339,10 @@ func (e *Executor) prepareNativePlan(ctx context.Context, req *RunRequest, origi
 			return nativePlanInvalid()
 		}
 	}
-	if err := e.realizeNativePlanCapacity(); err != nil {
+	if err := e.realizeNativePlanCapacity(bound.Capture); err != nil {
 		return err
 	}
-	e.MaxParallel = 4
+	e.MaxParallel = parallel
 	// Bind only engine-derived roles on this private execution copy. The ambient
 	// controller and workspace default remain unchanged for concurrent requests.
 	if bound.Capture.selection.NativeRole != "" {
@@ -411,7 +423,7 @@ func (s *SQLiteStore) ReadNativePlanExecution(ctx context.Context, id, expected 
 }
 
 func (e *Executor) checkCapturedNativePlanEnvelope(c *NativePlanCapture) error {
-	if c == nil || e.WorkspaceDir != c.selection.Workspace || e.standardNativePlanEnvelope() != nil {
+	if c == nil || e.WorkspaceDir != c.selection.Workspace || e.standardNativePlanEnvelope(c) != nil {
 		return nativePlanInvalid()
 	}
 	env := c.selection.Envelope
