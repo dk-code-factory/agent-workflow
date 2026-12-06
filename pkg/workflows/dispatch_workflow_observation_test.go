@@ -175,6 +175,42 @@ func TestWorkflowReadExpectedDetachesReentrantComparisonMaps(t *testing.T) {
 	}
 }
 
+type workflowReadMutatingEngine struct {
+	AgentRunner
+	NativePlanEngine
+	calls int
+}
+
+func (v *workflowReadMutatingEngine) VerifyNativePlan(ctx context.Context, c *NativePlanCapture, raw json.RawMessage, run Run, snap Snapshot) error {
+	if err := v.NativePlanEngine.VerifyNativePlan(ctx, c, raw, run, snap); err != nil {
+		return err
+	}
+	v.calls++
+	if run.Outputs != nil {
+		run.Outputs["complete"] = "forged callback value"
+	}
+	return nil
+}
+
+func TestWorkflowReadExpectedNeverConsumesVerifierOutputAliases(t *testing.T) {
+	store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
+	e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
+	run.Status = RunStatusSucceeded
+	run.FinishedAt = time.Now().UTC()
+	run.Outputs = map[string]any{"complete": false}
+	saveWorkflowResult(t, store, run)
+	expected := workflowReadExpected(t, e, store, run, p)
+	v := &workflowReadMutatingEngine{AgentRunner: e.Agents, NativePlanEngine: e.Agents.(NativePlanEngine)}
+	e.Agents = v
+	store.nativePlanMu.Lock()
+	store.nativePlanEngine = executorPlanVerifier{executor: e, engine: v}
+	store.nativePlanMu.Unlock()
+	got, err := e.ReadDispatcherWorkflowResult(t.Context(), run.ID, expected)
+	if err != nil || got == nil || got.Outputs["complete"] != false || v.calls != 1 {
+		t.Fatal("callback alias replaced persisted output", got, err, v.calls)
+	}
+}
+
 func TestWorkflowReadExpectedRejectsForeignComparisons(t *testing.T) {
 	for _, injury := range []string{"plan", "entry", "source", "engine", "package", "provenance", "input", "secret", "capture", "run"} {
 		t.Run(injury, func(t *testing.T) {

@@ -23,6 +23,9 @@ type DispatchWorkflowReadExpected struct {
 }
 
 func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*Run, Snapshot, *DispatchProjection, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, Snapshot{}, nil, err
+	}
 	fail := func() (*Run, Snapshot, *DispatchProjection, error) {
 		return nil, Snapshot{}, nil, fmt.Errorf("original workflow read binding differs")
 	}
@@ -31,7 +34,7 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 	}
 	// Detach caller-owned comparison maps before any verifier can reenter.
 	raw, err := json.Marshal(expected)
-	if err != nil {
+	if err != nil || len(raw) > 1<<20 {
 		return fail()
 	}
 	var detached DispatchWorkflowReadExpected
@@ -78,7 +81,16 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 	if err != nil {
 		return nil, Snapshot{}, nil, err
 	}
-	run, snap := view.run, view.snapshot
+	// Arbitrary verifier callbacks may retain or mutate the graph they saw.
+	// Decode a private final root row instead; the final exact-byte witness
+	// comparison proves this is the SAME fully verified physical checkpoint.
+	run, snap, origin, err := store.loadNativePlanCheckpoint(ctx, id)
+	if err != nil {
+		return nil, Snapshot{}, nil, err
+	}
+	if origin != id {
+		return fail()
+	}
 	if run == nil || bound == nil || run.ID != id || run.OriginID != id || run.NativePlanSHA != expected.PlanIdentity || snap.NativePlan == nil || snap.NativePlan.SHA256 != expected.PlanIdentity || snap.RequestID != expected.Provenance.AdmissionRequestID() || bound.ExpectedIdentity != expected.PlanIdentity || bound.Entry != expected.Entry || bound.Capture == nil || bound.Capture.Identity() != expected.SourceIdentity || digestBytes(bound.Engine) != expected.EngineSHA256 || !JSONValuesEqual(snap.Inputs, expected.Inputs) || !JSONValuesEqual(snap.SecretRefs, expected.SecretRefs) {
 		return fail()
 	}
