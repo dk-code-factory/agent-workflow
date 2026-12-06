@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -23,6 +24,31 @@ type DispatchWorkflowReadExpected struct {
 }
 
 func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*Run, Snapshot, *DispatchProjection, error) {
+	// Freeze comparison data for the whole caller-owned observation. No retry
+	// may reread maps which an arbitrary verifier callback could have changed.
+	raw, err := json.Marshal(expected)
+	if err != nil || len(raw) > 1<<20 {
+		return nil, Snapshot{}, nil, fmt.Errorf("original workflow read binding differs")
+	}
+	var frozen DispatchWorkflowReadExpected
+	if decodeJSONWithNumbers(raw, &frozen) != nil {
+		return nil, Snapshot{}, nil, fmt.Errorf("original workflow read binding differs")
+	}
+	_, bounded := ctx.Deadline()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, Snapshot{}, nil, err
+		}
+		run, snap, projection, err := e.readDispatcherWorkflowOnce(ctx, id, frozen)
+		if !bounded || (!errors.Is(err, errDispatcherWorkflowLifecycleAdvanced) && !errors.Is(err, errHelperObservationAdvanced)) {
+			return run, snap, projection, err
+		}
+		// Discard every old value and redo ALL installed/current/source/admission
+		// verification under this SAME deadline. No partial projection is returned.
+	}
+}
+
+func (e *Executor) readDispatcherWorkflowOnce(ctx context.Context, id string, expected DispatchWorkflowReadExpected) (*Run, Snapshot, *DispatchProjection, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, Snapshot{}, nil, err
 	}
@@ -132,7 +158,7 @@ func (e *Executor) readDispatcherWorkflow(ctx context.Context, id string, expect
 			return fail()
 		}
 	}
-	if err = family.checkRows(ctx, tx); err != nil {
+	if err = family.checkPublicWorkflowRows(ctx, tx); err != nil {
 		return nil, Snapshot{}, nil, err
 	}
 	if err = ctx.Err(); err != nil {

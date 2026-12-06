@@ -251,8 +251,13 @@ The configured-boundary restriction for retained session reads also applies.
 Each typed lookup, status or result query compares the original pure capture,
 then performs a fresh complete current-engine/source/family verification. Its
 original admission, package, inputs, secret references and optional identity
-capture deadline must agree. The final family-row fence rejects changes during
-that observation. Queries share no verification result with later requests.
+capture deadline must agree. The final family-row fence discards an observation when its checkpoint advances.
+Within the same existing bounded caller context, typed public reads can perform
+an entirely fresh proof after the original root is claimed or releases its owner,
+or a captured reusable descendant is admitted. Every new proof rechecks the full
+family, current source and policy, and original admission before returning data.
+A read without a caller deadline performs one observation. Helper capabilities
+still reject changed physical owners; queries share no proof with later requests.
 
 `read_workflow_result` uses that same exact `workflow`/`run_id` binding. It adds
 `ready` and, only when ready, an `outputs` object to the lifecycle result.
