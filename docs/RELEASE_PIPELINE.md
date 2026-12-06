@@ -259,6 +259,11 @@ login, merges or deletes remote fixtures.
 
 ## Tag, inspect, sign and approve
 
+Main push CI completes its active run and retains the newest pending commit through
+[workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
+PR and merge-queue updates cancel obsolete runs. A successful main commit can
+remain the frozen release candidate while newer commits await validation.
+
 Freeze a clean candidate, merge it to main, and wait for exact-commit main CI.
 Create and verify the maintainer-signed annotated version tag, then intentionally
 push it. Do not move an existing tag. Read-only candidate inspection is:
