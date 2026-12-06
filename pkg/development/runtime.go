@@ -225,6 +225,9 @@ func (r *Runtime) create(ctx context.Context, req workflows.ActionRequest) (map[
 		} else {
 			_, err = r.git(ctx, r.Root, "clone", "--no-hardlinks", "--no-checkout", "--", root, path)
 			if err == nil {
+				err = r.importCommit(ctx, path, root, resolved)
+			}
+			if err == nil {
 				_, err = r.git(ctx, path, "checkout", "--detach", resolved)
 			}
 		}
