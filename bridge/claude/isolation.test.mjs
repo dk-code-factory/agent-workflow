@@ -185,3 +185,69 @@ test('actual bridge catch returns only rejected SDK init diagnostic in ordinary 
     assert.equal(frames.some(frame=>frame.type==='native_request'||frame.type==='skill_child_evidence'),false);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+test('selected child init admits only the original schema formatting tool', () => {
+  const skill={name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin',child:{type:'aw-child-review'}};
+  const init={type:'system',subtype:'init',plugins:[{name:'aw-probe',path:skill.root}],skills:[skill.qualified],tools:['Task','Read','Skill']};
+  assert.doesNotThrow(()=>assertSelectedInitialization(init,skill,false));
+  assert.doesNotThrow(()=>assertSelectedInitialization({...init,tools:[...init.tools,'StructuredOutput']},skill,true));
+  for (const [formatting,tools] of [
+    [true,['Task','Read','Skill']],
+    [true,['Task','Read','Skill','StructuredOutput','Bash']],
+    [true,['Task','Read','Skill','StructuredOutput','StructuredOutput']],
+    [true,['Task','Read','Skill','Skill']],
+    [true,['Agent','Read','Skill','StructuredOutput']],
+    [true,['Task','Skill','StructuredOutput']],
+    [false,['Task','Read','Skill','StructuredOutput']],
+    [false,['Task','Read','Skill','Bash']],
+    [false,['Task','Read','Read']],
+  ]) {
+    assert.throws(()=>assertSelectedInitialization({...init,tools},skill,formatting),/Provider initialization differs from admitted skill\/plugin set/);
+  }
+  for(const changes of [{plugins:[]},{plugins:[{name:'aw-probe',path:'/foreign'}]},{skills:[]},{plugin_errors:['injured']}]) {
+    assert.throws(()=>assertSelectedInitialization({...init,tools:[...init.tools,'StructuredOutput'],...changes},skill,true));
+  }
+});
+
+test('actual bridge selected child init derives formatting solely from original schema', async () => {
+  for (const [schema,formatting,accepted] of [[false,false,true],[true,true,true],[true,false,false],[false,true,false]]) {
+    const dir=await mkdtemp(join(tmpdir(),'bridge-child-formatting-'));
+    try {
+      for(const name of ['broker-stream.mjs','native-effort.mjs','isolation.mjs'])await writeFile(join(dir,name),await readFile(new URL('./'+name,import.meta.url)));
+      const init={type:'system',subtype:'init',session_id:'original-child-profile',plugins:[{name:'aw-probe',path:'/owned/plugin'}],skills:['aw-probe:probe'],tools:['Task','Read','Skill',...(formatting?['StructuredOutput']:[])]};
+      await writeFile(join(dir,'sdk.mjs'),`
+        export const tool=()=>{};export const createSdkMcpServer=()=>{};
+        export function query(){return{
+          close(){},
+          async initializationResult(){return{claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};},
+          async *[Symbol.asyncIterator](){yield ${JSON.stringify(init)};throw new Error('original-post-init-marker');}
+        };}
+      `);
+      const source=(await readFile(new URL('./bridge.mjs',import.meta.url),'utf8'))
+        .replace("from '@anthropic-ai/claude-agent-sdk'","from './sdk.mjs'")
+        .replace("import { z } from 'zod';",'const z = {};')
+        .replace(/^const sdkMetadata = .*$/m,'const sdkMetadata = {version:sdkVersion};');
+      await writeFile(join(dir,'bridge.mjs'),source);
+      const child=spawn(process.execPath,[join(dir,'bridge.mjs')],{stdio:['pipe','pipe','pipe']});
+      let stdout='',stderr='';
+      child.stdout.on('data',data=>{stdout+=data;if(stdout.includes('"type":"result"'))child.stdin.end();});child.stderr.on('data',data=>{stderr+=data;});
+      const timer=setTimeout(()=>child.kill('SIGKILL'),5000);
+      const code=await new Promise((resolve,reject)=>{
+        child.on('error',reject);child.on('close',resolve);
+        child.stdin.write(JSON.stringify({version:2,type:'turn_start',workspace:dir,model:'claude-sonnet-4-6',tools:['Agent','Read','Skill'],prompt:'fixture',...(schema?{schema:{type:'object'}}:{}),skill:{name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin',arguments:'',profile:'claude-sdk@0.3.332/sonnet46-one-read-child-v1',child:{name:'review',type:'aw-child-review',model:'claude-sonnet-4-6',effort:'high',max_turns:2,max_calls:1,background:false,prompt:'original-child',description:'original-desc',resources:['/owned/plugin/skills/probe/refs/rules.md']}}})+'\n');
+      }).finally(()=>clearTimeout(timer));
+      assert.equal(code,1,stderr);
+      const frames=stdout.trim().split('\n').map(line=>JSON.parse(line));const terminal=frames.at(-1);
+      assert.equal(terminal.status,'failed');
+      if(accepted){
+        assert.equal(terminal.error,'Error: original-post-init-marker');
+        assert.equal(terminal.outputs.native_selected_init_refusal_diagnostic,undefined);
+        assert.equal(frames.some(frame=>frame.type==='progress'&&frame.data?.type==='discovery_isolation'),true);
+      }else{
+        assert.equal(terminal.error,'Error: Provider initialization differs from admitted skill/plugin set');
+        assert.deepEqual(JSON.parse(JSON.parse(terminal.outputs.native_selected_init_refusal_diagnostic).raw),init);
+      }
+      assert.equal(frames.some(frame=>frame.type==='native_request'||frame.type==='skill_child_evidence'),false);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  }
+});
