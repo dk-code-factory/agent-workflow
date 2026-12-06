@@ -228,12 +228,12 @@ func TestWorkflowReadExpectedPrivateRootBytesRejectSQLABAAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := append([]byte(nil), family.rows[run.ID].record...)
-	var forged map[string]any
-	if err = json.Unmarshal(original, &forged); err != nil {
+	forged, _, _, err := store.loadNativePlanCheckpoint(t.Context(), run.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	forged["outputs"] = map[string]any{"complete": "forged-intermediate"}
-	middle, err := json.Marshal(forged)
+	forged.Outputs = map[string]any{"complete": "forged-intermediate"}
+	middle, err := marshalRunRecord(forged)
 	if err != nil {
 		t.Fatal(err)
 	}
