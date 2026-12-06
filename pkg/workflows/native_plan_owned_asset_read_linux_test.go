@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestNativePlanOwnedAssetReadOnePayloadOpenAndFreshNextCall(t *testing.T) {
+func TestNativePlanOwnedAssetReadIndependentPayloadHashAndFreshNextCall(t *testing.T) {
 	s, b, d := ownedAssetReadFixture(t)
 	names := []string{filepath.Join(d, "files/data/raw.bin"), filepath.Join(d, "files/nested/script.sh"), filepath.Join(d, "files/files")}
 	w := watchBundleReads(t, names...)
@@ -34,8 +34,8 @@ func TestNativePlanOwnedAssetReadOnePayloadOpenAndFreshNextCall(t *testing.T) {
 		}
 		counts := w.opens(t)
 		for _, name := range names {
-			if counts[name] != 1 {
-				t.Fatalf("fresh owned source call%d open count %s=%d; want1", call, name, counts[name])
+			if counts[name] != 2 {
+				t.Fatalf("fresh owned source call%d open count %s=%d; want2 independent content reads", call, name, counts[name])
 			}
 		}
 	}
