@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -279,6 +278,9 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 				a.recovery = func(ctx context.Context, ac ActionContext, input, bindings json.RawMessage, result ActionValue) error {
 					return e.validateContainerRecoveryRequestWithDeadline(ctx, ac, input, bindings, result, helper.CallerDeadline != "")
 				}
+				if e.Boundary == nil {
+					a.containerCheckpoint = &containerCheckpointValidator{executor: e, step: helper, implementation: p}
+				}
 				selected := p
 				call := func(ctx context.Context, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue) (containerResponse, error) {
 					if e.Boundary != nil {
@@ -439,31 +441,16 @@ func (e *Executor) validateContainerRecoveryRequestWithDeadline(ctx context.Cont
 	if !owned {
 		return fmt.Errorf("structured helper hooks require current execution ownership")
 	}
-	var reserved *taskStateDescriptor
+	metadata := helperCheckpointMetadata{}
 	if store := invocationStore(e.Store); store != nil {
-		metadata, err := store.checkpointHelperMetadata(ctx, f.id)
+		var err error
+		metadata, err = store.checkpointHelperMetadata(ctx, f.id)
 		if err != nil {
 			cancelContainerRevalidation(ctx)
 			return err
 		}
-		if metadata.group != "" || metadata.identityOnly {
-			// Reserve the descriptor for grouped and native dispatcher helpers.
-			// Every future hook receives a fresh 64-character token.
-			reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: metadata.group}
-		}
 	}
-	// Future validation uses a fresh 32-character run ID; reserve the full
-	// generation width so a later owner cannot outgrow this admitted budget.
-	f.id = strings.Repeat("0", max(32, len(f.id)))
-	f.generation = math.MaxInt64
-	var deadline *HelperCallerDeadline
-	if opted {
-		deadline = helperDeadlineTuple(math.MaxInt64, f, ac, "validate_checkpoint")
-	}
-	if _, err := encodeContainerRequestWithDeadline(f, ac, "validate_checkpoint", input, bindings, result, deadline, reserved); err != nil {
-		return fmt.Errorf("helper recovery request exceeds the combined input/bindings/result budget: %w", err)
-	}
-	return nil
+	return validateContainerRecoveryEnvelope(f, ac, input, bindings, result, opted, metadata.group, metadata.group != "" || metadata.identityOnly)
 }
 
 func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImplementation, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue) (response containerResponse, returned error) {
@@ -563,6 +550,19 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 				credit.permit.cancel()
 			}
 		}()
+	}
+	// Standalone checkpoint hooks have just verified current metadata while
+	// constructing this endpoint. Size the future recovery envelope from those
+	// exact scalars, before creating a capability or launching a container.
+	if phase == "validate_checkpoint" && ctx.Value(jobContainerKey{}) == nil {
+		group := ""
+		if service != nil {
+			group = service.group
+		}
+		if err = validateContainerRecoveryEnvelope(f, ac, input, bindings, result, step.CallerDeadline != "", group, service != nil); err != nil {
+			cancelContainerRevalidation(ctx)
+			return containerResponse{}, err
+		}
 	}
 	if credit != nil {
 		ctx = context.WithValue(ctx, taskStateServiceKey{}, service)
