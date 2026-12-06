@@ -33,6 +33,7 @@ type reusableInvocation struct {
 // Snapshot is the admitted definition closure and nonsecret execution context.
 // Credentials are resolved again on resume; values never belong here.
 type Snapshot struct {
+	CallerDeadline     *CallerDeadline           `json:"caller_deadline,omitempty"`
 	NativePlan         *NativePlanBinding        `json:"native_plan,omitempty"`
 	ReusableInvocation *reusableInvocation       `json:"reusable_invocation,omitempty"`
 	SkillInputs        map[string]string         `json:"skill_inputs,omitempty"`
@@ -166,7 +167,7 @@ func snapshotFor(all map[string]*Workflow, req RunRequest, roles json.RawMessage
 	if req.Package != nil && req.packageBinding != nil && req.packageBinding.Dispatch != nil && req.RequestID != req.packageBinding.Dispatch.AdmissionRequestID() {
 		return Snapshot{}, fmt.Errorf("dispatcher intent differs from admission request ID")
 	}
-	s := Snapshot{ReusableInvocation: req.reusable, SkillInputs: req.skillInputs, Package: req.packageBinding, CredentialAliases: req.credentialAliases, RequestID: req.RequestID, Metadata: req.Metadata, Version: 1, Definitions: all, Hashes: map[string]string{}, Inputs: req.Inputs, Event: req.Event, SecretRefs: req.SecretRefs, Roles: roles, Parallel: parallel}
+	s := Snapshot{CallerDeadline: req.callerDeadline, ReusableInvocation: req.reusable, SkillInputs: req.skillInputs, Package: req.packageBinding, CredentialAliases: req.credentialAliases, RequestID: req.RequestID, Metadata: req.Metadata, Version: 1, Definitions: all, Hashes: map[string]string{}, Inputs: req.Inputs, Event: req.Event, SecretRefs: req.SecretRefs, Roles: roles, Parallel: parallel}
 	if req.nativePlanBinding != nil {
 		s.Version = nativePlanSnapshotVersion
 		s.NativePlan = req.nativePlanBinding

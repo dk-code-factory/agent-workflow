@@ -38,6 +38,9 @@ func (c *Client) Call(ctx context.Context, method, path string, input, output an
 	if err != nil {
 		return err
 	}
+	if control, ok := ctx.Value(callerDeadlineTransportKey{}).(string); ok {
+		req.Header.Set(callerDeadlineHeader, control)
+	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return err

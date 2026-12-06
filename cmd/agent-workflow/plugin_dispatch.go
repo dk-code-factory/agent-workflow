@@ -34,7 +34,9 @@ func pluginDispatch(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if *callerEnd != "" {
 		owned, cancel, err := plugins.WithDispatcherCallerEnd(ctx, *callerEnd)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		defer cancel()
 		ctx = owned
 	}
@@ -92,7 +94,7 @@ func pluginDispatch(ctx context.Context, args []string, stdout, stderr io.Writer
 			return nil, err
 		}
 		var run workflows.Run
-		if err := client.Call(ctx, "POST", "/runs", controller.StartRequest{Dispatcher: &intent}, &run); err != nil {
+		if err := client.CallDispatcher(ctx, "POST", "/runs", controller.StartRequest{Dispatcher: &intent}, &run, intent.Scope); err != nil {
 			return nil, err
 		}
 		return inspect(ctx, intent.Scope.RequestID, true)

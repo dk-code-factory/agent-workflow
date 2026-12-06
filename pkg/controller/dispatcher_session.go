@@ -272,7 +272,13 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 	case "/dispatcher/inspect-plan", "/dispatcher/inspect-workflow":
 		result, _, _, err = s.captureDispatcherPlan(r.Context(), session)
 	case "/dispatcher/start-session", "/dispatcher/start-workflow":
-		result, err = s.startDispatcherBound(r.Context(), session)
+		var bounded context.Context
+		var cancel context.CancelFunc
+		bounded, cancel, err = originalCallerContext(r, session.Intent.Scope)
+		if err == nil {
+			defer cancel()
+			result, err = s.startDispatcherBound(bounded, session)
+		}
 	case "/dispatcher/lookup-session", "/dispatcher/lookup-workflow":
 		p, e := s.lookupDispatcherBound(r.Context(), session)
 		if errors.Is(e, sql.ErrNoRows) {
