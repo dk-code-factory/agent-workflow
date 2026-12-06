@@ -6,8 +6,53 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestWorkflowStatusWaitStableCheckpointChangesKeepWaiting(t *testing.T) {
+	// Keep the fixture's live Unix listener outside the clock bubble: real
+	// listener I/O is intentionally not a synctest-durable blocked operation.
+	s, store, root, p, current, _ := workflowWaitFixture(t)
+	expected := workflowReadExpected(t, s.executor, store, root, p)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan workflowWaitResult, 1)
+		go func() {
+			value, err := s.executor.WaitDispatcherWorkflowRead(ctx, root.ID, expected)
+			done <- workflowWaitResult{value, err}
+		}()
+		synctest.Wait() // The entry proof finished and the waiter reached its scalar wait.
+		if current.calls.Load() != 2 {
+			t.Fatal("entry did not complete exactly one fresh family proof", current.calls.Load())
+		}
+		for iteration := 1; iteration <= 2; iteration++ {
+			if _, err := store.db.ExecContext(ctx, "UPDATE runs SET updated=? WHERE id=?", fmt.Sprint("stable-checkpoint-", iteration), root.ID); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			synctest.Wait()
+			if current.calls.Load() != int64(2+2*iteration) {
+				t.Fatal("changed marker did not cause exactly one new complete proof", current.calls.Load())
+			}
+			select {
+			case result := <-done:
+				t.Fatal("identical complete payload produced another RPC response", result)
+			default:
+			}
+		}
+		if _, err := store.db.ExecContext(ctx, "UPDATE runs SET status='waiting',record=json_set(CAST(record AS TEXT),'$.status','waiting'),updated='input-gate' WHERE id=?", root.ID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		result := <-done
+		if result.err != nil || result.status == nil || result.status.Workflow.Status != RunStatusWaiting || current.calls.Load() != 8 {
+			t.Fatal("actual gate-driven lifecycle change lacked its fresh complete proof", result, current.calls.Load())
+		}
+	})
+}
 
 // Each barrier is AFTER the actual complete original-root proof and before the
 // waiter's second scalar sample. Writers can therefore exercise advancement
