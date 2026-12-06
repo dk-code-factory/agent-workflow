@@ -3,7 +3,8 @@
 Ordinary tests, CI fixes, release preparation, and production-readiness work
 authorize deterministic checks only. Agents must not run live-provider or
 GitHub publication conformance scenarios unless the user explicitly requests
-those scenarios in the current session. The mandatory named provider scenarios
+those scenarios in the current session, including the release authorization
+defined below. The mandatory named provider scenarios
 in `.github/workflows/release.yml` are authorized only for that repository's
 version-tag push through the protected `pre-release` environment. An explicitly
 enabled `ci:pre-release` PR candidate may also run those named scenarios through
@@ -21,8 +22,10 @@ checksums needed by the release dependency inventory. `make go-locks-check`
 verifies the complete locks without modifying the checkout and runs in
 `make check` and native CI before tests or packaging.
 
-Do not automatically refresh provider login, create repositories, publish pull
-requests, merge, or delete remote resources. Use disposable fixtures for storage
+Do not automatically refresh provider login, create repositories, or delete
+remote resources. Publish pull requests and merge only within the user's task
+authorization; a release request includes necessary release-preparation PRs.
+Use disposable fixtures for storage
 exhaustion and runtime-failure tests; never exhaust the shared temporary or state
 filesystem. Preserve unrelated workspace files.
 
@@ -49,10 +52,26 @@ a change. Preserve stable UF IDs. See `ui/README.md` for setup and repairs.
 
 # Release publication
 
+An explicit request to release authorizes the entire release process. Complete
+preparation, required validation, tag creation/push, evidence verification,
+report updates and signing with the existing maintainer key, evidence publication,
+certification approval through the authorized maintainer account, and release
+verification without asking for another approval or requiring manual file edits.
+Keep signing keys local and preserve existing environment protections.
+
+That release request also authorizes one five-minute
+`disposable-github-publication` attempt for the exact candidate in an existing
+repository allowlisted by `release/policy.json`, with at most one conformance PR.
+Validate the fixture and publication checks/reviewers before starting. Use the
+official release package, or verify whole-package byte equality with the tagged
+CI artifact before certification. Preserve the fixture branch, PR and evidence.
+This exception does not authorize other local live-provider scenarios or ordinary
+PR/main CI to invoke providers or publish conformance PRs.
+
 `.github/workflows/release.yml` is the sole supported publication path. Candidate
 validation and deterministic checks precede artifact builds/scans, then mandatory
 smoke/session and full provider/runtime E2E phases. The `release-certification`
-human gate must remain unavailable until every automated prerequisite succeeds.
+gate must remain unavailable until every automated prerequisite succeeds.
 A signed report must match the immutable automated artifact from the same
 candidate and workflow run. Preserve successful E2E artifacts when retrying a
 failed certification job. Never replace required live coverage with synthetic

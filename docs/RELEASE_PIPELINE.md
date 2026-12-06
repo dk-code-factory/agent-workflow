@@ -7,6 +7,21 @@ or introduce another workflow that publishes. The current policy version is
 Linux arm64 and macOS live certification, API-key/gateway certification and
 Codex managed policy are outside this change.
 
+## Release request authorization
+
+A maintainer's instruction to release authorizes completion of the entire process.
+The executing agent prepares and validates the candidate, signs and pushes the
+tag, runs required release conformance, verifies the evidence, updates and signs
+the report with the existing local maintainer key, publishes the evidence,
+approves the eligible certification deployment through the authorized maintainer
+account, and verifies the published release. Do not require another approval,
+manual JSON edits or manual signing commands from the maintainer.
+
+Every automated prerequisite, immutable evidence comparison and signature check
+still applies. Keep private signing keys local and preserve environment
+protections. Missing credentials or failed validation block completion; report
+the actual failure rather than inventing evidence or refreshing login implicitly.
+
 ## Ordering and environments
 
 A stable version-tag push follows this order:
@@ -33,8 +48,10 @@ A stable version-tag push follows this order:
    the platform concurrency for local deterministic builds (default one).
 4. In one Linux amd64 `pre-release` job, use the built binaries and exact scanned
    CI fixture image for smoke/session E2E, then the full provider/runtime matrix.
-5. Upload an unsigned sanitized aggregate, then open `release-certification` for
-   human review. Failed, cancelled or skipped prerequisites block this gate.
+5. Upload an unsigned sanitized aggregate, then open `release-certification`.
+   The executing agent validates and signs the report and approves the deployment
+   under the maintainer's release authorization. Failed, cancelled or skipped
+   prerequisites block this gate.
 6. After approval, verify the signed report against immutable same-run E2E bytes,
    pin the verified report, publish the tested artifacts, and verify the release.
 
@@ -250,12 +267,16 @@ only the owned fixture controller, verifies that an unavailable runtime retains
 cleanup obligations, restarts the same owned service, reconciles cleanup and
 rejects a stale invocation owner.
 
-GitHub publication conformance is **separate** and still requires current explicit
-named-scenario authorization, an existing designated disposable repository and
-`--allow-publication`. CI authorization never permits it. Preserve disposable
-branches/PRs. Historical budgets authorize no calls and historical reports cannot
-certify another candidate. No tool automatically creates repositories, refreshes
-login, merges or deletes remote fixtures.
+GitHub publication conformance is **separate**. A current instruction to release
+authorizes one `disposable-github-publication` attempt for that candidate, with a
+five-minute deadline and at most one PR in an existing repository allowlisted by
+`release/policy.json`. Validate the fixture, its publication checks and reviewers
+before starting, and pass `--allow-publication`. Use the official release package,
+or verify whole-package byte equality with the tagged CI artifact before
+certification. Ordinary CI authorization never permits publication conformance.
+Preserve disposable branches/PRs. Historical budgets authorize no calls and
+historical reports cannot certify another candidate. No tool automatically creates
+repositories, refreshes login, merges or deletes remote fixtures.
 
 ## Tag, inspect, sign and approve
 
@@ -283,21 +304,27 @@ artifact with `gh run download <run-id> --repo dk-code-factory/agent-workflow
 all assertions, observed provider identities/versions and both exact image IDs.
 Do not edit automated records, their order, runtime recovery, origin or images.
 
-Copy the aggregate to `report.json`, change `reviewed` to `true`, and append the
-separately authorized, sanitized `disposable-github-publication` record to
+The executing agent copies the aggregate to `report.json` and appends the
+release-authorized, sanitized `disposable-github-publication` record to
 `records`. That publication record must identify this exact candidate and an
 allowlisted repository. Remove private `artifacts` paths and preserve actual
-assertions, timestamps, versions and authentication mode. Review all fields.
-Sign only after human review with the existing maintainer key:
+assertions, timestamps, versions and authentication mode. Validate all fields,
+coverage, same-run automated evidence and exact package bytes before changing
+`reviewed` to `true`. This field records completed evidence review; it does not
+require a separate human action. The agent signs with the existing local
+maintainer key under the release request's authorization:
 
 ```sh
 gpg --local-user DC4DED587433F319EEE1EB745BD1EAD257F21B89 --armor --detach-sign report.json
 ```
 
-In a separate worktree on orphan `release-evidence`, store the report and detached
-signature as `<candidate-commit>/report.json` and `report.json.asc`. Push that
-branch, then approve the pending `release-certification` deployment. Approval
-alone cannot satisfy the signed-report check. No agent signs the human report.
+In a separate worktree on `release-evidence`, preserve the existing branch history
+and store the report and detached signature as `<candidate-commit>/report.json`
+and `report.json.asc`. Validate the complete signed report, push that branch and
+verify the remote bytes. Then approve the exact pending `release-certification`
+deployment through the authorized maintainer account. The release request covers
+these steps without another confirmation. Approval alone cannot satisfy the
+signed-report check; never remove reviewer protections or upload private keys.
 
 After approval, certification fetches the evidence branch, verifies signatures
 against checked-in keys and the signer allowlist, and validates every policy row.
@@ -428,7 +455,7 @@ another immutable artifact named with the new E2E attempt; old artifacts remain.
 Expired/missing artifacts require full validation again; another run's report
 cannot be substituted.
 
-A provider failure blocks the human gate. Investigate private diagnostics and
+A provider failure blocks the certification gate. Investigate private diagnostics and
 credential rejection, explicitly replace secrets if necessary, and rerun the
 failed job. Do not silently retry a scenario within a job or sign synthetic
 coverage. A changed candidate needs a new signed version candidate and evidence.
@@ -456,6 +483,8 @@ new patch version and the entire release pipeline.
 ## Acceptance status
 
 Implemented gates and deterministic fixtures are not live certification. Acceptance
-requires both E2E phases to pass in the signed-tag release pipeline before the human
-gate becomes available, followed by separately reviewed publication evidence and
-signature. No current candidate is certified merely by implementing this runbook.
+requires both E2E phases to pass in the signed-tag release pipeline before the
+certification gate becomes available, followed by verified publication evidence
+and a signed report. The executing agent completes certification under the
+maintainer's release request. No current candidate is certified merely by
+implementing this runbook.
