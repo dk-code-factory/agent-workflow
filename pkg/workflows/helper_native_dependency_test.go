@@ -86,7 +86,16 @@ func (f *nativeDependencyRunner) RunTurn(ctx context.Context, req SessionRequest
 // WorkerManager. Only the low-level provider SessionRunner is SCRIPTED.
 func nativeDependencyFixture(t *testing.T, source string, inspect func(context.Context, *taskStateService, ActionContext) error, definitions ...string) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *nativeDependencyBoundary, RunRequest) {
 	t.Helper()
-	e, store, engine, _, req := envelopeBoundFixture(t, source, "")
+	return nativeDependencyFixtureOwned(t, source, inspect, nil, definitions...)
+}
+
+func nativeDependencyFixtureOwned(t *testing.T, source string, inspect func(context.Context, *taskStateService, ActionContext) error, owner func(context.CancelFunc, <-chan struct{}), definitions ...string) (*Executor, *SQLiteStore, *envelopeExecutionEngine, *nativeDependencyBoundary, RunRequest) {
+	t.Helper()
+	owners := []func(context.CancelFunc, <-chan struct{}){}
+	if owner != nil {
+		owners = append(owners, owner)
+	}
+	e, store, engine, _, req := envelopeBoundFixture(t, source, "", owners...)
 	e.Workers.Factory = func(context.Context, string, string, []string) (SessionRunner, []string, map[string]string, error) {
 		return &nativeDependencyRunner{engine.target}, nil, nil, nil
 	}

@@ -9,6 +9,12 @@ import (
 )
 
 func (s *taskStateService) projectNativeContinuation(ctx context.Context, view *helperNativeContinuationView, selection *nativeContinuationSelection, frame nativeContinuationFrame) (*HelperNativeContinuationEvidence, error) {
+	return s.projectNativeContinuationStatus(ctx, view, selection, frame, "idle")
+}
+
+// The lifecycle preparation may validate a closed original session. Public reads
+// always use projectNativeContinuation above and still require an idle worker.
+func (s *taskStateService) projectNativeContinuationStatus(ctx context.Context, view *helperNativeContinuationView, selection *nativeContinuationSelection, frame nativeContinuationFrame, status string) (*HelperNativeContinuationEvidence, error) {
 	stage := "helper"
 	fail := func() (*HelperNativeContinuationEvidence, error) {
 		return nil, fmt.Errorf("native continuation %s binding differs", stage)
@@ -46,7 +52,7 @@ func (s *taskStateService) projectNativeContinuation(ctx context.Context, view *
 	var worker Worker
 	stage = "worker"
 	row = frame["worker"][0]
-	if decodeJSONWithNumbers(row.Raw, &worker) != nil || row.Key != worker.ID || row.Meta != continuationMeta(worker.RunID, worker.ParentID, worker.Role, worker.Status) || worker.ID != selection.inputs["agent"] || worker.RunID != view.current.RootRunID || worker.Role != s.executor.nativeRole() || worker.Status != "idle" || worker.Error != "" || worker.TaskTurns < 1 || worker.Remaining < 1 || worker.Remaining > worker.TaskTurns || worker.Definition == nil || worker.Definition.Bytes == "" || worker.SessionID == "" || worker.Skill != nil || worker.SkillEvidence != nil || worker.SkillTurnUncertain || worker.SkillActiveMessageID != "" || len(worker.SkillChildPermits) != 0 || worker.FailureAcknowledgement != nil || worker.FailureClass != "" {
+	if decodeJSONWithNumbers(row.Raw, &worker) != nil || row.Key != worker.ID || row.Meta != continuationMeta(worker.RunID, worker.ParentID, worker.Role, worker.Status) || worker.ID != selection.inputs["agent"] || worker.RunID != view.current.RootRunID || worker.Role != s.executor.nativeRole() || worker.Status != status || worker.Error != "" || worker.TaskTurns < 1 || worker.Remaining < 1 || worker.Remaining > worker.TaskTurns || worker.Definition == nil || worker.Definition.Bytes == "" || worker.SessionID == "" || worker.Skill != nil || worker.SkillEvidence != nil || worker.SkillTurnUncertain || worker.SkillActiveMessageID != "" || len(worker.SkillChildPermits) != 0 || worker.FailureAcknowledgement != nil || worker.FailureClass != "" {
 		return fail()
 	}
 	if len(frame["messages"]) != len(selection.history) {
