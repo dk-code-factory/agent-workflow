@@ -12,7 +12,7 @@ a Claude host uses `--host claude` on every launcher invocation.
 Install from an exact release tag:
 
 ```sh
-codex plugin marketplace add dk-code-factory/agent-workflow --ref v0.2.19
+codex plugin marketplace add dk-code-factory/agent-workflow --ref v0.2.20
 codex plugin add agent-workflow@agent-workflow
 ```
 
