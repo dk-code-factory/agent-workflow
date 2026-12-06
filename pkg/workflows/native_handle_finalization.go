@@ -49,16 +49,17 @@ type HelperNativeHandleMessage struct {
 }
 
 type nativeHandleAudit struct {
-	scope     *nativeHandleScope
-	members   map[string]*nativeHandleMember
-	attempts  map[string][]byte
-	workers   map[string]Worker
-	workerRaw map[string][]byte
-	messages  map[string][]byte
-	mailboxes map[string][]WorkerMessage
-	readBytes int
-	evidence  *HelperNativeHandlesEvidence
-	settled   bool
+	scope      *nativeHandleScope
+	members    map[string]*nativeHandleMember
+	attempts   map[string][]byte
+	workers    map[string]Worker
+	workerRaw  map[string][]byte
+	messages   map[string][]byte
+	mailboxes  map[string][]WorkerMessage
+	readBytes  int
+	evidence   *HelperNativeHandlesEvidence
+	logicalIDs map[string]bool
+	settled    bool
 }
 
 func decodeHelperNativeHandles(raw []byte) error {
@@ -190,6 +191,30 @@ func (s *SQLiteStore) auditNativeHandles(ctx context.Context, current *HelperCur
 	if err != nil {
 		return nil, err
 	}
+	return s.auditNativeHandleMembers(ctx, current, capture, members)
+}
+
+// Only the prior-finalizer reader supplies an already verified request-local
+// view. Independently reread membership must match its exact owned bytes BEFORE
+// any decoded state supplies a native scope. Standalone get/close do not use it.
+func (s *SQLiteStore) auditNativeHandlesObserved(ctx context.Context, current *HelperCurrentRun, capture *NativePlanCapture, family *helperIdentityFamilyRead) (*nativeHandleAudit, error) {
+	members, err := s.nativeHandleMembers(ctx, current.RootRunID)
+	if err != nil {
+		return nil, err
+	}
+	if family == nil || family.origin != current.RootRunID || len(members) != len(family.rows) {
+		return nil, fmt.Errorf("native assessment verified family differs")
+	}
+	for id, member := range members {
+		row, ok := family.rows[id]
+		if !ok || !bytes.Equal(row.record, member.record) || !bytes.Equal(row.snapshot, member.rawSnapshot) || row.generation != member.generation || row.owner != member.owner || row.origin != member.origin {
+			return nil, fmt.Errorf("native assessment verified checkpoint changed")
+		}
+	}
+	return s.auditNativeHandleMembers(ctx, current, capture, members)
+}
+
+func (s *SQLiteStore) auditNativeHandleMembers(ctx context.Context, current *HelperCurrentRun, capture *NativePlanCapture, members map[string]*nativeHandleMember) (*nativeHandleAudit, error) {
 	scope, err := s.nativeHandleScope(ctx, current, capture, members)
 	if err != nil {
 		return nil, err
@@ -395,6 +420,7 @@ func (s *SQLiteStore) auditNativeHandles(ctx context.Context, current *HelperCur
 	for id := range a.messages {
 		logicalIDs[id] = true
 	}
+	a.logicalIDs = logicalIDs
 	for id := range logicalIDs {
 		var pending int
 		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned' AND json_extract(CAST(record AS TEXT),'$.logical_invocation_id')=?`, current.RootRunID, id).Scan(&pending); err != nil {
@@ -481,7 +507,11 @@ func (s *SQLiteStore) nativeHandleMessages(ctx context.Context, worker Worker, s
 }
 
 func (s *SQLiteStore) nativeHandleMessageClean(ctx context.Context, worker Worker, message WorkerMessage) (bool, error) {
-	if err := managedWorkerHold(ctx, s.db, worker.ID); err != nil {
+	return nativeHandleMessageClean(ctx, s.db, worker, message)
+}
+
+func nativeHandleMessageClean(ctx context.Context, q managedWorkerHoldQuery, worker Worker, message WorkerMessage) (bool, error) {
+	if err := managedWorkerHold(ctx, q, worker.ID); err != nil {
 		if errors.Is(err, ErrActionIntegrity) {
 			return false, nil
 		}
@@ -491,13 +521,13 @@ func (s *SQLiteStore) nativeHandleMessageClean(ctx context.Context, worker Worke
 		return false, nil
 	}
 	var pending int
-	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM tool_calls WHERE run_id=? AND invocation_id=? AND status IN ('dispatched','uncertain')", worker.RunID, message.ID).Scan(&pending); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM tool_calls WHERE run_id=? AND invocation_id=? AND status IN ('dispatched','uncertain')", worker.RunID, message.ID).Scan(&pending); err != nil {
 		return false, err
 	}
 	if pending != 0 {
 		return false, nil
 	}
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned' AND (COALESCE(json_extract(CAST(record AS TEXT),'$.logical_invocation_id'),'')='' OR json_extract(CAST(record AS TEXT),'$.logical_invocation_id')=?)`, worker.RunID, message.ID).Scan(&pending); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned' AND (COALESCE(json_extract(CAST(record AS TEXT),'$.logical_invocation_id'),'')='' OR json_extract(CAST(record AS TEXT),'$.logical_invocation_id')=?)`, worker.RunID, message.ID).Scan(&pending); err != nil {
 		return false, err
 	}
 	return pending == 0, nil
@@ -667,4 +697,48 @@ func (m *WorkerManager) closeNativeHandleScope(ctx context.Context, a *nativeHan
 		}
 	}
 	return nil
+}
+
+// This is a read-only final fence, not close authority. Closed labels and
+// previously observed cleanup never substitute for fresh lifecycle checks.
+func (a *nativeHandleAudit) checkPriorFinalizerClosed(ctx context.Context, tx *sql.Tx) error {
+	if !a.settled {
+		return fmt.Errorf("prior finalizer messages or cleanup remain uncertain")
+	}
+	if err := a.requireFences(ctx, tx); err != nil {
+		return err
+	}
+	for _, handle := range a.evidence.Handles {
+		if !handle.Closed {
+			return fmt.Errorf("prior finalizer worker remains open")
+		}
+	}
+	for id, worker := range a.workers {
+		for _, message := range a.mailboxes[id] {
+			clean, err := nativeHandleMessageClean(ctx, tx, worker, message)
+			if err != nil {
+				return err
+			}
+			if !clean {
+				return fmt.Errorf("prior finalizer runtime cleanup changed")
+			}
+		}
+	}
+	for id := range a.logicalIDs {
+		var pending int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned' AND json_extract(CAST(record AS TEXT),'$.logical_invocation_id')=?`, a.scope.RootID, id).Scan(&pending); err != nil {
+			return err
+		}
+		if pending != 0 {
+			return fmt.Errorf("prior finalizer runtime remains active")
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM tool_calls WHERE run_id=? AND invocation_id=? AND status IN ('dispatched','uncertain')", a.scope.RootID, id).Scan(&pending); err != nil {
+			return err
+		}
+		if pending != 0 {
+			return fmt.Errorf("prior finalizer tool remains uncertain")
+		}
+	}
+	a.evidence.Finalized = true
+	return ctx.Err()
 }
