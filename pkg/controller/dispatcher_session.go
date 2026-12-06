@@ -345,7 +345,17 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			result, err = s.startDispatcherBound(bounded, session)
 		}
 	case "/dispatcher/lookup-session", "/dispatcher/lookup-workflow":
-		p, e := s.lookupDispatcherBound(r.Context(), session)
+		lookupContext := r.Context()
+		if operation == "/dispatcher/lookup-workflow" {
+			bounded, cancel, budgetErr := originalCallerContext(r, session.Intent.Scope)
+			if budgetErr != nil {
+				err = budgetErr
+				break
+			}
+			defer cancel()
+			lookupContext = bounded
+		}
+		p, e := s.lookupDispatcherBound(lookupContext, session)
 		if errors.Is(e, sql.ErrNoRows) {
 			e = nil
 		}
@@ -364,8 +374,8 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			break
 		}
 		readContext := r.Context()
-		if operation == "/dispatcher/wait-workflow-status" {
-			if len(r.Header.Values(callerDeadlineHeader)) != 1 {
+		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/wait-workflow-status" || operation == "/dispatcher/read-workflow-result" || operation == "/dispatcher/read-workflow-gates" {
+			if operation == "/dispatcher/wait-workflow-status" && len(r.Header.Values(callerDeadlineHeader)) != 1 {
 				err = fmt.Errorf("workflow wait requires original caller deadline")
 				break
 			}
@@ -411,7 +421,11 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 		} else if operation == "/dispatcher/session-result" {
 			result, err = s.Store.DispatchSessionResult(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
 		} else {
-			gates, e := s.Store.DispatchSessionGates(r.Context(), read.RunID, session.ExpectedIdentity, session.Provenance())
+			gateContext := r.Context()
+			if operation == "/dispatcher/read-workflow-gates" {
+				gateContext = readContext
+			}
+			gates, e := s.Store.DispatchSessionGates(gateContext, read.RunID, session.ExpectedIdentity, session.Provenance())
 			err = e
 			result = &workflows.DispatchGateProjection{Version: 1, Session: p, PlanIdentity: session.ExpectedIdentity, Gates: gates}
 		}
