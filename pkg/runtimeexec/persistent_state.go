@@ -28,7 +28,7 @@ func ValidatePersistentStateTarget(target string) error {
 	if !strings.HasPrefix(target, "/") || target == "/" || path.Clean(target) != target || strings.ContainsAny(target, "\\\x00\r\n") || strings.Contains(target, "${{") {
 		return fmt.Errorf("persistent-state mount-target must be a clean absolute container path")
 	}
-	for _, reserved := range []string{"/workspace", "/state", "/actions", "/engine-lifetime", "/engine-task-state", "/engine-guardian", "/tmp", "/proc", "/sys", "/dev", "/home", "/root"} {
+	for _, reserved := range []string{"/workspace", "/state", "/actions", "/engine-lifetime", "/engine-task-state", "/engine-guardian", "/engine-captured-source", "/tmp", "/proc", "/sys", "/dev", "/home", "/root"} {
 		if pathsOverlap(target, reserved) {
 			return fmt.Errorf("persistent-state mount-target overlaps reserved container path %s", reserved)
 		}

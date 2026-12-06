@@ -16,10 +16,10 @@ func init() {
 			time.Sleep(time.Hour)
 		}
 	}
-	if len(os.Args) < 6 || (os.Args[1] != "__container_workload_guardian_v1" && os.Args[1] != "__container_exec_guardian_v1") {
+	if len(os.Args) < 6 || (os.Args[1] != "__container_workload_guardian_v1" && os.Args[1] != "__container_exec_guardian_v1" && os.Args[1] != ContainerSourceWorkloadGuardian && os.Args[1] != ContainerSourceExecGuardian) {
 		return
 	}
-	if runtime.GOOS != "linux" || (os.Args[1] == "__container_workload_guardian_v1" && os.Getpid() != 1) || os.Getuid() == 0 || os.Args[4] != "--" {
+	if runtime.GOOS != "linux" || ((os.Args[1] == "__container_workload_guardian_v1" || os.Args[1] == ContainerSourceWorkloadGuardian) && os.Getpid() != 1) || os.Getuid() == 0 || os.Args[4] != "--" {
 		fmt.Fprintln(os.Stderr, "workload guardian requires a private Linux PID namespace")
 		os.Exit(125)
 	}
@@ -31,6 +31,12 @@ func init() {
 	if err = CheckContainerMounts("/workspace", "/state", writable); err != nil {
 		fmt.Fprintln(os.Stderr, "container mount prerequisites are unavailable")
 		os.Exit(125)
+	}
+	if os.Args[1] == ContainerSourceWorkloadGuardian || os.Args[1] == ContainerSourceExecGuardian {
+		if err = CheckCapturedSourceMount(); err != nil {
+			fmt.Fprintln(os.Stderr, "captured source mount prerequisites are unavailable")
+			os.Exit(125)
+		}
 	}
 	if file := os.Getenv("AGENT_WORKFLOW_AUTH_FILE"); file != "" {
 		f, err := os.Open(file)

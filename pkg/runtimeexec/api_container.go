@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/containerapi"
@@ -20,12 +21,14 @@ import (
 // ContainerSession owns an inert-create/attach/start/wait/remove lifecycle. It is
 // also used by resident job containers. Close verifies absence before returning.
 type ContainerSession struct {
-	Runtime      containerapi.Runtime
-	Invocation   *Invocation
-	Owner        containerapi.Owner
-	stopGuardian func() error
-	once         sync.Once
-	closeErr     error
+	Runtime        containerapi.Runtime
+	Invocation     *Invocation
+	Owner          containerapi.Owner
+	stopGuardian   func() error
+	once           sync.Once
+	closeErr       error
+	capturedSource *CapturedSource
+	sourceClosed   atomic.Bool
 }
 type LaunchOptions struct {
 	Policy                 Policy
@@ -39,6 +42,7 @@ type LaunchOptions struct {
 	EngineState            string
 	TaskStateDir           string
 	PersistentState        []PersistentStateMount
+	CapturedSource         *CapturedSource `json:"-" yaml:"-"`
 }
 
 func containerIdentity(p Policy) (int, int) {
@@ -73,6 +77,15 @@ func BuildRequest(o LaunchOptions, owner containerapi.Owner, lifetime string) (c
 	}
 	uid, gid := containerIdentity(o.Policy)
 	q := containerapi.CreateRequest{Name: owner.Name, Image: o.Image.ID, User: strconv.Itoa(uid) + ":" + strconv.Itoa(gid), WorkingDir: "/workspace", Labels: owner.Labels, Entrypoint: []string{MountedGuardian}, Command: append([]string{"__container_workload_guardian_v1", "/engine-lifetime/lease", owner.Labels["agent-workflow.token"], "--"}, o.Command...), KeepID: o.Selection.Transport == containerapi.PodmanCLI && o.Selection.Endpoint == "", Network: o.Policy.NetworkMode, Env: []string{"HOME=/state/home", "TMPDIR=/tmp", "AGENT_WORKFLOW_WORKSPACE_WRITABLE=" + strconv.FormatBool(o.Policy.Writable)}}
+	var sourceRoot string
+	if o.CapturedSource != nil {
+		var err error
+		sourceRoot, err = o.CapturedSource.pathFor(nil)
+		if err != nil {
+			return q, err
+		}
+		q.Command[0] = process.ContainerSourceWorkloadGuardian
+	}
 	if o.WorkingDir != "" {
 		q.WorkingDir = o.WorkingDir
 	}
@@ -112,6 +125,48 @@ func BuildRequest(o LaunchOptions, owner containerapi.Owner, lifetime string) (c
 	}
 	if err := ValidatePersistentStateMounts(o.PersistentState, workspace, o.EngineState, o.State, lifetime, o.Actions, o.TaskStateDir, filepath.Dir(o.Guardian.Path)); err != nil {
 		return q, err
+	}
+	if sourceRoot != "" {
+		if pathsOverlap(sourceRoot, workspace) {
+			_, sourceInside := inside(workspace, sourceRoot)
+			engine, err := filepath.Abs(o.EngineState)
+			if err != nil || o.EngineState == "" {
+				return q, fmt.Errorf("captured source workspace overlap requires actual engine state")
+			}
+			engine, err = filepath.EvalSymlinks(engine)
+			if err != nil {
+				return q, err
+			}
+			rel, engineInside := inside(workspace, engine)
+			_, sourceInEngine := inside(engine, sourceRoot)
+			engineTarget := filepath.ToSlash(filepath.Join("/workspace", rel))
+			masked := false
+			for _, target := range q.PrivatePaths {
+				masked = masked || engineTarget == target || strings.HasPrefix(engineTarget, target+"/")
+			}
+			if !sourceInside || sourceRoot == workspace || !engineInside || engine == workspace || !sourceInEngine || sourceRoot == engine || !masked {
+				return q, fmt.Errorf("captured source workspace overlap is not wholly masked engine state")
+			}
+		}
+		for _, protected := range []string{o.State, lifetime, o.Actions, o.TaskStateDir, filepath.Dir(o.Guardian.Path)} {
+			if protected == "" {
+				continue
+			}
+			absolute, err := filepath.Abs(protected)
+			if err != nil {
+				return q, err
+			}
+			absolute, err = filepath.EvalSymlinks(absolute)
+			if err != nil {
+				return q, err
+			}
+			if pathsOverlap(sourceRoot, absolute) {
+				return q, fmt.Errorf("captured source overlaps another container source")
+			}
+		}
+		if err := ValidatePersistentStateMounts(o.PersistentState, sourceRoot); err != nil {
+			return q, err
+		}
 	}
 	if info, err := os.Lstat(filepath.Join(workspace, ".git")); err == nil && !info.IsDir() {
 		return q, fmt.Errorf("containers require independent Git administration, not a host worktree")
@@ -154,6 +209,17 @@ func BuildRequest(o LaunchOptions, owner containerapi.Owner, lifetime string) (c
 			return q, err
 		}
 	}
+	if sourceRoot != "" {
+		if err = bind(sourceRoot, process.CapturedSourceMount, true); err != nil {
+			return q, err
+		}
+		if q.Mounts[len(q.Mounts)-1].Source != sourceRoot {
+			return q, fmt.Errorf("captured source mount resolved to another root")
+		}
+		if _, err = o.CapturedSource.pathFor(nil); err != nil {
+			return q, err
+		}
+	}
 	for _, m := range o.PersistentState {
 		if err = bind(m.Source, m.Target, false); err != nil {
 			return q, err
@@ -178,6 +244,11 @@ func BuildRequest(o LaunchOptions, owner containerapi.Owner, lifetime string) (c
 	return q, nil
 }
 func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSession, returned error) {
+	if o.CapturedSource != nil {
+		if _, err := o.CapturedSource.pathFor(ctx); err != nil {
+			return nil, err
+		}
+	}
 	r, err := containerapi.Open(o.Selection)
 	if err != nil {
 		return nil, err
@@ -243,7 +314,7 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 			}
 		}
 	}
-	session = &ContainerSession{Runtime: r, Invocation: i, Owner: owner}
+	session = &ContainerSession{Runtime: r, Invocation: i, Owner: owner, capturedSource: o.CapturedSource}
 	defer func() {
 		if returned != nil {
 			returned = errors.Join(returned, session.Close())
@@ -256,6 +327,11 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 	}
 	if err = i.StartHeartbeat(); err != nil {
 		return session, err
+	}
+	if o.CapturedSource != nil {
+		if _, err = o.CapturedSource.pathFor(ctx); err != nil {
+			return session, err
+		}
 	}
 	id, err := r.Create(ctx, q)
 	if err != nil {
@@ -273,9 +349,22 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 	if _, exists, err := containerapi.VerifyOwned(ctx, r, owner); err != nil || !exists {
 		return session, fmt.Errorf("created container ownership is unconfirmed: %w", err)
 	}
+	if o.CapturedSource != nil {
+		if _, err = o.CapturedSource.pathFor(ctx); err != nil {
+			return session, err
+		}
+	}
 	return session, nil
 }
 func (s *ContainerSession) Start(ctx context.Context) (containerapi.Attachment, error) {
+	if s.capturedSource != nil {
+		if s.sourceClosed.Load() {
+			return nil, fmt.Errorf("captured source session is closed")
+		}
+		if _, err := s.capturedSource.pathFor(ctx); err != nil {
+			return nil, err
+		}
+	}
 	a, err := s.Runtime.Attach(ctx, s.Owner.ID)
 	if err != nil {
 		return nil, err
@@ -340,6 +429,7 @@ func (s *ContainerSession) Run(ctx context.Context, streams containerapi.Streams
 }
 func (s *ContainerSession) Close() error {
 	s.once.Do(func() {
+		s.sourceClosed.Store(true)
 		s.Invocation.StopHeartbeat()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

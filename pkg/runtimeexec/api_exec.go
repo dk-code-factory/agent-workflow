@@ -16,6 +16,14 @@ import (
 // A per-command heartbeat is mounted below the parent's lifetime directory, so
 // cancellation can stop descendants without ending the parent's lifetime.
 func (s *ContainerSession) Exec(ctx context.Context, q containerapi.ExecRequest, streams containerapi.Streams) (code int, returned error) {
+	if s.capturedSource != nil {
+		if s.sourceClosed.Load() {
+			return -1, fmt.Errorf("captured source session is closed")
+		}
+		if _, err := s.capturedSource.pathFor(ctx); err != nil {
+			return -1, err
+		}
+	}
 	if _, exists, err := containerapi.VerifyOwned(ctx, s.Runtime, s.Owner); err != nil || !exists {
 		return -1, fmt.Errorf("%w: parent container ownership is unconfirmed: %v", process.ErrCleanup, err)
 	}
@@ -85,6 +93,12 @@ func (s *ContainerSession) Exec(ctx context.Context, q containerapi.ExecRequest,
 		}
 	}()
 	q.Command = append([]string{MountedGuardian, "__container_exec_guardian_v1", "/engine-lifetime/commands/" + i.Record.ID + "/lease", i.Record.Token, "--"}, q.Command...)
+	if s.capturedSource != nil {
+		if _, err = s.capturedSource.pathFor(ctx); err != nil {
+			return -1, err
+		}
+		q.Command[1] = process.ContainerSourceExecGuardian
+	}
 	if err = i.StartHeartbeat(); err != nil {
 		return -1, err
 	}
