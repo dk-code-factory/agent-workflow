@@ -28,63 +28,71 @@ const priorReaderStep = `    - id: dispose
 `
 
 func TestPriorFinalizerReaderAuthenticatesOriginalCompletedScope(t *testing.T) {
-	closed, observed := false, false
-	e, store, req := nativeHandleFixtureWithRoot(t, nativeHandleRoot+priorReaderStep, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
-		invocation := &helperInvocation{helperCoordinate(ac), "execute"}
-		if ac.StepID == "close" {
-			proof, err := s.nativeHandles(ctx, invocation, true)
-			closed = err == nil && proof.Finalized
-			return err
-		}
-		if ac.StepID != "dispose" || !closed {
-			return fmt.Errorf("reader before actual finalizer")
-		}
-		var eventsBefore int
-		if err := s.store.db.QueryRow("SELECT count(*) FROM events").Scan(&eventsBefore); err != nil {
-			return err
-		}
-		for _, phase := range []string{"bindings", "execute", "validate_checkpoint", "reconcile"} {
-			d, revoke, err := s.capability(ctx, phase, ac)
-			if err != nil {
-				return err
-			}
-			code, raw := taskStateRPC(t, s, d.Token, priorFinalizerQuery)
-			revoke()
-			var got HelperPriorFinalizerEvidence
-			if code != http.StatusOK || json.Unmarshal(raw, &got) != nil {
-				return fmt.Errorf("prior reader %s: %d %s", phase, code, raw)
-			}
-			if got.Version != 1 || got.Kind != "helper-prior-finalizer-v1" || got.ExecutionAuthority != "none" || got.CurrentRun.OriginalAction.StepID != "dispose" || got.FinalizerAction.StepID != "close" || got.FinalizerAction.RunID != ac.RunID || got.FinalizerAction.JobID != ac.JobID || got.FinalizerAction.Iteration != ac.Iteration || got.NativeHandles.CurrentRun.OriginalAction != got.FinalizerAction || got.NativeHandles.CurrentRun.RuntimeOwner != got.CurrentRun.RuntimeOwner || !got.NativeHandles.Finalized || len(got.NativeHandles.Handles) != 3 {
-				return fmt.Errorf("wrong original-finalizer association: %+v", got)
-			}
-			for _, handle := range got.NativeHandles.Handles {
-				if !handle.Closed {
-					return fmt.Errorf("unclosed original handle")
+	// Each hook phase is an independent read-only observation of its own
+	// completed physical finalizer. No operational caller receives more time.
+	for _, phase := range []string{"bindings", "execute", "validate_checkpoint", "reconcile"} {
+		t.Run(phase, func(t *testing.T) {
+			started := time.Now()
+			closed, observed := false, false
+			e, store, req := nativeHandleFixtureWithRoot(t, nativeHandleRoot+priorReaderStep, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+				invocation := &helperInvocation{helperCoordinate(ac), "execute"}
+				if ac.StepID == "close" {
+					proof, err := s.nativeHandles(ctx, invocation, true)
+					closed = err == nil && proof.Finalized
+					return err
 				}
-				if _, err = s.executor.Workers.sendTask(ctx, got.CurrentRun.RootRunID, handle.Agent, "forbidden-prior-reader-message", AgentRequest{Prompt: "forbidden"}); err == nil {
-					return fmt.Errorf("finalized worker admitted a writer after prior read")
+				if ac.StepID != "dispose" || !closed {
+					return fmt.Errorf("reader before actual finalizer")
 				}
+				var eventsBefore int
+				if err := s.store.db.QueryRow("SELECT count(*) FROM events").Scan(&eventsBefore); err != nil {
+					return err
+				}
+				d, revoke, err := s.capability(ctx, phase, ac)
+				if err != nil {
+					return err
+				}
+				readStarted := time.Now()
+				code, raw := taskStateRPC(t, s, d.Token, priorFinalizerQuery)
+				t.Logf("prior finalizer phase=%s read=%s total=%s HTTP=%d", phase, time.Since(readStarted), time.Since(started), code)
+				revoke()
+				var got HelperPriorFinalizerEvidence
+				if code != http.StatusOK || json.Unmarshal(raw, &got) != nil {
+					return fmt.Errorf("prior reader %s: %d %s", phase, code, raw)
+				}
+				if got.Version != 1 || got.Kind != "helper-prior-finalizer-v1" || got.ExecutionAuthority != "none" || got.CurrentRun.OriginalAction.StepID != "dispose" || got.FinalizerAction.StepID != "close" || got.FinalizerAction.RunID != ac.RunID || got.FinalizerAction.JobID != ac.JobID || got.FinalizerAction.Iteration != ac.Iteration || got.NativeHandles.CurrentRun.OriginalAction != got.FinalizerAction || got.NativeHandles.CurrentRun.RuntimeOwner != got.CurrentRun.RuntimeOwner || !got.NativeHandles.Finalized || len(got.NativeHandles.Handles) != 3 {
+					return fmt.Errorf("wrong original-finalizer association: %+v", got)
+				}
+				for _, handle := range got.NativeHandles.Handles {
+					if !handle.Closed {
+						return fmt.Errorf("unclosed original handle")
+					}
+					if _, err = s.executor.Workers.sendTask(ctx, got.CurrentRun.RootRunID, handle.Agent, "forbidden-prior-reader-message", AgentRequest{Prompt: "forbidden"}); err == nil {
+						return fmt.Errorf("finalized worker admitted a writer after prior read")
+					}
+				}
+				var eventsAfter int
+				if err := s.store.db.QueryRow("SELECT count(*) FROM events").Scan(&eventsAfter); err != nil {
+					return err
+				}
+				if eventsBefore != eventsAfter {
+					return fmt.Errorf("read mutated lifecycle")
+				}
+				observed = true
+				return nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			run, err := e.Run(ctx, req)
+			t.Logf("prior finalizer phase=%s completed total=%s", phase, time.Since(started))
+			if err != nil || run.Status != RunStatusSucceeded || !closed || !observed {
+				t.Fatal(run, closed, observed, err)
 			}
-		}
-		var eventsAfter int
-		if err := s.store.db.QueryRow("SELECT count(*) FROM events").Scan(&eventsAfter); err != nil {
-			return err
-		}
-		if eventsBefore != eventsAfter {
-			return fmt.Errorf("read mutated lifecycle")
-		}
-		observed = true
-		return nil
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	run, err := e.Run(ctx, req)
-	if err != nil || run.Status != RunStatusSucceeded || !closed || !observed {
-		t.Fatal(run, closed, observed, err)
-	}
-	var scopes int
-	if err = store.db.QueryRow("SELECT count(*) FROM native_handle_scopes").Scan(&scopes); err != nil || scopes != 1 {
-		t.Fatal("reader changed original close scope", scopes, err)
+			var scopes int
+			if err = store.db.QueryRow("SELECT count(*) FROM native_handle_scopes").Scan(&scopes); err != nil || scopes != 1 {
+				t.Fatal("reader changed original close scope", scopes, err)
+			}
+		})
 	}
 }
 
@@ -267,6 +275,12 @@ func TestPriorFinalizerReaderRejectsChangedHistoricalAuthority(t *testing.T) {
 }
 
 func TestPriorFinalizerReaderReauditsRecoveredRuntimeCleanup(t *testing.T) {
+	started := time.Now()
+	// This test owns owner-change/runtime cleanup semantics, using one real
+	// nested reusable assessment. The repeated three-handle/six-message scope
+	// remains covered by TestNativeHandleFinalizerOwnsAllRepeatedPhysicalSessionsAndContinuations.
+	oneAssessment := strings.Replace(nativeHandleOuter, "max-attempts: 3", "max-attempts: 1", 1)
+	oneAssessment = strings.Replace(oneAssessment, "iteration.number == 3", "iteration.number == 1", 1)
 	var original ActionContext
 	e, store, req := nativeHandleFixtureWithRoot(t, nativeHandleRoot+priorReaderStep, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
 		if ac.StepID == "close" {
@@ -276,10 +290,11 @@ func TestPriorFinalizerReaderReauditsRecoveredRuntimeCleanup(t *testing.T) {
 		original = ac
 		_, err := s.readHelperPriorFinalizer(ctx, &helperInvocation{helperCoordinate(ac), "execute"})
 		return err
-	})
+	}, nativeHandleStage, oneAssessment)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	run, err := e.Run(ctx, req)
+	t.Logf("prior finalizer recovery phase=initial-run total=%s", time.Since(started))
 	if err != nil || original.AttemptID == "" {
 		t.Fatal(run, err)
 	}
@@ -314,7 +329,9 @@ func TestPriorFinalizerReaderReauditsRecoveredRuntimeCleanup(t *testing.T) {
 	}
 	defer s.close()
 	invocation := &helperInvocation{helperCoordinate(original), "reconcile"}
+	readStarted := time.Now()
 	read, err := s.readHelperPriorFinalizer(ctx, invocation)
+	t.Logf("prior finalizer recovery phase=first-recovered-read read=%s total=%s", time.Since(readStarted), time.Since(started))
 	if err != nil || !read.NativeHandles.Finalized || read.CurrentRun.RuntimeOwner.Generation <= original.Generation || read.FinalizerAction.Generation != original.Generation {
 		t.Fatal(read, err)
 	}
@@ -323,21 +340,27 @@ func TestPriorFinalizerReaderReauditsRecoveredRuntimeCleanup(t *testing.T) {
 	if err = fresh.AdmitInvocation(ctx, cleanup); err != nil {
 		t.Fatal(err)
 	}
+	readStarted = time.Now()
 	if got, err := s.readHelperPriorFinalizer(ctx, invocation); err == nil || got != nil {
 		t.Fatal("restored closed status hid active runtime", got, err)
 	}
+	t.Logf("prior finalizer recovery phase=active-runtime-refusal read=%s total=%s", time.Since(readStarted), time.Since(started))
 	cleanup.State = "cleaned"
 	if err = fresh.UpdateInvocation(ctx, cleanup); err != nil {
 		t.Fatal(err)
 	}
+	readStarted = time.Now()
 	got, err := s.readHelperPriorFinalizer(ctx, invocation)
+	t.Logf("prior finalizer recovery phase=cleaned-runtime-read read=%s total=%s", time.Since(readStarted), time.Since(started))
 	if err != nil || got.NativeHandles.ScopeDigest != read.NativeHandles.ScopeDigest || got.FinalizerAction != read.FinalizerAction {
 		t.Fatal(got, err)
 	}
 	if _, err = fresh.db.Exec("UPDATE runs SET generation=generation+1 WHERE id=?", run.ID); err != nil {
 		t.Fatal(err)
 	}
+	readStarted = time.Now()
 	if got, err = s.readHelperPriorFinalizer(ctx, invocation); err == nil || got != nil {
 		t.Fatal("stale recovered owner retained read authority", got, err)
 	}
+	t.Logf("prior finalizer recovery phase=stale-owner-refusal read=%s total=%s", time.Since(readStarted), time.Since(started))
 }
