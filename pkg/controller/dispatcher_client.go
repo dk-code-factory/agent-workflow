@@ -325,7 +325,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 				if err != nil {
 					return nil, err
 				}
-				err = client.Call(ctx, "POST", endpoint, payload, &result)
+				if read.Session.Purpose == "workflow" {
+					err = client.callDispatcherWorkflowRead(ctx, endpoint, payload, &result, read.Session.Intent.Scope)
+				} else {
+					err = client.Call(ctx, "POST", endpoint, payload, &result)
+				}
 				return &result, err
 			}
 			if err != nil {

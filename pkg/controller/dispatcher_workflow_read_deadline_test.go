@@ -73,7 +73,7 @@ func TestDispatcherWorkflowReadUnixExistingDeadlineAndNoEnd(t *testing.T) {
 		seen <- observation{present: raw != "", end: end, deadline: bounded, scope: control.Scope}
 		_, _ = w.Write([]byte(`{}`))
 	}))
-	for _, endpoint := range []string{"/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result"} {
+	for _, endpoint := range []string{"/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result", "/dispatcher/read-workflow-gates"} {
 		originalEnd := callerEnd(t, 5*time.Second)
 		ctx := callerContext(t, originalEnd)
 		if err := client.callDispatcherWorkflowRead(ctx, endpoint, map[string]any{}, nil, scope); err != nil {
@@ -184,7 +184,7 @@ func TestDispatcherWorkflowReadActualHTTPScopesAndExpiredCarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := plugins.DispatchWorkflowRead{Workflow: workflow, RunID: run.ID}
-	for _, endpoint := range []string{"/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result"} {
+	for _, endpoint := range []string{"/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result", "/dispatcher/read-workflow-gates"} {
 		t.Run(strings.TrimPrefix(endpoint, "/dispatcher/"), func(t *testing.T) {
 			var input any = read
 			if endpoint == "/dispatcher/lookup-workflow" {
@@ -251,6 +251,10 @@ func TestDispatcherWorkflowReadFreshAfterExecutionExpiry(t *testing.T) {
 	var status workflows.DispatchWorkflowStatus
 	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/workflow-status", read, &status, workflow.Intent.Scope); err != nil || !status.Terminal || !status.Succeeded {
 		t.Fatal("fresh completed status", status, err)
+	}
+	var gates workflows.DispatchGateProjection
+	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/read-workflow-gates", read, &gates, workflow.Intent.Scope); err != nil || gates.Session == nil || gates.Session.RunID != root.RunID || len(gates.Gates) != 0 {
+		t.Fatal("fresh completed gate observation", gates, err)
 	}
 	var result workflows.DispatchWorkflowResult
 	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/read-workflow-result", read, &result, workflow.Intent.Scope); err != nil || !reflect.DeepEqual(result, before) {
