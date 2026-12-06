@@ -456,6 +456,14 @@ fresh projection. Ordered-child recovery reads each pertinent
 family parent/job admission journal once through its primary-key prefix, without
 scanning unrelated families or jobs.
 
+The initial classification may retain private decoded checkpoints within that
+observation, bounded to 4096 rows and 64 MiB of encoded row bytes. The member
+pass still selects every row again and compares its complete record, snapshot,
+generation, owner and origin. Changed rows decode afresh; unchanged entries are
+consumed once before verifier callbacks can retain aliases. Exceeding either
+retention bound clears this optimization and uses independent full decoding.
+No checkpoint or verification result survives the observation.
+
 An imminent declared step performs one fresh complete family verification under
 both the installed policy and current executor/engine. That read restores the
 capture once and supplies it to both comparisons; Resume can use that same
