@@ -510,6 +510,24 @@ func verifyAssetBundleDirectoryRead(ctx context.Context, directory string, bundl
 		return err
 	}
 	if read != nil {
+		// Independently verify every payload again before publishing the owned
+		// first bytes. Metadata equality is not a portable content version.
+		for _, entry := range bundle.Entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if entry.Kind == "directory" {
+				continue
+			}
+			name := path.Join("files", entry.Path)
+			if err := noSymlinkComponents(root, name); err != nil {
+				return err
+			}
+			contents, err := readRegularAsset(root, name, entry.Size+1)
+			if err != nil || int64(len(contents)) != entry.Size || digestBytes(contents) != entry.SHA256 {
+				return fmt.Errorf("retained asset independent checksum mismatch: %s", entry.Path)
+			}
+		}
 		// A rename, chmod, truncation or write after its content read must not
 		// publish stale bytes. All checks use the same opened owned root.
 		for name, before := range observed {

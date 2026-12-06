@@ -462,6 +462,13 @@ UID/GID defaults as ordinary admission. Omitted identities are not compared to
 the pinned pointers as if those were authored changes. Different effective
 identities still reject; pure inspection does not probe a container runtime.
 
+Native source restoration retains its first verified owned payload bytes, then
+independently reopens and hashes every regular payload before returning them.
+The final ownership, manifest, path, mode and root observations still apply;
+timestamp equality never replaces the second content digest. Unsupported
+metadata hosts retain the original independent reader. No bytes or successful
+verification survive the observation.
+
 Each family verification freshly restores the shared source and comparison
 record, then prepares one source-derived envelope projection, including helper
 manifests, for that pass. Every member still has independent owned journal links,

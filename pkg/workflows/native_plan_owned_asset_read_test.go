@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -362,5 +363,34 @@ func TestNativePlanOwnedAssetReadParallelWriterRefused(t *testing.T) {
 				t.Fatal("parallel writer escaped owned byte checks", got.err)
 			}
 		})
+	}
+}
+
+// This uses the same real post-first-read seam as the parallel-writer controls.
+// The independent hash must refuse the changed bytes before metadata guards;
+// restored mtime is not evidence that the original content is still present.
+func TestNativePlanOwnedAssetReadIndependentDigestPrecedesMetadataGuards(t *testing.T) {
+	_, bundle, directory := ownedAssetReadFixture(t)
+	name := filepath.Join(directory, "files/data/raw.bin")
+	before, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &ownedAssetReadContext{Context: t.Context(), at: 3, observe: func() error {
+		if err := os.Chmod(name, 0644); err != nil {
+			return err
+		}
+		if err := os.WriteFile(name, []byte{7, 8, 9}, 0644); err != nil {
+			return err
+		}
+		if err := os.Chmod(name, 0444); err != nil {
+			return err
+		}
+		return os.Chtimes(name, before.ModTime(), before.ModTime())
+	}}
+	var read ownedAssetBundleRead
+	err = verifyAssetBundleDirectoryRead(ctx, directory, bundle, &read)
+	if err == nil || !strings.Contains(err.Error(), "independent checksum mismatch: data/raw.bin") || read.inputs != nil {
+		t.Fatal("second content hash did not reject before final metadata checks", read.inputs, err)
 	}
 }
