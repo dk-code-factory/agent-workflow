@@ -77,7 +77,7 @@ func selectedReplayPlan(t *testing.T) (*SkillInvocation, SkillObservation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle, _, _, err := describeAssetInputs(t.Context(), "replay-differential", source.Entries)
+	bundle, _, _, err := describeAssetInputs(t.Context(), strings.Repeat("1", 32), source.Entries)
 	if err != nil {
 		t.Fatal(err)
 	}
