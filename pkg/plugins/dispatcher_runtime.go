@@ -87,13 +87,13 @@ func (p *CapturedPackage) dispatcherPayloadWithDeadline(skill string, expected H
 		scope = &scopes[0]
 	}
 	return json.Marshal(struct {
-		Scope         *DispatchScope          `json:"scope,omitempty"`
+		Scope          *DispatchScope            `json:"scope,omitempty"`
 		CallerDeadline *dispatcherCallerDeadline `json:"caller_deadline,omitempty"`
-		Manifest      *HostDispatcherManifest `json:"manifest"`
-		Files         map[string][]byte       `json:"files"`
-		PackageDigest string                  `json:"package_digest"`
-		HostDigest    string                  `json:"host_digest"`
-		Request       json.RawMessage         `json:"request"`
+		Manifest       *HostDispatcherManifest   `json:"manifest"`
+		Files          map[string][]byte         `json:"files"`
+		PackageDigest  string                    `json:"package_digest"`
+		HostDigest     string                    `json:"host_digest"`
+		Request        json.RawMessage           `json:"request"`
 	}{scope, deadline, manifest, files, p.Digest(), manifest.Digest(), request})
 }
 
@@ -102,7 +102,9 @@ func (p *CapturedPackage) dispatcherPayloadWithDeadline(skill string, expected H
 // seam for the closed, typed engine bridge; nil rejects every engine operation.
 func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill string, expected HostDispatcherManifest, request json.RawMessage, stderr io.Writer, handler func(context.Context, dispatcherCall) (json.RawMessage, error), scopes ...DispatchScope) (result json.RawMessage, err error) {
 	deadline, err := dispatcherDeadline(ctx, scopes)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	payload, err := p.dispatcherPayloadWithDeadline(skill, expected, request, deadline, scopes...)
 	if err != nil {
 		return nil, err
@@ -183,7 +185,7 @@ func (p *CapturedPackage) runDispatcher(ctx context.Context, python, skill strin
 			return nil, fmt.Errorf("invalid dispatcher protocol frame")
 		}
 		switch frame.Call.Operation {
-		case "inspect_component_controls_v1", "inspect_entry_plan_pure_v1", "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates", "read_workflow_result", "package_identity", "lookup_request", "start", "inspect_run", "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
+		case "inspect_identity_capture_pure_v1", "inspect_identity_capture", "lookup_identity_capture", "start_identity_capture", "read_identity_capture_result", "inspect_component_controls_v1", "inspect_entry_plan_pure_v1", "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates", "read_workflow_result", "package_identity", "lookup_request", "start", "inspect_run", "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
 		default:
 			return nil, fmt.Errorf("unsupported dispatcher operation %q", frame.Call.Operation)
 		}
@@ -278,7 +280,9 @@ func Dispatch(ctx context.Context, python, root, workspace, requestID, skill str
 	if err != nil || !filepath.IsAbs(python) || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("dispatcher requires the isolated bootstrap's exact Python interpreter")
 	}
-	if err := ctx.Err(); err != nil { return nil, err }
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	p, err := Capture(root)
 	if err != nil {
 		return nil, err

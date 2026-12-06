@@ -27,8 +27,18 @@ RELATED = (
     'TestDispatcherInstalledScopedNativeRoles',
     'TestDispatcherInstalledEnclosingWorkflowBindingAndRecovery',
     'TestDispatcherInstalledOriginalCallerDeadline',
+    'TestControllerIdentityCaptureHTTPBudgetJoinLifecycle',
+    'TestControllerIdentityCaptureRejectsForeignAndChangedEvidence',
+    'TestControllerIdentityCaptureExpiredReceiptDoesNotRenewSemanticAdmission',
+    'TestControllerIdentityCaptureRequiresOwnedDeadlineBeforeFirstAdmission',
+    'TestControllerIdentityCaptureRejectsOtherWorkflowContracts',
+    'TestControllerIdentityCaptureJoinRechecksAfterOwnedClip',
 )
 REQUIRED_CHILDREN = {
+    'TestControllerIdentityCaptureRejectsForeignAndChangedEvidence': ('scope','identity','inputs','native-purpose','stale-owner','source','missing-deadline','result','cancel'),
+    'TestControllerIdentityCaptureRequiresOwnedDeadlineBeforeFirstAdmission': ('missing','boot','scope','expired','duplicate','malformed'),
+    'TestControllerIdentityCaptureRejectsOtherWorkflowContracts': ('extra-job','extra-input','legacy-deadline','root-output','helper-output','extra-helper'),
+    'TestControllerIdentityCaptureJoinRechecksAfterOwnedClip': ('scope','owner'),
     'TestDispatcherInstalledComponentControlsEvidence': ('codex/ordinary', 'codex/skill', 'claude/ordinary', 'claude/skill'),
     'TestDispatcherInstalledCrossEntryPureEvidence': ('codex/dk-config', 'codex/dk-preferences', 'claude/dk-config', 'claude/dk-preferences'),
     'TestDispatcherInstalledScopedReuseEvidence': ('codex/subsidiary', 'codex/enclosing', 'claude/subsidiary', 'claude/enclosing'),

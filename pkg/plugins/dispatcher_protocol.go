@@ -192,16 +192,17 @@ func captureDispatchPackages(intent DispatchIntent) (*CapturedPackage, *Captured
 // Internal engine operations. Callbacks select no shell, controller
 // path or provider. Missing lookup never calls Start; no failed start is retried.
 type dispatcherOperations struct {
-	InspectPlan    func(context.Context, DispatchSessionIntent) (*DispatchPlanEvidence, error)
-	LookupSession  func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
-	StartSession   func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
-	SessionResult  func(context.Context, DispatchSessionRead) (*workflows.DispatchSessionResult, error)
-	WorkflowStatus func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error)
-	WorkflowResult func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowResult, error)
-	ReadGates      func(context.Context, DispatchSessionRead) (*workflows.DispatchGateProjection, error)
-	Lookup         func(context.Context, string) (*workflows.DispatchProjection, error)
-	Start          func(context.Context, DispatchIntent) (*workflows.DispatchProjection, error)
-	Inspect        func(context.Context, string) (*workflows.DispatchProjection, error)
+	InspectPlan           func(context.Context, DispatchSessionIntent) (*DispatchPlanEvidence, error)
+	LookupSession         func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
+	StartSession          func(context.Context, DispatchSessionIntent) (*workflows.DispatchProjection, error)
+	SessionResult         func(context.Context, DispatchSessionRead) (*workflows.DispatchSessionResult, error)
+	WorkflowStatus        func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error)
+	WorkflowResult        func(context.Context, DispatchSessionRead) (*workflows.DispatchWorkflowResult, error)
+	IdentityCaptureResult func(context.Context, DispatchSessionRead) (*workflows.DispatchIdentityCaptureResult, error)
+	ReadGates             func(context.Context, DispatchSessionRead) (*workflows.DispatchGateProjection, error)
+	Lookup                func(context.Context, string) (*workflows.DispatchProjection, error)
+	Start                 func(context.Context, DispatchIntent) (*workflows.DispatchProjection, error)
+	Inspect               func(context.Context, string) (*workflows.DispatchProjection, error)
 }
 
 type dispatcherBridge struct {
@@ -248,6 +249,8 @@ func (b *dispatcherBridge) handle(ctx context.Context, call dispatcherCall) (jso
 		return b.handleComponentControls(ctx, call)
 	case "inspect_entry_plan_pure_v1":
 		return b.handleEntryPlanPure(ctx, call)
+	case "inspect_identity_capture_pure_v1", "inspect_identity_capture", "lookup_identity_capture", "start_identity_capture", "read_identity_capture_result":
+		return b.handleIdentityCapture(ctx, call)
 	case "inspect_workflow_reuse_v1", "inspect_workflow_pure_v1", "inspect_workflow", "lookup_workflow", "start_workflow", "workflow_status", "read_workflow_gates", "read_workflow_result":
 		return b.handleWorkflow(ctx, call)
 	case "inspect_plan_reuse_v1", "inspect_plan_pure_v1", "inspect_plan", "lookup_session", "start_session", "session_result", "read_gates":
