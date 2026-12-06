@@ -251,6 +251,10 @@ func TestSelectedLedgerReplayRetentionAndRefusals(t *testing.T) {
 			want := &SkillEvidence{}
 			var oldErr error
 			for _, value := range original.Observations {
+				if value.SessionID != o.SessionID {
+					oldErr = fmt.Errorf("original selected reader session differs")
+					break
+				}
 				if oldErr = selectedLedgerOriginalObserve(want, plan, value); oldErr != nil {
 					break
 				}
