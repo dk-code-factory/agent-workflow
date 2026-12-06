@@ -2,9 +2,11 @@ package clirunner
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +24,129 @@ import (
 func TestCodexSkillAgainstFakeGateway(t *testing.T) {
 	for _, scenario := range []string{"native", "socket-cut", "stream-retry-control", "request-retry-control", "websocket-control", "unbounded-control", "inherited-url-control", "project-url-control", "auth-control", "header-control", "name-control"} {
 		t.Run(scenario, func(t *testing.T) { testCodexSkillGateway(t, scenario) })
+	}
+}
+
+// The native gateway must load the same complete generated plugin as durable
+// admission. A loose extra-root skill has a different public native name.
+func codexGatewayPackagedSkillFixture(t *testing.T) workflows.SessionRequest {
+	t.Helper()
+	req := codexSkillFixture(t)
+	body, err := os.ReadFile(filepath.Join(req.SkillRoot, req.Skill.Binding.Entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := []workflows.NativePlanSource{
+		{Classification: "nonsecret", Input: workflows.AssetInput{Path: "workflows/main.yml", Mode: 0644, Data: []byte("on: {workflow_call: {inputs: {selected: {type: skill, required: true}}}}\njobs: {work: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Work, skill: {input: selected, evidence: {invocation: required}}}}]}}\n")}},
+		{Classification: "nonsecret", Input: workflows.AssetInput{Path: "workflows/reviewer.yaml", Mode: 0644, Data: []byte("name: reviewer\ndescription: Review\ninstructions: Work\nmodel: gpt-5.4\n")}},
+		{Classification: "nonsecret", Input: workflows.AssetInput{Path: "capture/SKILL.md", Mode: 0644, Data: body}},
+	}
+	selection := workflows.NativePlanSelection{Classification: "nonsecret", Workspace: req.SkillRoot, Inputs: map[string]any{"selected": map[string]any{"directory": "/captured/probe"}}, Skills: []workflows.NativePlanSkill{{Input: "selected", Prefix: "capture"}}}
+	plan, err := workflows.InspectNativePlan(t.Context(), sources, "workflows/main.yml", selection)
+	if err != nil || plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].Reason != "" || plan.Tasks[0].SkillBinding == "" {
+		t.Fatal("actual skill package projection unavailable", plan, err)
+	}
+	binding, err := plan.SkillBinding(plan.Tasks[0].SkillBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(map[string]string{"name": "aw-" + binding.Name, "version": "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{binding.Entry: body, ".claude-plugin/plugin.json": manifest}
+	entries, err := binding.Assets.ManifestEntries()
+	if err != nil || len(entries) != len(files) {
+		t.Fatal("projected fixture inventory differs", entries, err)
+	}
+	for _, entry := range entries {
+		data, exists := files[entry.Path]
+		if !exists || entry.Kind != "file" || entry.Mode != 0644 || entry.Size != int64(len(data)) || entry.SHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
+			t.Fatal("fixture bytes differ from actual generated projection", entry)
+		}
+		name := filepath.Join(req.SkillRoot, filepath.FromSlash(entry.Path))
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, data, fs.FileMode(entry.Mode)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(name, fs.FileMode(entry.Mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req.Skill.Binding = *binding
+	if err := codexGatewayProjectedPackageMatches(req); err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+func codexGatewayProjectedPackageMatches(req workflows.SessionRequest) error {
+	entries, err := req.Skill.Binding.Assets.ManifestEntries()
+	if err != nil {
+		return err
+	}
+	files := map[string]bool{}
+	for _, entry := range entries {
+		name := filepath.Join(req.SkillRoot, filepath.FromSlash(entry.Path))
+		info, err := os.Lstat(name)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(name)
+		if err != nil || !info.Mode().IsRegular() || entry.Kind != "file" || uint32(info.Mode().Perm()) != entry.Mode || int64(len(data)) != entry.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != entry.SHA256 {
+			return fmt.Errorf("fixture differs from projected skill package")
+		}
+		files[entry.Path] = true
+	}
+	return filepath.WalkDir(req.SkillRoot, func(name string, item fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if item.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(req.SkillRoot, name)
+		if err != nil || !files[filepath.ToSlash(rel)] {
+			return fmt.Errorf("unprojected fixture asset")
+		}
+		return nil
+	})
+}
+
+func TestCodexGatewayPackagedFixtureMatchesActualSkillProjection(t *testing.T) {
+	for _, injury := range []string{"native-package", "missing-manifest", "namespace", "version", "entry-bytes", "extra-asset"} {
+		t.Run(injury, func(t *testing.T) {
+			req := codexGatewayPackagedSkillFixture(t)
+			manifest := filepath.Join(req.SkillRoot, ".claude-plugin/plugin.json")
+			switch injury {
+			case "missing-manifest":
+				if err := os.Remove(manifest); err != nil {
+					t.Fatal(err)
+				}
+			case "namespace":
+				if err := os.WriteFile(manifest, []byte(`{"name":"foreign","version":"1.0.0"}`), 0644); err != nil {
+					t.Fatal(err)
+				}
+			case "version":
+				if err := os.WriteFile(manifest, []byte(`{"name":"aw-probe","version":"2.0.0"}`), 0644); err != nil {
+					t.Fatal(err)
+				}
+			case "entry-bytes":
+				if err := os.WriteFile(filepath.Join(req.SkillRoot, req.Skill.Binding.Entry), []byte("foreign"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			case "extra-asset":
+				if err := os.WriteFile(filepath.Join(req.SkillRoot, "unadmitted.txt"), []byte("foreign"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := codexGatewayProjectedPackageMatches(req)
+			if (err == nil) != (injury == "native-package") {
+				t.Fatal("incomplete/changed fixture package accepted", injury, err)
+			}
+		})
 	}
 }
 
@@ -44,7 +169,7 @@ func testCodexSkillGateway(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := codexSkillFixture(t)
+	req := codexGatewayPackagedSkillFixture(t)
 	req.AgentID = "native"
 	req.Prompt = "$hostile $probe Complete fixture."
 	state, err := providerStateDir(root, "codex", req)

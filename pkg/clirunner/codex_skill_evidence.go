@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
@@ -73,9 +74,35 @@ func codexSkillObservation(req workflows.SessionRequest, session, turn string, r
 	if !verified {
 		return nil, fmt.Errorf("retained skill evidence digest changed")
 	}
-	want := "<skill>\n<name>" + req.Skill.Binding.Name + "</name>\n<path>" + entry + "</path>\n" + string(body) + "\n</skill>"
+	want := "<skill>\n<name>aw-" + req.Skill.Binding.Name + ":" + req.Skill.Binding.Name + "</name>\n<path>" + entry + "</path>\n" + string(body) + "\n</skill>"
 	if item.Content[0].Text != want {
 		return nil, fmt.Errorf("native skill fragment differs from admitted identity or bytes")
 	}
 	return &workflows.SkillObservation{Key: "consumption:" + item.ID, Kind: "consumption", SessionID: session, TurnID: turn, Name: req.Skill.Binding.Name, Arguments: req.Skill.Arguments, BodySHA256: bodyDigest, Raw: append(json.RawMessage(nil), raw...)}, nil
+}
+
+const codexSkillRefusalKey = "native_skill_refusal_diagnostic"
+
+// A refusal diagnostic is provider output, never skill evidence or permission
+// to continue. Keep the existing guard/error and emit no success observation.
+// The exact rawResponseItem/completed Params string remains visible to ordinary
+// worker secret redaction; encoding opaque/base64 bytes would bypass that path.
+func codexSkillObservationWithDiagnostics(req workflows.SessionRequest, session, turn string, raw json.RawMessage, result *workflows.SessionResult) (*workflows.SkillObservation, error) {
+	observation, err := codexSkillObservation(req, session, turn, raw)
+	if err == nil || result == nil {
+		return observation, err
+	}
+	digest := sha256.Sum256(raw)
+	diagnostic := map[string]any{"version": 1, "kind": "codex-native-skill-refusal-v1", "method": "rawResponseItem/completed", "scope": "notification.params", "execution_authority": "none", "bytes": len(raw), "sha256": hex.EncodeToString(digest[:]), "raw_retained": false}
+	// appRPC already caps each frame and the aggregate stream at maxOutput. The
+	// same limit applies here; worker output retention/redaction is unchanged.
+	if len(raw) <= maxOutput && utf8.Valid(raw) {
+		diagnostic["raw"] = string(raw)
+		diagnostic["raw_retained"] = true
+	}
+	if result.Outputs == nil {
+		result.Outputs = map[string]any{}
+	}
+	result.Outputs[codexSkillRefusalKey] = diagnostic
+	return observation, err
 }
