@@ -1,6 +1,7 @@
 package clirunner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -269,9 +270,7 @@ export function query({options}) {return {
 						t.Fatal(err)
 					}
 				}
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-				defer cancel()
-				cmd := exec.CommandContext(ctx, "node", filepath.Join(root, "bridge.mjs"))
+				cmd := exec.CommandContext(t.Context(), "node", filepath.Join(root, "bridge.mjs"))
 				cmd.Dir = root
 				cmd.Env = append(providerEnvironment(""), "HOME="+root, "MODEL_PROFILE="+profile, "MODEL_CASE="+mode)
 				stdin, err := cmd.StdinPipe()
@@ -288,6 +287,21 @@ export function query({options}) {return {
 				if err = cmd.Start(); err != nil {
 					t.Fatal(err)
 				}
+				// Startup owns the existing protocol negotiation allowance. The
+				// model-observation guard starts only after this same child is ready.
+				reader := bufio.NewReader(stdout)
+				startup, stopStartup := context.WithTimeout(t.Context(), 5*time.Second)
+				hello, helloErr := scriptedSDKHello(startup, reader, func() { _ = cmd.Process.Kill() })
+				stopStartup()
+				if helloErr != nil {
+					_ = cmd.Process.Kill()
+					exitErr := cmd.Wait()
+					t.Fatalf("script startup negotiation failed: %v; exit=%v; stderr=%q; hello=%q", helloErr, exitErr, diagnostic.String(), hello)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				stopTurn := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+				defer stopTurn()
 				skill := map[string]any{"profile": "claude-sdk@0.3.332/local-skill-v1", "name": "probe", "qualified": "aw-probe:probe", "root": root, "arguments": "exact"}
 				tools := []string{"Skill"}
 				if profile == "child" {
@@ -296,11 +310,11 @@ export function query({options}) {return {
 					skill["child"] = map[string]any{"name": "review", "type": "aw-child-review", "model": "claude-sonnet-4-6", "effort": "high", "max_turns": 2, "max_calls": 1, "background": false, "prompt": "Review.", "description": "Admitted review", "resources": []string{filepath.Join(root, "reference.txt")}}
 				}
 				permits := 0
-				result, protocolErr := bridgeTurn(ctx, io.TeeReader(stdout, &raw), &bridgeWriter{writer: stdin}, map[string]any{"workspace": root, "model": "claude-sonnet-4-6", "tools": tools, "skill": skill}, nil, nil, func() { _ = cmd.Process.Kill() }, func(context.Context, workflows.SkillChildObservation) error { permits++; return nil })
+				result, protocolErr := bridgeTurn(ctx, io.TeeReader(io.MultiReader(bytes.NewReader(hello), reader), &raw), &bridgeWriter{writer: stdin}, map[string]any{"workspace": root, "model": "claude-sonnet-4-6", "tools": tools, "skill": skill}, nil, nil, func() { _ = cmd.Process.Kill() }, func(context.Context, workflows.SkillChildObservation) error { permits++; return nil })
 				_ = stdin.Close()
 				exitErr := cmd.Wait()
 				if ctx.Err() != nil {
-					t.Fatal("script exceeded original bound", diagnostic.String())
+					t.Fatalf("script exceeded original turn bound: protocol=%v; exit=%v; stderr=%q; frames=%q", protocolErr, exitErr, diagnostic.String(), raw.String())
 				}
 				if profile == "child" && mode != "absent" && permits != 1 {
 					t.Fatal("original child authorization changed", permits)
@@ -327,5 +341,124 @@ export function query({options}) {return {
 				assertProviderModelObservation(t, result.Outputs["provider_model_observation"], map[string]any{"version": 1, "provider": "claude-sdk", "scope": "last_parent_response", "source": "sdk.assistant.message.model", "model": model, "response_id": id, "provider_version": "claude-agent-sdk@" + ClaudeSDKVersion, "session_id": "original-session"})
 			})
 		}
+	}
+}
+
+// scriptedSDKHello retains the original hello for bridgeTurn's own negotiation
+// validation. Only the fixture waits for readiness; no production deadline changes.
+func scriptedSDKHello(ctx context.Context, reader *bufio.Reader, stop func()) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		stop()
+		return nil, err
+	}
+	stopCancellation := context.AfterFunc(ctx, stop)
+	defer stopCancellation()
+	hello, err := reader.ReadSlice('\n')
+	if ctx.Err() != nil {
+		return hello, ctx.Err()
+	}
+	if err != nil {
+		return hello, fmt.Errorf("read original hello: %w", err)
+	}
+	var frame bridgeFrame
+	if err = json.Unmarshal(hello, &frame); err != nil {
+		return hello, fmt.Errorf("decode original hello: %w", err)
+	}
+	if frame.Version != BridgeProtocolVersion || frame.Type != "hello" || frame.ProviderVersion != "claude-agent-sdk@"+ClaudeSDKVersion {
+		return hello, fmt.Errorf("unexpected original hello")
+	}
+	return bytes.Clone(hello), nil
+}
+
+func TestScriptedSDKHelloGuards(t *testing.T) {
+	valid := fmt.Sprintf("{\"version\":2,\"type\":\"hello\",\"provider_version\":\"claude-agent-sdk@%s\"}\n", ClaudeSDKVersion)
+	for _, tc := range []struct {
+		name, frame string
+		valid       bool
+	}{
+		{"valid", valid, true},
+		{"malformed", "not-json\n", false},
+		{"wrong-version", strings.Replace(valid, "2", "1", 1), false},
+		{"wrong-provider", strings.Replace(valid, ClaudeSDKVersion, "wrong", 1), false},
+		{"missing", "", false},
+		{"oversize", strings.Repeat("x", 4097), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			hello, err := scriptedSDKHello(ctx, bufio.NewReader(strings.NewReader(tc.frame)), func() {})
+			if (err == nil) != tc.valid || tc.valid && string(hello) != valid {
+				t.Fatal(string(hello), err)
+			}
+		})
+	}
+	for _, cause := range []string{"cancel", "expiry"} {
+		t.Run(cause, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if cause == "expiry" {
+				var end context.CancelFunc
+				ctx, end = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer end()
+			}
+			reader, writer := io.Pipe()
+			defer reader.Close()
+			defer writer.Close()
+			joined := make(chan struct{})
+			go func() {
+				defer close(joined)
+				if cause == "cancel" {
+					cancel()
+				}
+			}()
+			_, err := scriptedSDKHello(ctx, bufio.NewReader(reader), func() { _ = writer.Close() })
+			<-joined
+			if err != ctx.Err() || err == nil {
+				t.Fatal(err, ctx.Err())
+			}
+		})
+	}
+}
+
+func TestScriptedSDKHelloProcessCancellation(t *testing.T) {
+	for _, phase := range []string{"missing", "malformed", "cancel"} {
+		t.Run(phase, func(t *testing.T) {
+			script := "setInterval(() => {}, 1000)"
+			if phase == "malformed" {
+				script = "process.stdout.write('not-json\\n');setInterval(() => {}, 1000)"
+			}
+			cmd := exec.CommandContext(t.Context(), "node", "-e", script)
+			cmd.Env = providerEnvironment("")
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill() }()
+			bound := 100 * time.Millisecond
+			if phase == "malformed" {
+				bound = 5 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), bound)
+			defer cancel()
+			if phase == "cancel" {
+				cancel()
+				ctx, cancel = context.WithCancel(t.Context())
+				defer cancel()
+				timer := time.AfterFunc(20*time.Millisecond, cancel)
+				defer timer.Stop()
+			}
+			_, helloErr := scriptedSDKHello(ctx, bufio.NewReader(stdout), func() { _ = cmd.Process.Kill() })
+			_ = cmd.Process.Kill()
+			exitErr := cmd.Wait()
+			if helloErr == nil || exitErr == nil {
+				t.Fatal("unready fixture escaped bounded cleanup", helloErr, exitErr)
+			}
+			if phase == "missing" && helloErr != context.DeadlineExceeded || phase == "cancel" && helloErr != context.Canceled || phase == "malformed" && ctx.Err() != nil {
+				t.Fatal(helloErr, ctx.Err())
+			}
+		})
 	}
 }
