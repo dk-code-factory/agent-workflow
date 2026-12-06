@@ -105,7 +105,7 @@ func TestHelperNativeDependencyV2DeliveryInjuriesAndClosedRequest(t *testing.T) 
 		if err = s.store.db.QueryRowContext(ctx, "SELECT id,worker_id FROM messages").Scan(&messageID, &workerID); err != nil {
 			return err
 		}
-		for _, injury := range []string{"prompt", "input", "output", "sequence", "generation-zero", "generation-negative", "message-status", "remaining-negative", "remaining-increase", "owner-alias"} {
+		for _, injury := range []string{"prompt", "input", "input-numeric-token", "output", "sequence", "generation-zero", "generation-negative", "message-status", "remaining-negative", "remaining-increase", "owner-alias"} {
 			table, id := "messages", messageID
 			if strings.HasPrefix(injury, "remaining") {
 				table, id = "workers", workerID
@@ -123,6 +123,8 @@ func TestHelperNativeDependencyV2DeliveryInjuriesAndClosedRequest(t *testing.T) 
 				changed["prompt"] = "wrong original prompt"
 			case "input":
 				changed["input"] = map[string]any{"exact": json.Number("9007199254740992")}
+			case "input-numeric-token":
+				changed["input"] = map[string]any{"exact": json.Number("9007199254740993.0")}
 			case "output":
 				changed["output"] = map[string]any{"format": "text"}
 			case "sequence":

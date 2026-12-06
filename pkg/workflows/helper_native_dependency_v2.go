@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -66,7 +67,7 @@ func (s *taskStateService) readHelperNativeDependencyV2(ctx context.Context, inv
 
 func (s *taskStateService) projectHelperNativeDependencyV2(ctx context.Context, out *helperNativeDependencyV2Fields, selected *Attempt, worker Worker, message WorkerMessage) error {
 	dispatch := selected.AgentTask
-	if message.Prompt != dispatch.Input.Prompt || !JSONValuesEqual(message.Input, dispatch.Input.Input) || !JSONValuesEqual(message.Output, dispatch.Input.Output) {
+	if message.Prompt != dispatch.Input.Prompt {
 		return fmt.Errorf("native dependency v2 original delivery differs")
 	}
 	if message.Sequence < 1 || message.Generation < 1 || message.Status != RunStatusSucceeded || worker.TaskTurns < 1 || worker.Remaining < 0 || worker.Remaining > worker.TaskTurns {
@@ -89,6 +90,17 @@ func (s *taskStateService) projectHelperNativeDependencyV2(ctx context.Context, 
 	output, err := json.Marshal(dispatch.Input.Output)
 	if err != nil {
 		return err
+	}
+	messageInput, err := json.Marshal(message.Input)
+	if err != nil {
+		return err
+	}
+	messageOutput, err := json.Marshal(message.Output)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(input, messageInput) || !bytes.Equal(output, messageOutput) {
+		return fmt.Errorf("native dependency v2 original delivery differs")
 	}
 	out.selected, out.owner = selected.ID, message.TaskAttemptID
 	out.prompt = helperNativeSHA(append([]byte("helper-native-dependency-prompt-v2\x00"), []byte(dispatch.Input.Prompt)...))
