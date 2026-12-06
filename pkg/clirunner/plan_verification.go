@@ -123,14 +123,14 @@ func (c *capturedPlan) verificationRecord(ctx context.Context) (json.RawMessage,
 // to InspectPlan's engine metadata. Owned storage validation remains separate.
 func restorePlanVerification(ctx context.Context, sources *workflows.NativePlanCapture, raw json.RawMessage) (*capturedPlan, error) {
 	record, err := decodePlanVerificationRecord(raw)
-	if err != nil || sources == nil || !recordedPlanEngine() || !reflect.DeepEqual(record.Build, buildinfo.Metadata()) || record.SourceSHA256 != sources.Record().Identity {
+	if err != nil || sources == nil || !recordedPlanEngine() || !reflect.DeepEqual(record.Build, buildinfo.Metadata()) || record.SourceSHA256 != sources.Identity() {
 		return nil, invalidPlanVerification()
 	}
 	actual, err := recapturePlanVerification(ctx, sources, record.Config, record.Workflow)
 	if err != nil {
 		return nil, planVerificationError(err)
 	}
-	if actual.identity != record.PlanSHA256 || actual.sources.Record().Identity != record.SourceSHA256 {
+	if actual.identity != record.PlanSHA256 || actual.sources.Identity() != record.SourceSHA256 {
 		return nil, invalidPlanVerification()
 	}
 	return actual, nil
