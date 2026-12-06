@@ -42,3 +42,19 @@ test('large dependency chains mount and rearrange without changing YAML', async 
   expect(await ui.locator('.react-flow__node').count()).toBeLessThan(count);
   expect(errors).toEqual([]);
 });
+
+
+test('new jobs retain collision order and ignore stale stored positions', async ({ page }) => {
+  await open(page);
+  const source = 'jobs:\n  build: {steps: [{argv: [echo]}, {argv: [echo]}]}\n  first: {needs: build, steps: [{argv: [echo]}]}\n  second: {needs: build, steps: [{argv: [echo]}, {argv: [echo]}, {argv: [echo]}]}\n';
+  await page.evaluate(source => (window as any).first.update({
+    source, layout: { positions: { build: { x: 0, y: 336 }, stale: { x: 344, y: 396 } }, collapsed: {} },
+    onLayoutChange: (layout: any) => { (window as any).savedLayout = layout; },
+  }), source);
+  await expect.poll(() => page.evaluate(() => (window as any).savedLayout?.positions.first)).toEqual({ x: 344, y: 396 });
+  const positions = await page.evaluate(() => (window as any).savedLayout.positions);
+  expect(positions.build).toEqual({ x: 0, y: 336 });
+  expect(positions.second).toEqual({ x: 688, y: 336 });
+  expect(positions.stale).toEqual({ x: 344, y: 396 });
+  expect((await snapshot(page)).source).toBe(source);
+});

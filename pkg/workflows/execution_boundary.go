@@ -41,6 +41,7 @@ type ContainerExecutionBoundary interface {
 // helper, after input validation. The boundary owns every helper phase and must
 // never delegate unconfigured calls to a container runtime.
 type ContainerActionRequest struct {
+	CallerDeadline  *HelperCallerDeadline
 	Uses, Phase     string
 	Context         ActionContext
 	Effect          ActionEffect
