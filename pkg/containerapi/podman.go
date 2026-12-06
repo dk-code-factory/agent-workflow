@@ -214,7 +214,9 @@ func (r *podmanRuntime) Start(ctx context.Context, id string) error {
 	}
 }
 func (r *podmanRuntime) Wait(ctx context.Context, id string) (int, error) {
-	b, err := r.output(ctx, "wait", id)
+	// Observe completion promptly without changing the caller's deadline or
+	// replacing the runtime's authoritative workload exit status with attach's.
+	b, err := r.output(ctx, "wait", "--interval", "10ms", id)
 	if err != nil {
 		return -1, err
 	}

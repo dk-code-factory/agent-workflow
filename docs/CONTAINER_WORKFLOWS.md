@@ -19,6 +19,12 @@ explicitly. Podman selects its executable and local environment once; named
 connections require an explicit retained endpoint. These limits do not change
 legacy invocation recovery.
 
+Podman completion waits use a fixed 10 ms polling interval with the original
+caller context and held container ID. The runtime's workload exit status remains
+authoritative. A selected Podman version that rejects the interval fails the
+operation; the engine does not substitute attachment status or retry with a
+different runtime.
+
 `runtimeexec.LaunchContainer` records ownership intent before creating an inert
 container and records its returned ID before start. A lost create response is
 reconciled using the retained name and exact ownership labels. Cleanup verifies
