@@ -117,13 +117,16 @@ func validateContainerProtocolWith(w *Workflow, job string, s Step, schemaCheck 
 		return fmt.Errorf("env requires a command or Docker step")
 	}
 	if s.Protocol == "" {
-		if s.Effect != "" || s.InputSchema != nil || s.OutputSchema != nil || s.Input != nil || s.Revalidation != nil {
+		if s.Effect != "" || s.InputSchema != nil || s.OutputSchema != nil || s.Input != nil || s.Revalidation != nil || s.CallerDeadline != "" {
 			return fmt.Errorf("structured fields require protocol: action-v1")
 		}
 		return nil
 	}
 	if s.Protocol != ContainerActionV1 {
 		return fmt.Errorf("unsupported container protocol %q", s.Protocol)
+	}
+	if s.CallerDeadline != "" && s.CallerDeadline != OriginalContextDeadlineV1 {
+		return fmt.Errorf("unsupported helper caller deadline %q", s.CallerDeadline)
 	}
 	if w.Jobs[job].Container == nil && !isDockerStep(s) {
 		return fmt.Errorf("action-v1 requires a job container or Docker step")
@@ -239,6 +242,9 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 				if p != nil && len(p.PersistentState) > 0 {
 					implementation = actionHash([]any{implementation, p.PersistentState})
 				}
+				if step.CallerDeadline != "" {
+					implementation = actionHash([]any{implementation, step.CallerDeadline})
+				}
 				var revalidation *ContainerRevalidation
 				if step.Revalidation != nil {
 					if err = validateContainerRevalidation(step.Revalidation, in); err != nil {
@@ -258,8 +264,10 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 						a.revalidation = &containerRevalidationDescriptor{implementation: p, declaration: revalidation}
 					}
 				}
-				a.recovery = e.validateContainerRecoveryRequest
 				helper := step
+				a.recovery = func(ctx context.Context, ac ActionContext, input, bindings json.RawMessage, result ActionValue) error {
+					return e.validateContainerRecoveryRequestWithDeadline(ctx, ac, input, bindings, result, helper.CallerDeadline != "")
+				}
 				selected := p
 				call := func(ctx context.Context, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue) (containerResponse, error) {
 					if e.Boundary != nil {
@@ -267,7 +275,11 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 						if uses == "" {
 							uses = ContainerActionV1
 						}
-						return boundary.RunContainerAction(ctx, ContainerActionRequest{Uses: uses, Phase: phase, Context: ac, Effect: helper.Effect, Input: input, Bindings: bindings, Result: result})
+						deadline, err := helperDeadline(ctx, helper.CallerDeadline, ac, phase)
+						if err != nil {
+							return containerResponse{}, err
+						}
+						return boundary.RunContainerAction(ctx, ContainerActionRequest{CallerDeadline: deadline, Uses: uses, Phase: phase, Context: ac, Effect: helper.Effect, Input: input, Bindings: bindings, Result: result})
 					}
 					return e.containerHook(ctx, helper, selected, ac, phase, input, bindings, result)
 				}
@@ -379,15 +391,19 @@ func decodeContainerResponse(data []byte, phase string) (containerResponse, erro
 	return v, nil
 }
 func encodeContainerRequest(f executionFence, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue, taskState ...*taskStateDescriptor) ([]byte, error) {
+	return encodeContainerRequestWithDeadline(f, ac, phase, input, bindings, result, nil, taskState...)
+}
+func encodeContainerRequestWithDeadline(f executionFence, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue, deadline *HelperCallerDeadline, taskState ...*taskStateDescriptor) ([]byte, error) {
 	request := struct {
-		Protocol     string               `json:"protocol"`
-		Phase        string               `json:"phase"`
-		Context      ActionContext        `json:"context"`
-		RuntimeOwner map[string]any       `json:"runtime_owner"`
-		Input        json.RawMessage      `json:"input"`
-		Checkpoint   map[string]any       `json:"checkpoint,omitempty"`
-		TaskState    *taskStateDescriptor `json:"task_state,omitempty"`
-	}{Protocol: ContainerActionV1, Phase: phase, Context: ac, RuntimeOwner: map[string]any{"run_id": f.id, "generation": f.generation}, Input: input}
+		CallerDeadline *HelperCallerDeadline `json:"caller_deadline,omitempty"`
+		Protocol       string                `json:"protocol"`
+		Phase          string                `json:"phase"`
+		Context        ActionContext         `json:"context"`
+		RuntimeOwner   map[string]any        `json:"runtime_owner"`
+		Input          json.RawMessage       `json:"input"`
+		Checkpoint     map[string]any        `json:"checkpoint,omitempty"`
+		TaskState      *taskStateDescriptor  `json:"task_state,omitempty"`
+	}{CallerDeadline: deadline, Protocol: ContainerActionV1, Phase: phase, Context: ac, RuntimeOwner: map[string]any{"run_id": f.id, "generation": f.generation}, Input: input}
 	if len(taskState) > 0 {
 		request.TaskState = taskState[0]
 	}
@@ -405,43 +421,45 @@ func encodeContainerRequest(f executionFence, ac ActionContext, phase string, in
 }
 
 func (e *Executor) validateContainerRecoveryRequest(ctx context.Context, ac ActionContext, input, bindings json.RawMessage, result ActionValue) error {
+	return e.validateContainerRecoveryRequestWithDeadline(ctx, ac, input, bindings, result, false)
+}
+func (e *Executor) validateContainerRecoveryRequestWithDeadline(ctx context.Context, ac ActionContext, input, bindings json.RawMessage, result ActionValue, opted bool) error {
 	f, owned := ctx.Value(fenceKey{}).(executionFence)
 	if !owned {
 		return fmt.Errorf("structured helper hooks require current execution ownership")
 	}
 	var reserved *taskStateDescriptor
 	if store := invocationStore(e.Store); store != nil {
-		group, err := store.checkpointTaskGroup(ctx, f.id)
+		metadata, err := store.checkpointHelperMetadata(ctx, f.id)
 		if err != nil {
 			cancelContainerRevalidation(ctx)
 			return err
 		}
-		identityOnly := false
-		if group == "" {
-			_, snap, err := store.Load(ctx, f.id)
-			if err != nil {
-				cancelContainerRevalidation(ctx)
-				return err
-			}
-			identityOnly = snap.NativePlan != nil && snap.Package != nil && snap.Package.Dispatch != nil
-		}
-		if group != "" || identityOnly {
+		if metadata.group != "" || metadata.identityOnly {
 			// Reserve the descriptor for grouped and native dispatcher helpers.
 			// Every future hook receives a fresh 64-character token.
-			reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: group}
+			reserved = &taskStateDescriptor{Socket: taskStateMount + "/rpc.sock", Token: strings.Repeat("0", 64), Group: metadata.group}
 		}
 	}
 	// Future validation uses a fresh 32-character run ID; reserve the full
 	// generation width so a later owner cannot outgrow this admitted budget.
 	f.id = strings.Repeat("0", max(32, len(f.id)))
 	f.generation = math.MaxInt64
-	if _, err := encodeContainerRequest(f, ac, "validate_checkpoint", input, bindings, result, reserved); err != nil {
+	var deadline *HelperCallerDeadline
+	if opted {
+		deadline = helperDeadlineTuple(math.MaxInt64, f, ac, "validate_checkpoint")
+	}
+	if _, err := encodeContainerRequestWithDeadline(f, ac, "validate_checkpoint", input, bindings, result, deadline, reserved); err != nil {
 		return fmt.Errorf("helper recovery request exceeds the combined input/bindings/result budget: %w", err)
 	}
 	return nil
 }
 
 func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImplementation, ac ActionContext, phase string, input, bindings json.RawMessage, result ActionValue) (response containerResponse, returned error) {
+	deadline, err := helperDeadline(ctx, step.CallerDeadline, ac, phase)
+	if err != nil {
+		return containerResponse{}, err
+	}
 	credit, err := beginContainerRevalidation(ctx, p, ac, phase)
 	if err != nil {
 		return containerResponse{}, err
@@ -554,7 +572,7 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 		}()
 		ctx = context.WithValue(ctx, taskStateServiceKey{}, service)
 	}
-	raw, err := encodeContainerRequest(f, ac, phase, input, bindings, result, descriptor)
+	raw, err := encodeContainerRequestWithDeadline(f, ac, phase, input, bindings, result, deadline, descriptor)
 	if err != nil {
 		return containerResponse{}, err
 	}

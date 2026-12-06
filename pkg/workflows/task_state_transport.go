@@ -63,20 +63,14 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 	if store == nil {
 		return nil, nil
 	}
-	group, err := store.checkpointTaskGroup(ctx, f.id)
+	metadata, err := store.checkpointHelperMetadata(ctx, f.id)
 	if err != nil {
 		return nil, err
 	}
-	if group == "" {
-		// Native installed dispatcher helpers can inspect identity/controls without
-		// creating a task group or obtaining task-state mutation authority.
-		_, snap, loadErr := store.Load(ctx, f.id)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		if snap.NativePlan == nil || snap.Package == nil || snap.Package.Dispatch == nil {
-			return nil, nil
-		}
+	// Native installed dispatcher helpers can inspect identity/controls without
+	// creating a task group or obtaining task-state mutation authority.
+	if metadata.group == "" && !metadata.identityOnly {
+		return nil, nil
 	}
 	// A short disposable path avoids Unix socket path limits when the workspace
 	// or engine state is deeply nested. Only this endpoint's directory is removed.
@@ -84,7 +78,7 @@ func (e *Executor) newTaskStateService(ctx context.Context) (*taskStateService, 
 	if err != nil {
 		return nil, err
 	}
-	s := &taskStateService{dir: dir, group: group, store: store, executor: e, done: make(chan struct{}), caps: map[string]*taskStateCapability{}}
+	s := &taskStateService{dir: dir, group: metadata.group, store: store, executor: e, done: make(chan struct{}), caps: map[string]*taskStateCapability{}}
 	defer func() {
 		if err != nil {
 			_ = os.Chmod(dir, 0700)
@@ -184,13 +178,19 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var component HelperComponentSelection
-	if operation.Operation == "get_current_native_dependency_v1" {
+	if operation.Operation == "get_current_source_closure_v1" {
+		if err := decodeHelperSourceClosure(document); err != nil {
+			http.Error(w, "invalid source closure request", http.StatusBadRequest)
+			return
+		}
+		request.Operation = operation.Operation
+	} else if operation.Operation == "get_current_native_dependency_v1" {
 		if err := decodeHelperNativeDependency(document); err != nil {
 			http.Error(w, "invalid native dependency request", http.StatusBadRequest)
 			return
 		}
 		request.Operation = operation.Operation
-	} else if operation.Operation == "inspect_component_controls_v1" {
+	} else if operation.Operation == "inspect_component_controls_v1" || operation.Operation == "inspect_selected_component_controls_v1" {
 		var err error
 		component, err = decodeHelperComponent(document)
 		if err != nil {
@@ -217,7 +217,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "inactive task-state capability", http.StatusUnauthorized)
 		return
 	}
-	if c.readOnly && request.Operation != "get_current_run" && request.Operation != "inspect_component_controls_v1" && request.Operation != "get_current_native_dependency_v1" && !TaskStateReadOnly(request.Operation) {
+	if c.readOnly && request.Operation != "get_current_run" && request.Operation != "get_current_source_closure_v1" && request.Operation != "inspect_component_controls_v1" && request.Operation != "inspect_selected_component_controls_v1" && request.Operation != "get_current_native_dependency_v1" && !TaskStateReadOnly(request.Operation) {
 		http.Error(w, "task-state writes require the execute phase", http.StatusForbidden)
 		return
 	}
@@ -227,8 +227,12 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var result any
 	var err error
-	if request.Operation == "get_current_native_dependency_v1" {
+	if request.Operation == "get_current_source_closure_v1" {
+		result, err = s.readHelperSourceClosure(ctx, c.invocation)
+	} else if request.Operation == "get_current_native_dependency_v1" {
 		result, err = s.readHelperNativeDependency(ctx, c.invocation)
+	} else if request.Operation == "inspect_selected_component_controls_v1" {
+		result, err = s.inspectHelperSelectedComponent(ctx, c.invocation, component)
 	} else if request.Operation == "inspect_component_controls_v1" {
 		result, err = s.inspectHelperComponent(ctx, c.invocation, component)
 	} else if request.Operation == "get_current_run" {

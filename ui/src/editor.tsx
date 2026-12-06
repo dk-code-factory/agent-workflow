@@ -171,16 +171,19 @@ function EditorSurface({ store }: { store: WorkflowDocument }) {
     const missing = Object.keys(w?.jobs ?? {}).filter(key => !Object.hasOwn(store.layout.positions, key));
     if (missing.length) {
       const positions = { ...store.layout.positions };
+      // Retain the same collision order while allocating the occupied list
+      // once. Building Object.entries for every new card makes a source mount
+      // repeatedly copy all preceding positions.
+      const occupied = Object.entries(positions).filter(([key]) => Object.hasOwn(w!.jobs, key)).map(([key, position]) => ({
+        ...position, height: Object.hasOwn(geometry, key) ? geometry[key].measured?.height ?? 180 : 120 + 60 * (w!.jobs[key].steps?.length ?? 1),
+      }));
       for (const key of missing) {
         const candidate = { ...defaults[key] };
         const height = 120 + 60 * (w!.jobs[key].steps?.length ?? 1);
-        const overlaps = () => Object.entries(positions).some(([other, position]) => {
-          if (!Object.hasOwn(w!.jobs, other)) return false;
-          const otherHeight = Object.hasOwn(geometry, other) ? geometry[other].measured?.height ?? 180 : 120 + 60 * (w!.jobs[other].steps?.length ?? 1);
-          return candidate.x < position.x + 312 && candidate.x + 312 > position.x && candidate.y < position.y + otherHeight + 32 && candidate.y + height + 32 > position.y;
-        });
+        const overlaps = () => occupied.some(position => candidate.x < position.x + 312 && candidate.x + 312 > position.x && candidate.y < position.y + position.height + 32 && candidate.y + height + 32 > position.y);
         while (overlaps()) candidate.x += 344;
         Object.defineProperty(positions, key, { value: candidate, enumerable: true, writable: true, configurable: true });
+        occupied.push({ ...candidate, height: Object.hasOwn(geometry, key) ? geometry[key].measured?.height ?? 180 : height });
       }
       store.setLayout({ ...store.layout, positions });
     }
