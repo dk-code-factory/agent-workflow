@@ -1,8 +1,11 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 )
 
 // These observations belong to one identity request. They contain no mutable
@@ -17,6 +20,57 @@ type helperIdentityFamilyRead struct {
 	origin  string
 	wanted  map[string]bool
 	members map[string]*helperIdentityCheckpoint
+	rows    map[string]nativePlanFamilyCheckpoint
+	bytes   int
+}
+
+// Keep only private SQL bytes, never a verifier's mutable Snapshot. Every row
+// is checked again in the final fence transaction; no observation survives RPC.
+func (v *helperIdentityFamilyRead) retain(id string, record, snapshot []byte, generation int64, owner, origin string) error {
+	if v == nil || origin != v.origin || v.rows[id].record != nil || len(v.rows) >= MaxHelperFiles || len(record) > maxNativePlanFamilyCheckpointBytes-v.bytes || len(snapshot) > maxNativePlanFamilyCheckpointBytes-v.bytes-len(record) {
+		return nativePlanInvalid()
+	}
+	if v.rows == nil {
+		v.rows = map[string]nativePlanFamilyCheckpoint{}
+	}
+	v.rows[id] = nativePlanFamilyCheckpoint{record: record, snapshot: snapshot, generation: generation, owner: owner, origin: origin}
+	v.bytes += len(record) + len(snapshot)
+	return nil
+}
+
+func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) error {
+	if v == nil || len(v.rows) == 0 {
+		return nativePlanInvalid()
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=?", v.origin, v.origin)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id, owner, origin string
+		var record, snapshot []byte
+		var generation int64
+		if err := rows.Scan(&id, &record, &snapshot, &generation, &owner, &origin); err != nil {
+			return err
+		}
+		prior, ok := v.rows[id]
+		if !ok || prior.generation != generation || prior.owner != owner || prior.origin != origin || !bytes.Equal(prior.record, record) || !bytes.Equal(prior.snapshot, snapshot) {
+			return fmt.Errorf("helper family changed during identity observation")
+		}
+		count++
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if count != len(v.rows) {
+		return fmt.Errorf("helper family membership changed during identity observation")
+	}
+	return rows.Close()
 }
 
 func (v *helperIdentityFamilyRead) observe(run Run, snap Snapshot) error {
@@ -43,6 +97,20 @@ func (v *helperIdentityFamilyRead) observe(run Run, snap Snapshot) error {
 }
 
 func (s *SQLiteStore) loadHelperIdentityFamily(ctx context.Context, original, active string) (map[string]*helperIdentityCheckpoint, error) {
+	view, err := s.newHelperIdentityFamily(ctx, original, active)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.verifyNativePlan(ctx, original, s.nativePlanVerifier(), view); err != nil {
+		return nil, err
+	}
+	if err := view.complete(ctx); err != nil {
+		return nil, err
+	}
+	return view.members, nil
+}
+
+func (s *SQLiteStore) newHelperIdentityFamily(ctx context.Context, original, active string) (*helperIdentityFamilyRead, error) {
 	var origin string
 	if err := s.db.QueryRowContext(ctx, "SELECT origin_id FROM runs WHERE id=?", original).Scan(&origin); err != nil {
 		return nil, err
@@ -52,16 +120,17 @@ func (s *SQLiteStore) loadHelperIdentityFamily(ctx context.Context, original, ac
 	}
 	view := &helperIdentityFamilyRead{origin: origin, wanted: map[string]bool{original: true, active: true, origin: true},
 		members: map[string]*helperIdentityCheckpoint{}}
-	if err := s.verifyNativePlan(ctx, original, s.nativePlanVerifier(), view); err != nil {
-		return nil, err
-	}
+	return view, nil
+}
+
+func (view *helperIdentityFamilyRead) complete(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	for id := range view.wanted {
 		if view.members[id] == nil || view.members[id].run.ID != id {
-			return nil, nativePlanInvalid()
+			return nativePlanInvalid()
 		}
 	}
-	return view.members, nil
+	return nil
 }

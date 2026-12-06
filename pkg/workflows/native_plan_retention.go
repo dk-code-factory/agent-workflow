@@ -495,6 +495,23 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 		}
 		boundFamily = boundFamily || child.NativePlan != nil
 		checkpoints.retain(member, record, snapshot, generation, memberOwner, memberOrigin, retained)
+		if len(identityRead) == 1 {
+			if identityRead[0] == nil {
+				rows.Close()
+				return nativePlanInvalid()
+			}
+			// Share the checkpoint reader's private byte copies, never callback
+			// graphs or driver buffers. The identity fence retains no second copy.
+			witness, present := checkpoints.entries[member]
+			if !present {
+				rows.Close()
+				return nativePlanInvalid()
+			}
+			if err := identityRead[0].retain(member, witness.record, witness.snapshot, generation, memberOwner, memberOrigin); err != nil {
+				rows.Close()
+				return err
+			}
+		}
 		count++
 		if len(ids) < MaxHelperFiles {
 			ids = append(ids, member)

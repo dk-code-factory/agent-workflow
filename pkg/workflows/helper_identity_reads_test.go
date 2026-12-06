@@ -75,9 +75,9 @@ func TestHelperCurrentRunSharesOneFamilyPassAndKeepsAdmissionIndependent(t *test
 			store.nativePlanMu.Unlock()
 			started := time.Now()
 			got, err := store.currentHelperRun(ctx, &helperInvocation{helperCoordinate(ac), "reconcile"})
-			want := 2 // One fresh family pass plus independent typed admission verification.
+			want := 1 // One fresh full family pass; admission is independently joined under the final SQL fence.
 			if nested {
-				want = 4 // Previously six: original+active now share a pass; admission stays independent.
+				want = 2 // Both physical rows, once each; a later RPC starts another full pass.
 			}
 			if err != nil || got.RootRunID != run.ID || got.OriginalAction.RunID != ac.RunID || got.RuntimeOwner.Generation <= got.OriginalAction.Generation || verifier.calls != want {
 				t.Fatalf("fresh family verification count=%d want=%d result=%+v error=%v", verifier.calls, want, got, err)

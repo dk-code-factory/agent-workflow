@@ -52,15 +52,23 @@ func decodeHelperSourceClosure(raw []byte) error {
 }
 
 func (s *taskStateService) readHelperSourceClosure(ctx context.Context, invocation *helperInvocation) (*HelperSourceClosureEvidence, error) {
-	current, err := s.store.currentHelperRun(ctx, invocation)
-	if err != nil {
-		return nil, err
-	}
 	if s.executor == nil {
 		return nil, fmt.Errorf("source closure executor unavailable")
 	}
-	view := &verifiedNativePlanRead{id: current.OriginalAction.RunID}
+	f, ok := ctx.Value(fenceKey{}).(executionFence)
+	if !ok || f.owner == "" || invocation == nil {
+		return nil, fmt.Errorf("source closure requires execution ownership")
+	}
+	family, err := s.store.newHelperIdentityFamily(ctx, invocation.action.RunID, f.id)
+	if err != nil {
+		return nil, err
+	}
+	view := &verifiedNativePlanRead{id: invocation.action.RunID, identity: family}
 	_, _, bound, err := s.executor.loadVerifiedNativePlanRead(ctx, view.id, view)
+	if err != nil {
+		return nil, err
+	}
+	current, err := s.store.currentHelperRunObserved(ctx, invocation, family)
 	if err != nil {
 		return nil, err
 	}
