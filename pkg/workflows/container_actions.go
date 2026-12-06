@@ -117,7 +117,7 @@ func validateContainerProtocolWith(w *Workflow, job string, s Step, schemaCheck 
 		return fmt.Errorf("env requires a command or Docker step")
 	}
 	if s.Protocol == "" {
-		if s.Effect != "" || s.InputSchema != nil || s.OutputSchema != nil || s.Input != nil || s.Revalidation != nil || s.CallerDeadline != "" || s.NativeHandles != "" {
+		if s.Effect != "" || s.InputSchema != nil || s.OutputSchema != nil || s.Input != nil || s.Revalidation != nil || s.CallerDeadline != "" || s.NativeHandles != "" || s.FinalizerStep != "" {
 			return fmt.Errorf("structured fields require protocol: action-v1")
 		}
 		return nil
@@ -128,8 +128,10 @@ func validateContainerProtocolWith(w *Workflow, job string, s Step, schemaCheck 
 	if s.CallerDeadline != "" && s.CallerDeadline != OriginalContextDeadlineV1 {
 		return fmt.Errorf("unsupported helper caller deadline %q", s.CallerDeadline)
 	}
-	if s.NativeHandles != "" && (s.NativeHandles != closeDirectNativeHandlesV1 || s.Effect != ActionExternalMutation || s.CallerDeadline != OriginalContextDeadlineV1 || len(w.Jobs[job].Needs) == 0 || w.Jobs[job].Uses != "" || w.Jobs[job].ForEach != nil || w.Jobs[job].Repeat != nil) {
-		return fmt.Errorf("native-handle finalization requires a fixed external-mutation helper with original caller deadline and direct needs")
+	if s.NativeHandles != "" || s.FinalizerStep != "" {
+		if err := validateNativeHandleStep(w, job, s); err != nil {
+			return err
+		}
 	}
 	if w.Jobs[job].Container == nil && !isDockerStep(s) {
 		return fmt.Errorf("action-v1 requires a job container or Docker step")
@@ -250,6 +252,9 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 				}
 				if step.NativeHandles != "" {
 					implementation = actionHash([]any{implementation, step.NativeHandles})
+					if step.FinalizerStep != "" {
+						implementation = actionHash([]any{implementation, step.FinalizerStep})
+					}
 				}
 				var revalidation *ContainerRevalidation
 				if step.Revalidation != nil {

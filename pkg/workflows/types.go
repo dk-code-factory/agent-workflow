@@ -134,6 +134,7 @@ type Job struct {
 }
 
 type Step struct {
+	FinalizerStep           string                   `json:"finalizer-step,omitempty" yaml:"finalizer-step,omitempty"`
 	NativeHandles           string                   `json:"native-handles,omitempty" yaml:"native-handles,omitempty"`
 	CallerDeadline          string                   `json:"caller-deadline,omitempty" yaml:"caller-deadline,omitempty"`
 	Revalidation            *ContainerRevalidation   `json:"revalidation,omitempty" yaml:"revalidation,omitempty"`
