@@ -31,15 +31,11 @@ func (c *ownedCaptureContext) Err() error {
 	n := runtime.Callers(2, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
 	direct := ""
-	captureSource := false
 	inspector := false
 	for {
 		f, more := frames.Next()
 		if direct == "" {
 			direct = f.Function
-		}
-		if strings.HasSuffix(f.Function, "/workflows.CaptureNativePlan") {
-			captureSource = true
 		}
 		if strings.HasSuffix(f.Function, "/clirunner.inspectPlanSelectionInto") {
 			inspector = true
@@ -48,7 +44,7 @@ func (c *ownedCaptureContext) Err() error {
 			break
 		}
 	}
-	if captureSource {
+	if strings.HasSuffix(direct, "/workflows.CaptureNativePlan") {
 		c.sourceChecks++
 	}
 	if strings.HasSuffix(direct, "/clirunner.capturePlan") && !inspector && !c.fired && c.atHandoff != nil {
