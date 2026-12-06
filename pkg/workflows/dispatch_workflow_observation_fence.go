@@ -17,7 +17,12 @@ func (v *helperIdentityFamilyRead) checkPublicWorkflowRows(ctx context.Context, 
 	if v == nil || len(v.rows) == 0 {
 		return nativePlanInvalid()
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=?", v.origin, v.origin)
+	query := "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=?"
+	arguments := []any{v.origin, v.origin}
+	if v.required != nil {
+		query, arguments = v.required.rowQuery()
+	}
+	rows, err := tx.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return err
 	}
@@ -27,6 +32,7 @@ func (v *helperIdentityFamilyRead) checkPublicWorkflowRows(ctx context.Context, 
 	claimed := false
 	added := map[string]nativePlanFamilyCheckpoint{}
 	total := v.bytes
+	seen := map[string]bool{}
 	for rows.Next() {
 		var id, owner, origin string
 		var record, snapshot []byte
@@ -35,6 +41,7 @@ func (v *helperIdentityFamilyRead) checkPublicWorkflowRows(ctx context.Context, 
 			return err
 		}
 		prior, ok := v.rows[id]
+		seen[id] = true
 		if !ok {
 			if count >= MaxHelperFiles || len(record) > maxNativePlanFamilyCheckpointBytes-total || len(snapshot) > maxNativePlanFamilyCheckpointBytes-total-len(record) {
 				return nativePlanInvalid()
@@ -68,6 +75,12 @@ func (v *helperIdentityFamilyRead) checkPublicWorkflowRows(ctx context.Context, 
 	}
 	if count != len(v.rows)+len(added) {
 		return fmt.Errorf("helper family membership changed during identity observation")
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	if err = v.required.checkFinal(ctx, tx, seen); err != nil {
+		return err
 	}
 	if len(added) > 0 {
 		if len(v.rows)+len(added) > MaxHelperFiles {

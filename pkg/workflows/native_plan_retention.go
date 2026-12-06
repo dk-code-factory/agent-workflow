@@ -467,9 +467,33 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	if !rootMissing && rootOrigin != origin {
 		return nativePlanInvalid()
 	}
+	// Restore the existing owned capture once, outside the short classification
+	// transaction. Only captured envelopes have runtime child obligations.
+	var capture *NativePlanCapture
+	var record nativePlanStorageRecord
+	if !rootMissing && rootSnap.NativePlan != nil {
+		capture, record, err = s.restoreNativePlan(ctx, rootSnap.NativePlan)
+		if err != nil {
+			return err
+		}
+	}
+	var required *nativePlanRequiredFamily
+	if capture != nil && capture.selection.Envelope != nil {
+		required = newNativePlanRequiredFamily(origin, rootSnap.NativePlan)
+	}
+	classification, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer classification.Rollback()
 	// Stream historical families without imposing the captured-source count
 	// limit. Keep at most the bound subset's IDs until classification is known.
-	rows, err := s.db.QueryContext(ctx, "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=? ORDER BY rowid", origin, origin)
+	query := "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=? ORDER BY rowid"
+	arguments := []any{origin, origin}
+	if required != nil {
+		query, arguments = required.rowQuery()
+	}
+	rows, err := classification.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return err
 	}
@@ -494,6 +518,12 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 			return nativePlanVerificationError(errors.Join(err, rows.Close()))
 		}
 		boundFamily = boundFamily || child.NativePlan != nil
+		if required != nil {
+			if err := required.observe(r, child); err != nil {
+				rows.Close()
+				return err
+			}
+		}
 		checkpoints.retain(member, record, snapshot, generation, memberOwner, memberOrigin, retained)
 		if len(identityRead) == 1 {
 			if identityRead[0] == nil {
@@ -522,6 +552,24 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	if err := errors.Join(err, closeErr); err != nil {
 		return nativePlanVerificationError(err)
 	}
+	if required != nil {
+		members := map[string]bool{}
+		for _, member := range ids {
+			members[member] = true
+		}
+		if err = required.readOrdered(ctx, classification); err != nil {
+			return nativePlanVerificationError(err)
+		}
+		if err = required.checkRequired(members); err != nil {
+			return err
+		}
+		if err = required.checkLinks(ctx, classification, members); err != nil {
+			return nativePlanVerificationError(err)
+		}
+	}
+	if err = classification.Commit(); err != nil {
+		return err
+	}
 	if !boundFamily {
 		// Delete(root) is permitted for a terminal ordinary run even when its
 		// ordinary children remain. Independent retained evidence still rejects
@@ -541,12 +589,11 @@ func (s *SQLiteStore) verifyNativePlan(ctx context.Context, id string, verifier 
 	if verifier == nil || rootSnap.NativePlan == nil || root.NativePlanSHA != run.NativePlanSHA || rootSnap.ReusableInvocation != nil {
 		return nativePlanInvalid()
 	}
-	capture, record, err := s.restoreNativePlan(ctx, rootSnap.NativePlan)
-	if err != nil {
-		return err
-	}
 	if capture.selection.Envelope != nil {
-		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier, checkpoints, identityRead...)
+		if len(identityRead) == 1 {
+			identityRead[0].required = required
+		}
+		return s.verifyNativePlanEnvelopeFamily(ctx, id, origin, ids, *root, rootSnap, capture, record, verifier, checkpoints, required, identityRead...)
 	}
 	closure, err := nativePlanClosure(ctx, capture.files, record.Entry, newNativePlanValidation(ctx))
 	if err != nil {

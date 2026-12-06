@@ -23,11 +23,12 @@ type helperIdentityCheckpoint struct {
 }
 
 type helperIdentityFamilyRead struct {
-	origin  string
-	wanted  map[string]bool
-	members map[string]*helperIdentityCheckpoint
-	rows    map[string]nativePlanFamilyCheckpoint
-	bytes   int
+	origin   string
+	wanted   map[string]bool
+	members  map[string]*helperIdentityCheckpoint
+	rows     map[string]nativePlanFamilyCheckpoint
+	bytes    int
+	required *nativePlanRequiredFamily
 }
 
 // Keep only private SQL bytes, never a verifier's mutable Snapshot. Every row
@@ -48,13 +49,19 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	if v == nil || len(v.rows) == 0 {
 		return nativePlanInvalid()
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=?", v.origin, v.origin)
+	query := "SELECT id,record,snapshot,generation,owner,origin_id FROM runs WHERE id=? OR origin_id=?"
+	arguments := []any{v.origin, v.origin}
+	if v.required != nil {
+		query, arguments = v.required.rowQuery()
+	}
+	rows, err := tx.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	count := 0
 	advanced := false
+	seen := map[string]bool{}
 	for rows.Next() {
 		var id, owner, origin string
 		var record, snapshot []byte
@@ -70,6 +77,7 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 			advanced = true
 		}
 		count++
+		seen[id] = true
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -79,6 +87,12 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	}
 	if count != len(v.rows) {
 		return fmt.Errorf("helper family membership changed during identity observation")
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := v.required.checkFinal(ctx, tx, seen); err != nil {
+		return err
 	}
 	if advanced {
 		return errHelperObservationAdvanced
