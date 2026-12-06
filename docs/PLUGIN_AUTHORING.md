@@ -1380,3 +1380,69 @@ The reader requires exact equality between the selected dispatch and its durable
 The output contract's exported JSON fields are ordered `format`, `schema`, `repair_attempts`, each with `omitempty`; the private compiled patterns are excluded. Map keys use Go's JSON ordering. For example the original zero-repair object contract is `{"format":"json","schema":{"type":"object"}}`, with no `repair_attempts` field. These digest domains are distinct from v1's full internal dispatch-input digest.
 
 `message` contains the actual durable `sequence`, `generation` and `status`. Message generation belongs to its historical admission and can differ from the current runtime owner after recovery. `worker` contains current `task_turns`, `remaining_turns` and `status`, alongside the original session fingerprint. Remaining turns are a current allowance that can include child allocations; they are not per-message before/after consumption evidence. No consumed, uncertainty reconciliation, acceptance or reuse authority is inferred. The reader preserves independent before/after checks of the selected attempt, worker and all messages, plus the current source, admission and ownership fence. Every call reads afresh.
+
+Authenticated ordinary continuation observation
+----------------------------------------------
+
+`get_current_native_continuation_v1` accepts exactly
+`{"operation":"get_current_native_continuation_v1"}`. This separate read is for
+an admitted `check_prepare` action whose flat input is the original
+`plan`, `claim`, `agent`, `round`, `publication` table. It works during execute,
+reconcile and checkpoint validation. Bindings cannot borrow an attempt that has
+not been admitted. The operation accepts no worker, run, path, message, round or
+source selector and grants no dispatch, reopening, retry or budget authority.
+
+The reader derives the current physical reusable child and captured parent
+repeat. The parent's agent binding must be exactly
+`${{ needs.<producer>.outputs.agent }}`, with that producer in its declared
+needs and both calls targeting the same captured native workflow. Its committed
+initial native occurrence independently selects the worker. The unique flat
+native dependent of the current prepare job must use `inputs.agent`, the same
+turn ceiling and the same output contract. Earlier messages must belong to that
+initial occurrence or earlier canonical iterations of the same parent repeat.
+Application plan and claim values are comparisons, never worker authority.
+Ordinary captured definitions and catalogs are supported; selected skills,
+repairs, ordered replacements, ambiguous producers and failed-provider retry
+history are outside this reader's scope.
+
+The response is a closed `version: 1`, `kind: helper-native-continuation-v1`,
+`execution_authority: none` envelope:
+
+| Field | Meaning |
+| --- | --- |
+| `current_run`, `capture_identity` | Actual current helper identity and original native source capture identity. |
+| `parent` | Captured parent `workflow`, physical `run_id`, reusable `job_id` and actual repeat `iteration`. |
+| `producer`, `continuation` | Original initial and future current-child native coordinates: `workflow`, physical `run_id`, `job_id`, `step_id`, flat native `iteration`. These are distinct from the parent repeat number. |
+| `agent`, `role`, `session_fingerprint` | Independently selected original worker, runtime role and SHA-256 session fingerprint; no raw session ID. |
+| `definition_sha256`, `definition_identity` | SHA-256 of original definition bytes and the existing full admitted definition identity. |
+| `delivery` | Actual configured `model`, `effort`, `turns`, preserved across the whole admitted history. |
+| `output_contract_sha256` | The existing dependency-v2 output-contract digest, also present on every message fact. |
+| `native_effort_profile`, `native_policy_identity` | Original compatibility profile and existing policy hash; empty strings when absent. |
+| `applied_effort`, `applied_policy` | Optional latest controller-bound effort/policy receipts, independently validated against that actual message and worker. Provider or helper output cannot supply them. |
+| `original`, `latest`, `messages` | Initial, latest and complete bounded ordered history of authenticated message facts. |
+| `worker` | CURRENT `task_turns`, `remaining_turns`, `status`; remaining includes child allocations and is not a per-message consumption calculation. |
+| `usage` | Existing `UsageSummary` for this worker's actual messages, preserving null counters, completeness and overflow. Missing usage is unknown, never zero. |
+| `uncertainty` | Durable `active`, `uncertain`, `failure_class` facts. Active, uncertain, failed, closed or exhausted observations are refused, so successful reads report false, false and an empty string. |
+
+Each message fact contains `selected_attempt_id`, `message_owner_attempt_id`,
+`invocation_id`, durable `sequence`, historical `generation`, `status`,
+`operation_digest`, `dispatch_input_digest`, `structured_sha256`,
+`prompt_sha256`, `input_sha256`, `output_sha256`. These digest domains and exact
+JSON encodings are unchanged from native-dependency v1/v2 above. Recovery aliases
+retain both physical IDs and may belong to an older generation. No raw task
+input, prompt, report, credential or provider session is returned.
+
+Every request independently verifies the complete original family, installed
+and current engine/source policy at entry and again before return. Private
+verified checkpoint bytes supply associations; a final single SQL observation
+compares family links, admission, owner/generation, helper/native attempts,
+worker, all messages and relevant usage rows. A change refuses the read, without
+public-observation retries. Bounds remain 4096 retained rows, 64 MiB of owned
+journal data and a 1 MiB response, clipped by the original helper context.
+
+This observation is not a lease. The subsequent existing `agent/run` remains
+responsible for atomic dispatch and allowance debit. In particular, a root
+failure that closes its worker cannot use a recovered old completion to obtain
+a new continuation observation: closed-worker recovery remains held until an
+independently supported lifecycle establishes a valid live session. The reader
+never reopens it or restores allowance.
