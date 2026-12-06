@@ -34,8 +34,10 @@ func (v *workflowReadAdvancingVerifier) VerifyNativePlan(ctx context.Context, c 
 		return err
 	}
 	v.calls++
-	_, err := v.store.db.ExecContext(ctx, "UPDATE runs SET record=record || ' ' WHERE id=?", run.ID)
-	return err
+	// A real checkpoint update remains independently valid on the next pass.
+	// Arbitrary trailing bytes would correctly become corruption, not progress.
+	run.Outputs = map[string]any{"observation_counter": v.calls}
+	return v.store.Save(ctx, &run)
 }
 
 func TestWorkflowReadExpectedContinuousAdvanceEndsAtOriginalCallerDeadline(t *testing.T) {
