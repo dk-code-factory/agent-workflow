@@ -605,6 +605,36 @@ These deterministic checks establish scoped handle closure with a scripted
 session backend. They do not qualify live providers, actual container mounts,
 the public issue procedure, or permission to dispose application evidence.
 
+## Iter identity capture
+
+The finite typed identity-capture operations retain the original `dk-pr-iter`
+scope, with engine-selected purpose `iter-identity` and correlation
+`cf-iter-identity-v1`. They accept an intent and expected configured/pure plan
+identities, without native roles, result coordinates or caller-selected
+correlations. Admission requires one container action, its original-deadline
+opt-in, one request input and the direct declared identity output. The original
+native-session operations reject this purpose.
+
+`read_identity_capture_result` returns only the finalized declared identity
+output after joining its root, job and step projections to the original
+completed action journal and captured input. The result carries
+`execution_authority: "none"` and the first retained `caller_deadline` separately
+from helper output. It grants no routing, review, approval or publication rights.
+A completed receipt remains readable after expiry; it cannot renew execution.
+
+The enclosing workflow's optional `capture_identity` is the subsidiary's actual
+`plan_identity`, distinct from an asset/source capture digest. Its one-shot
+reservation includes this join. Configured inspection and admission load the
+original fixed capture under the same full scope, verify its completed receipt,
+and intersect the current context with its retained end and boot binding.
+Admission freshly checks the capture again before preparation; lookup checks
+that the admitted root retained that same original budget. Historical omission
+keeps the existing workflow path. The Iter host must require the join, clip its
+local admission work to the engine-owned first end, and derive any routed
+request through the existing preflight; original and routed request paths need
+not be identical. The runtime route still performs its independent identity
+recheck.
+
 ## Dispatcher startup observation
 
 Before recovery, the controller checks retained dispatcher admissions without

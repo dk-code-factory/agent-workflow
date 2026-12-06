@@ -27,6 +27,12 @@ func (s *Server) dispatcherSessionWorkspace(i plugins.DispatchSessionIntent) err
 }
 
 func (s *Server) captureDispatcherPlan(ctx context.Context, i plugins.DispatchSessionIntent) (*plugins.DispatchPlanEvidence, *workflows.NativePlanExecution, *workflows.PackageSource, error) {
+	bounded, cancel, joinErr := s.identityCaptureContext(ctx, i)
+	if joinErr != nil {
+		return nil, nil, nil, joinErr
+	}
+	defer cancel()
+	ctx = bounded
 	if s.Executor == nil || filepath.Clean(s.Executor.WorkspaceDir) != i.Intent.Scope.Workspace {
 		return nil, nil, nil, fmt.Errorf("dispatcher plan workspace differs")
 	}
@@ -75,6 +81,11 @@ func (s *Server) captureDispatcherPlan(ctx context.Context, i plugins.DispatchSe
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if i.Purpose == workflows.IterIdentityCapturePurpose {
+		if err = bound.Capture.CheckIdentityCapture(ctx, bound.Entry); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	engine, ok := s.Executor.Agents.(workflows.NativePlanEngine)
 	if !ok {
 		return nil, nil, nil, fmt.Errorf("controller does not support captured native sessions")
@@ -88,7 +99,7 @@ func (s *Server) captureDispatcherPlan(ctx context.Context, i plugins.DispatchSe
 // InspectDispatcherPlan compares the actual controller engine with independently
 // captured package/configuration bytes. No provider preflight or session starts.
 func (s *Server) InspectDispatcherPlan(ctx context.Context, i plugins.DispatchSessionIntent) (*plugins.DispatchPlanEvidence, error) {
-	if i.Purpose == "workflow" {
+	if i.Purpose == "workflow" || i.Purpose == workflows.IterIdentityCapturePurpose {
 		return nil, fmt.Errorf("enclosing workflow requires its typed operation")
 	}
 	evidence, _, _, err := s.captureDispatcherPlan(ctx, i)
@@ -96,7 +107,7 @@ func (s *Server) InspectDispatcherPlan(ctx context.Context, i plugins.DispatchSe
 }
 
 func (s *Server) LookupDispatcherSession(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
-	if i.Purpose == "workflow" {
+	if i.Purpose == "workflow" || i.Purpose == workflows.IterIdentityCapturePurpose {
 		return nil, fmt.Errorf("enclosing workflow requires its typed operation")
 	}
 	return s.lookupDispatcherBound(ctx, i)
@@ -117,7 +128,16 @@ func (s *Server) lookupDispatcherBound(ctx context.Context, i plugins.DispatchSe
 	if p.Provenance != i.Provenance() || p.Package.Digest != i.Intent.DerivedDigest || run.NativePlanSHA != i.ExpectedIdentity || snap.NativePlan == nil || snap.NativePlan.SHA256 != i.ExpectedIdentity || !workflows.JSONValuesEqual(snap.Inputs, i.Intent.Inputs) || !workflows.JSONValuesEqual(snap.SecretRefs, i.Intent.SecretRefs) {
 		return nil, fmt.Errorf("dispatcher correlation reused with different bound content")
 	}
-	if i.Purpose == "workflow" {
+	if i.CaptureIdentity != "" {
+		budget, joinErr := s.Store.DispatcherIdentityCaptureDeadline(ctx, i.Provenance(), i.CaptureIdentity)
+		if joinErr != nil {
+			return nil, joinErr
+		}
+		if !workflows.JSONValuesEqual(snap.CallerDeadline, budget) {
+			return nil, fmt.Errorf("retained workflow capture deadline differs")
+		}
+	}
+	if i.Purpose == "workflow" || i.Purpose == workflows.IterIdentityCapturePurpose {
 		// Compare the original pure identity from owned captured bytes, without
 		// consulting current configuration or the removed installation on recovery.
 		bound, err := s.Store.DispatchSessionExecution(ctx, i.Provenance().AdmissionRequestID(), i.ExpectedIdentity)
@@ -140,7 +160,7 @@ func (s *Server) lookupDispatcherBound(ctx context.Context, i plugins.DispatchSe
 // StartDispatcherSession performs capture and comparison before deduplication,
 // then records a one-shot admission decision before any execution preparation.
 func (s *Server) StartDispatcherSession(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
-	if i.Purpose == "workflow" {
+	if i.Purpose == "workflow" || i.Purpose == workflows.IterIdentityCapturePurpose {
 		return nil, fmt.Errorf("enclosing workflow requires its typed operation")
 	}
 	return s.startDispatcherBound(ctx, i)
@@ -155,6 +175,12 @@ func (s *Server) startDispatcherBound(ctx context.Context, i plugins.DispatchSes
 	if s.RecoveryOnly {
 		return nil, fmt.Errorf("recovery controller cannot admit fresh sessions")
 	}
+	bounded, cancel, joinErr := s.identityCaptureContext(ctx, i)
+	if joinErr != nil {
+		return nil, joinErr
+	}
+	defer cancel()
+	ctx = bounded
 	_, bound, source, err := s.captureDispatcherPlan(ctx, i)
 	if err != nil {
 		return nil, err
@@ -186,6 +212,9 @@ func (s *Server) startDispatcherBound(ctx context.Context, i plugins.DispatchSes
 	if err != nil {
 		return nil, err
 	}
+	if err = s.recheckIdentityCaptureJoin(ctx, i); err != nil {
+		return nil, err
+	}
 	run, err := s.Executor.Prepare(ctx, workflows.RunRequest{NativePlan: bound, Package: source, Ref: source.Binding.Workflow, RequestID: i.Provenance().AdmissionRequestID(), Inputs: i.Intent.Inputs, SecretRefs: i.Intent.SecretRefs, Secrets: secrets})
 	if err != nil {
 		return nil, fmt.Errorf("prepare bound dispatcher session: %w", err)
@@ -202,6 +231,9 @@ func (s *Server) startDispatcherBound(ctx context.Context, i plugins.DispatchSes
 }
 
 func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bool {
+	if s.dispatcherIdentityCaptureAPI(w, r) {
+		return true
+	}
 	if !strings.HasPrefix(r.URL.Path, "/dispatcher/") {
 		return false
 	}
@@ -264,7 +296,7 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			fail(fmt.Errorf("enclosing workflow requires exact pure plan identity"))
 			return true
 		}
-	} else if session.Purpose == "workflow" || read.Session.Purpose == "workflow" {
+	} else if session.Purpose == "workflow" || read.Session.Purpose == "workflow" || session.Purpose == workflows.IterIdentityCapturePurpose || read.Session.Purpose == workflows.IterIdentityCapturePurpose {
 		fail(fmt.Errorf("enclosing workflow requires its typed operation"))
 		return true
 	}

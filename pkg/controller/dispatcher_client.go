@@ -179,6 +179,39 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			}
 			return s.Store.DispatchSessionResult(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
 		},
+		IdentityCaptureResult: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchIdentityCaptureResult, error) {
+			if _, err := read.Session.IdentityCaptureIntent(); err != nil {
+				return nil, err
+			}
+			server, close, err := open(ctx, read.Session)
+			if errors.Is(err, errDispatcherBoundaryController) {
+				if ensure == nil {
+					return nil, err
+				}
+				if err = ensure(ctx); err != nil {
+					return nil, err
+				}
+				endpoint, payload, err := dispatcherBoundReadPayload("read-identity-capture-result", read)
+				if err != nil {
+					return nil, err
+				}
+				var result workflows.DispatchIdentityCaptureResult
+				err = client.Call(ctx, "POST", endpoint, payload, &result)
+				return &result, err
+			}
+			if err != nil {
+				return nil, err
+			}
+			defer close()
+			projection, err := server.lookupDispatcherBound(ctx, read.Session)
+			if err != nil {
+				return nil, err
+			}
+			if projection.RunID != read.RunID {
+				return nil, fmt.Errorf("identity capture result run differs")
+			}
+			return server.Store.DispatchIdentityCaptureResult(ctx, read.RunID, read.Session.ExpectedIdentity, read.Session.Provenance())
+		},
 		WorkflowStatus: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchWorkflowStatus, error) {
 			if _, err := read.Session.WorkflowIntent(); err != nil {
 				return nil, err
@@ -285,6 +318,18 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 // Dedicated enclosing endpoints retain distinct wire types while sharing the
 // existing controller admission, verification and one-shot journal.
 func dispatcherBoundPayload(operation string, i plugins.DispatchSessionIntent) (string, any, error) {
+	if i.Purpose == workflows.IterIdentityCapturePurpose {
+		capture, err := i.IdentityCaptureIntent()
+		if err != nil {
+			return "", nil, err
+		}
+		endpoint := map[string]string{"inspect-plan": "inspect-identity-capture", "lookup-session": "lookup-identity-capture", "start-session": "start-identity-capture"}[operation]
+		if endpoint == "" {
+			return "", nil, fmt.Errorf("unsupported identity capture operation")
+		}
+		return "/dispatcher/" + endpoint, capture, nil
+	}
+
 	if i.Purpose != "workflow" {
 		return "/dispatcher/" + operation, i, nil
 	}
@@ -300,6 +345,17 @@ func dispatcherBoundPayload(operation string, i plugins.DispatchSessionIntent) (
 }
 
 func dispatcherBoundReadPayload(operation string, read plugins.DispatchSessionRead) (string, any, error) {
+	if read.Session.Purpose == workflows.IterIdentityCapturePurpose {
+		capture, err := read.Session.IdentityCaptureIntent()
+		if err != nil {
+			return "", nil, err
+		}
+		if operation != "read-identity-capture-result" {
+			return "", nil, fmt.Errorf("unsupported identity capture read")
+		}
+		return "/dispatcher/" + operation, plugins.DispatchIdentityCaptureRead{Capture: capture, RunID: read.RunID}, nil
+	}
+
 	if read.Session.Purpose != "workflow" {
 		return "/dispatcher/" + operation, read, nil
 	}

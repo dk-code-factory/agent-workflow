@@ -20,6 +20,7 @@ import (
 // and one purpose-specific native result coordinate. ExpectedIdentity is the
 // actual inspect_plan result; it is compared by the controller before admission.
 type DispatchSessionIntent struct {
+	CaptureIdentity string `json:"capture_identity,omitempty"`
 	// NativeRole names an existing workspace role, independently of definition selection.
 	NativeRole       string         `json:"native_role,omitempty"`
 	Intent           DispatchIntent `json:"intent"`
@@ -49,6 +50,9 @@ func (i DispatchSessionIntent) Provenance() workflows.DispatchProvenance {
 }
 
 func (i DispatchSessionIntent) Validate(requireIdentity bool) error {
+	if i.CaptureIdentity != "" && (i.Purpose != "workflow" || i.Intent.Scope.Skill != "dk-pr-iter" || !dispatchDigest(i.CaptureIdentity)) {
+		return fmt.Errorf("invalid enclosing capture join")
+	}
 	if err := i.Intent.Validate(); err != nil {
 		return err
 	}
@@ -219,9 +223,14 @@ func (b *dispatcherBridge) handleSession(ctx context.Context, call dispatcherCal
 }
 
 func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall, enclosing bool) (json.RawMessage, error) {
+	return b.handleBoundKind(ctx, call, map[bool]string{true: "workflow", false: "session"}[enclosing])
+}
+
+func (b *dispatcherBridge) handleBoundKind(ctx context.Context, call dispatcherCall, kind string) (json.RawMessage, error) {
+	enclosing := kind == "workflow"
 	var i DispatchSessionIntent
 	var read DispatchSessionRead
-	if call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" || call.Operation == "read_workflow_result" {
+	if call.Operation == "identity_capture_result" || call.Operation == "session_result" || call.Operation == "read_gates" || call.Operation == "workflow_status" || call.Operation == "read_workflow_result" {
 		if err := decodeDispatchPayload(call.Payload, &read); err != nil {
 			return nil, err
 		}
@@ -232,7 +241,7 @@ func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall,
 	} else if err := decodeDispatchPayload(call.Payload, &i); err != nil {
 		return nil, err
 	}
-	if (i.Purpose == "workflow") != enclosing {
+	if (kind == "iter-identity" && i.Purpose != "iter-identity") || (kind != "iter-identity" && i.Purpose == "iter-identity") || (i.Purpose == "workflow") != enclosing {
 		return nil, fmt.Errorf("dispatcher enclosing and subsidiary operations differ")
 	}
 	pure := call.Operation == "inspect_plan_pure_v1" || call.Operation == "inspect_plan_reuse_v1"
@@ -370,6 +379,24 @@ func (b *dispatcherBridge) handleBound(ctx context.Context, call dispatcherCall,
 			return nil, fmt.Errorf("dispatcher workflow result binding differs")
 		}
 		if err = b.retainedSession(r.Workflow, i); err != nil {
+			return nil, err
+		}
+		if err = r.Validate(); err != nil {
+			return nil, err
+		}
+		result = r
+	case "identity_capture_result":
+		if b.ops.IdentityCaptureResult == nil {
+			return nil, fmt.Errorf("identity capture result unavailable")
+		}
+		r, err := b.ops.IdentityCaptureResult(ctx, read)
+		if err != nil {
+			return nil, err
+		}
+		if r == nil || r.PlanIdentity != i.ExpectedIdentity || r.Capture == nil || r.Capture.RunID != read.RunID {
+			return nil, fmt.Errorf("identity capture result binding differs")
+		}
+		if err = b.retainedSession(r.Capture, i); err != nil {
 			return nil, err
 		}
 		if err = r.Validate(); err != nil {

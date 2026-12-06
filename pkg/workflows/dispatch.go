@@ -77,12 +77,18 @@ func (p DispatchProvenance) Validate(skill string) error {
 		if len(p.CorrelationKey) > 128 || !utf8.ValidString(p.CorrelationKey) || strings.TrimSpace(p.CorrelationKey) == "" || strings.ContainsAny(p.CorrelationKey, "\x00\r\n") || p.AdmissionID != DispatchSessionRequestID(p.RequestID, p.CorrelationKey) {
 			return fmt.Errorf("invalid dispatcher session correlation")
 		}
-		if p.Purpose != "validation" && p.Purpose != "configuration" && p.Purpose != "clarification" {
-			return fmt.Errorf("unsupported dispatcher session purpose")
-		}
-		canonical, err := CanonicalLocalRef(p.ResultWorkflow)
-		if err != nil || canonical != p.ResultWorkflow || p.ResultJob == "" || p.ResultStep == "" {
-			return fmt.Errorf("invalid dispatcher result selection")
+		if p.Purpose == IterIdentityCapturePurpose {
+			if p.Skill != "dk-pr-iter" || p.CorrelationKey != IterIdentityCaptureCorrelation || p.NativeRole != "" || p.ResultWorkflow != "" || p.ResultJob != "" || p.ResultStep != "" {
+				return fmt.Errorf("invalid identity capture purpose")
+			}
+		} else {
+			if p.Purpose != "validation" && p.Purpose != "configuration" && p.Purpose != "clarification" {
+				return fmt.Errorf("unsupported dispatcher session purpose")
+			}
+			canonical, err := CanonicalLocalRef(p.ResultWorkflow)
+			if err != nil || canonical != p.ResultWorkflow || p.ResultJob == "" || p.ResultStep == "" {
+				return fmt.Errorf("invalid dispatcher result selection")
+			}
 		}
 	} else if p.Purpose == "workflow" {
 		if p.NativeRole != "" && (len(p.NativeRole) > 128 || !nativeRoleNamePattern.MatchString(p.NativeRole)) {

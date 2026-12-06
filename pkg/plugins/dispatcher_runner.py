@@ -170,6 +170,25 @@ class Engine:
     def inspect_entry_plan_pure_v1(self, *, entry):
         return self._call("inspect_entry_plan_pure_v1", entry)
 
+    def inspect_identity_capture_pure_v1(self, *, capture):
+        return self._call("inspect_identity_capture_pure_v1", capture)
+
+    def inspect_identity_capture(self, *, capture):
+        return self._call("inspect_identity_capture", capture)
+
+    def lookup_identity_capture(self, *, capture):
+        return self._call("lookup_identity_capture", capture)
+
+    def start_identity_capture(self, *, capture):
+        return self._call("start_identity_capture", capture)
+
+    def read_identity_capture_result(self, *, capture, run_id):
+        result = self._call("read_identity_capture_result", {"capture": capture, "run_id": run_id})
+        encoded = json.dumps({"kind":"result", "result":result}, separators=(",", ":"), allow_nan=False)
+        if len(encoded.encode()) > LIMIT:
+            raise RuntimeError("oversized identity capture result")
+        return result
+
     def inspect_workflow_reuse_v1(self, *, workflow):
         return self._call("inspect_workflow_reuse_v1", workflow)
 

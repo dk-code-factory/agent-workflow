@@ -10,6 +10,8 @@ import (
 // admission key is the original request, never a subsidiary correlation or a
 // caller-selected native result. Both plan comparisons are required for start.
 type DispatchWorkflowIntent struct {
+	// CaptureIdentity is the actual subsidiary plan identity, not a source inventory digest.
+	CaptureIdentity      string         `json:"capture_identity,omitempty"`
 	NativeRole           string         `json:"native_role,omitempty"`
 	Intent               DispatchIntent `json:"intent"`
 	ExpectedIdentity     string         `json:"expected_identity,omitempty"`
@@ -19,7 +21,7 @@ type DispatchWorkflowIntent struct {
 // BoundIntent uses the shared capture/admission machinery without exposing its
 // internal workflow purpose or permitting caller-supplied result coordinates.
 func (i DispatchWorkflowIntent) BoundIntent() DispatchSessionIntent {
-	return DispatchSessionIntent{NativeRole: i.NativeRole, Intent: i.Intent, Purpose: "workflow", ExpectedIdentity: i.ExpectedIdentity, ExpectedPureIdentity: i.ExpectedPureIdentity}
+	return DispatchSessionIntent{CaptureIdentity: i.CaptureIdentity, NativeRole: i.NativeRole, Intent: i.Intent, Purpose: "workflow", ExpectedIdentity: i.ExpectedIdentity, ExpectedPureIdentity: i.ExpectedPureIdentity}
 }
 
 // WorkflowIntent is valid only for the internal enclosing-workflow binding.
@@ -27,7 +29,7 @@ func (i DispatchSessionIntent) WorkflowIntent() (DispatchWorkflowIntent, error) 
 	if i.Purpose != "workflow" || i.CorrelationKey != "" || i.ResultWorkflow != "" || i.ResultJob != "" || i.ResultStep != "" {
 		return DispatchWorkflowIntent{}, fmt.Errorf("enclosing workflow binding required")
 	}
-	return DispatchWorkflowIntent{NativeRole: i.NativeRole, Intent: i.Intent, ExpectedIdentity: i.ExpectedIdentity, ExpectedPureIdentity: i.ExpectedPureIdentity}, nil
+	return DispatchWorkflowIntent{CaptureIdentity: i.CaptureIdentity, NativeRole: i.NativeRole, Intent: i.Intent, ExpectedIdentity: i.ExpectedIdentity, ExpectedPureIdentity: i.ExpectedPureIdentity}, nil
 }
 
 type DispatchWorkflowRead struct {
@@ -69,7 +71,7 @@ func (i *DispatchWorkflowIntent) UnmarshalJSON(raw []byte) error {
 	if err := decodeDispatchPayload(raw, &value); err != nil {
 		return err
 	}
-	if err := workflowFields(raw, "native_role", "intent", "expected_identity", "expected_pure_identity"); err != nil {
+	if err := workflowFields(raw, "capture_identity", "native_role", "intent", "expected_identity", "expected_pure_identity"); err != nil {
 		return err
 	}
 	var fields map[string]json.RawMessage
