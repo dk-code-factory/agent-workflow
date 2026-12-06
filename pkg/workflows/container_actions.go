@@ -474,6 +474,16 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 		cancelContainerRevalidation(ctx)
 		return containerResponse{}, fmt.Errorf("structured helper hooks require current execution ownership")
 	}
+	scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope)
+	sharedEndpoint := scope != nil && credit == nil
+	// A validated revalidation credit selects an independent endpoint even
+	// within a shared job. Only an actually reused endpoint needs this proof;
+	// a new endpoint verifies metadata during construction below.
+	if phase == "validate_checkpoint" && sharedEndpoint {
+		if err := e.validateContainerRecoveryRequestWithDeadline(ctx, ac, input, bindings, result, step.CallerDeadline != ""); err != nil {
+			return containerResponse{}, err
+		}
+	}
 	if err := e.checkEffectAdmission(ctx, f.id); err != nil {
 		if credit != nil {
 			credit.permit.cancel()
@@ -530,7 +540,7 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 	// in the request; current fencing and cleanup use the active runtime owner.
 	ctx = invocationContext(ctx, e.Store, &Attempt{ID: "helper-" + phase + "-" + runtimeexec.NewID()})
 	var service *taskStateService
-	if scope, _ := ctx.Value(jobContainerKey{}).(*jobContainerScope); scope != nil && credit == nil {
+	if sharedEndpoint {
 		if err = scope.ensureTaskState(ctx); err != nil {
 			return containerResponse{}, err
 		}
@@ -554,10 +564,10 @@ func (e *Executor) containerHook(ctx context.Context, step Step, p *ContainerImp
 			}
 		}()
 	}
-	// Standalone checkpoint hooks have just verified current metadata while
+	// Independent checkpoint hooks have just verified current metadata while
 	// constructing this endpoint. Size the future recovery envelope from those
 	// exact scalars, before creating a capability or launching a container.
-	if phase == "validate_checkpoint" && ctx.Value(jobContainerKey{}) == nil {
+	if phase == "validate_checkpoint" && !sharedEndpoint {
 		group := ""
 		if service != nil {
 			group = service.group

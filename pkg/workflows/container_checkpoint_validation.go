@@ -17,13 +17,6 @@ type containerCheckpointValidator struct {
 }
 
 func (v *containerCheckpointValidator) validate(ctx context.Context, r ActionAttempt) error {
-	// An existing shared endpoint does not perform a new metadata proof. Keep
-	// the independent recovery proof on that path, including its size check.
-	if ctx.Value(jobContainerKey{}) != nil {
-		if err := v.executor.validateContainerRecoveryRequestWithDeadline(ctx, r.Context, r.Input, r.Bindings, r.Result, v.step.CallerDeadline != ""); err != nil {
-			return err
-		}
-	}
 	response, err := v.executor.containerHook(ctx, v.step, v.implementation, r.Context, "validate_checkpoint", r.Input, r.Bindings, r.Result)
 	if err != nil {
 		return err

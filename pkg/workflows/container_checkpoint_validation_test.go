@@ -189,8 +189,12 @@ func TestContainerCheckpointFreshMetadataProofCounts(t *testing.T) {
 				t.Fatal("bindings", err)
 			}
 			probe.count = 0
-			if err = e.validateContainerRecoveryRequest(ctx, ac, r.Input, r.Bindings, r.Result); err != nil {
-				t.Fatal(err)
+			// Shared checkpoint hooks now own their independent recovery check.
+			// Standalone legacy callers still perform the separate check.
+			if !shared {
+				if err = e.validateContainerRecoveryRequest(ctx, ac, r.Input, r.Bindings, r.Result); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err = e.containerHook(ctx, step, p, ac, "validate_checkpoint", r.Input, r.Bindings, r.Result); err != nil {
 				t.Fatal("legacy", err)
