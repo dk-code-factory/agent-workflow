@@ -123,6 +123,9 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 		byRun[gate.RunID] = append(byRun[gate.RunID], gate)
 	}
 	found := false
+	var restoredGates map[string]bool
+	restored := false
+	foundRestored := false
 	seen := map[string]bool{}
 	var visit func(string) (bool, error)
 	visit = func(id string) (bool, error) {
@@ -146,7 +149,24 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 		case RunStatusNeedsAttention:
 			// Older ordered wrappers escalated a safe descendant cancellation. Only
 			// structural proof below can recover those observations; leaf errors cannot.
-			if run.FailureClass != "owner_loss" && run.FailureClass != "iteration_blocked" {
+			if run.FailureClass == "restore_uncertainty" && req.RetryUncertain {
+				proof, ok := journal.(interface {
+					pendingInputRetryContinuation(context.Context, string) (map[string]bool, error)
+				})
+				if !ok {
+					return false, nil
+				}
+				if !restored {
+					restoredGates, err = proof.pendingInputRetryContinuation(ctx, origin)
+					if err != nil {
+						return false, err
+					}
+					restored = true
+				}
+				if len(restoredGates) == 0 {
+					return false, nil
+				}
+			} else if run.FailureClass != "owner_loss" && run.FailureClass != "iteration_blocked" {
 				return false, nil
 			}
 		default:
@@ -163,6 +183,43 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 			steps[jobID] = map[string]Step{}
 			for _, step := range FlattenSteps(definition.Steps) {
 				steps[jobID][step.ID] = step
+			}
+		}
+		if run.FailureClass == "restore_uncertainty" {
+			// Reusing this physical child must not turn an acknowledged restore
+			// into replay of an unfinished ordinary effect, including one whose
+			// enclosing job checkpoint was never committed.
+			attempts, err := lifecycleAttempts(ctx, e.Store, run.ID)
+			if err != nil {
+				return false, err
+			}
+			type attemptKey struct {
+				job, step string
+				iteration int
+			}
+			latest := map[attemptKey]Attempt{}
+			for _, a := range attempts {
+				if a.RunID != run.ID {
+					continue
+				}
+				key := attemptKey{a.JobID, a.StepID, a.Iteration}
+				if prior, ok := latest[key]; !ok || a.Number >= prior.Number {
+					latest[key] = a
+				}
+			}
+			for _, a := range latest {
+				if (a.Status == RunStatusSucceeded || a.Status == RunStatusSkipped) && !a.FinishedAt.IsZero() {
+					continue
+				}
+				definition, declared := workflow.Jobs[a.JobID]
+				if declared && definition.Uses != "" && a.Phase == "orchestration" {
+					continue
+				}
+				step, declared := steps[a.JobID][a.StepID]
+				gate, exists := correlated[gateKey{run.ID, a.JobID, a.StepID, a.Iteration}]
+				if !declared || step.Uses != "input/wait" || !exists || !restoredGates[gate.ID] || a.Status != RunStatusWaiting {
+					return false, nil
+				}
 			}
 		}
 		// A process may stop after the gate transaction and before publishing
@@ -237,6 +294,7 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 					return false, nil
 				}
 				found = true
+				foundRestored = foundRestored || restoredGates[gate.ID]
 			}
 		}
 		// Descendant admission is durable before the wrapper job result. Follow
@@ -402,13 +460,14 @@ func (e *Executor) inputSuspension(ctx context.Context, child *Run, runErr error
 						return false, nil
 					}
 					found = true
+					foundRestored = foundRestored || restoredGates[gate.ID]
 				}
 			}
 		}
 		return true, nil
 	}
 	safe, err := visit(child.ID)
-	if err != nil || !safe || !found {
+	if err != nil || !safe || !found || restored && !foundRestored {
 		return false, err
 	}
 

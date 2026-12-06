@@ -42,6 +42,7 @@ type ExternalInputObservation struct {
 // ExternalInputGate retains the immutable request and its complete lifecycle.
 // RunID identifies the physical child; OriginID is the controller handle.
 type ExternalInputGate struct {
+	retryAck    *pendingInputRetry
 	ID          string                     `json:"gate_id"`
 	OriginID    string                     `json:"origin_run_id"`
 	RunID       string                     `json:"run_id"`
@@ -109,11 +110,14 @@ func inputFingerprint(g ExternalInputGate) string {
 	return actionHash([]any{g.ID, g.OriginID, g.RunID, g.JobID, g.StepID, g.Iteration, g.EvidenceID, g.Prompt, g.Payload})
 }
 func inputObservation(g *ExternalInputGate, state string, generation int64) {
+	if state == "canceled" || state == "replaced" {
+		g.retryAck = nil
+	}
 	g.State = state
 	g.History = append(g.History, ExternalInputObservation{state, time.Now().UTC(), generation})
 }
 func writeInput(ctx context.Context, tx *sql.Tx, g ExternalInputGate) error {
-	b, err := json.Marshal(g)
+	b, err := marshalInputGate(g)
 	if err != nil {
 		return err
 	}
@@ -131,7 +135,7 @@ func loadInput(ctx context.Context, tx *sql.Tx, id string) (g ExternalInputGate,
 	var b []byte
 	err = tx.QueryRowContext(ctx, "SELECT record FROM input_gates WHERE id=?", id).Scan(&b)
 	if err == nil {
-		err = decodeJSONWithNumbers(b, &g)
+		err = decodeInputGate(b, &g)
 	}
 	if err == nil && g.Fingerprint != inputFingerprint(g) {
 		err = fmt.Errorf("%w: retained input request changed", ErrActionIntegrity)
@@ -153,6 +157,7 @@ func (s *SQLiteStore) InputControl(ctx context.Context, origin string) (c Extern
 	return
 }
 func (s *SQLiteStore) EnsureInputGate(ctx context.Context, g ExternalInputGate) (ExternalInputGate, error) {
+	g.retryAck = nil // A new/copied request cannot supply retained authority.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return g, err
@@ -197,7 +202,7 @@ func (s *SQLiteStore) EnsureInputGate(ctx context.Context, g ExternalInputGate) 
 		return g, err
 	}
 	inputObservation(&g, "pending", g.Generation)
-	b, err := json.Marshal(g)
+	b, err := marshalInputGate(g)
 	if err != nil {
 		return g, err
 	}
@@ -230,7 +235,7 @@ func (s *SQLiteStore) Inputs(ctx context.Context, run string) ([]ExternalInputGa
 		if err = rows.Scan(&b); err != nil {
 			return nil, err
 		}
-		if err = decodeJSONWithNumbers(b, &g); err != nil {
+		if err = decodeInputGate(b, &g); err != nil {
 			return nil, err
 		}
 		if g.Fingerprint != inputFingerprint(g) {
@@ -314,6 +319,11 @@ func (s *SQLiteStore) ConsumeInput(ctx context.Context, id string) (ExternalInpu
 	var generation int64
 	if err = tx.QueryRowContext(ctx, "SELECT generation FROM runs WHERE id=?", g.OriginID).Scan(&generation); err != nil {
 		return g, err
+	}
+	// The admission receipt has served its one continuation once this exact
+	// answer is consumed. An unused pending grant remains private and intact.
+	if g.retryAck != nil && g.retryAck.UsedGeneration != 0 {
+		g.retryAck = nil
 	}
 	inputObservation(&g, "consumed", generation)
 	if err = writeInput(ctx, tx, g); err != nil {
