@@ -307,6 +307,9 @@ func (e *Executor) configureContainerActions(all map[string]*Workflow) error {
 					return v.Bindings, nil
 				}
 				a.handler = func(ctx context.Context, ac ActionContext, input json.RawMessage) (ActionValue, error) {
+					if err := e.prepareClosedNativeContinuation(ctx, helper, ac, input); err != nil {
+						return ActionValue{}, err
+					}
 					v, err := call(ctx, ac, "execute", input, nil, ActionValue{})
 					return v.Result, err
 				}

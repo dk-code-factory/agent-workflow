@@ -406,14 +406,20 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 				owner.HandlerTimeout = bound
 				handlers := []Step{blocker, fixtureAgent("hook_downstream", "hook_downstream")}
 				if hook == "onError" {
-					owner.OnError = append([]Step{fixtureAgent("replacement", "replacement")}, handlers...)
+					// Successful replacement ordering has independent coverage. Keep
+					// this unchanged deadline focused on reaching the actual blocker.
+					owner.OnError = handlers
 				} else {
 					owner.Finally = handlers
 				}
 				source := nativeWorkflowSource(t, &Workflow{Jobs: map[string]Job{"task": {Steps: []Step{owner, fixtureAgent("downstream", "downstream")}}}})
 				blocked, hookDownstream, downstream := false, false, false
+				var calls, phases []string
+				var started time.Time
 				blockerErrors := make(chan error, 1)
 				e, _ := durableExecutor(t, source, agentFunc(func(ctx context.Context, r AgentRequest) (map[string]any, error) {
+					calls = append(calls, r.AgentID)
+					phases = append(phases, fmt.Sprintf("%s entered +%s", r.AgentID, time.Since(started)))
 					switch r.AgentID {
 					case "primary":
 						if hook == "onError" {
@@ -422,6 +428,7 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 					case "blocker":
 						blocked = true
 						<-ctx.Done()
+						phases = append(phases, fmt.Sprintf("blocker canceled +%s: %v", time.Since(started), ctx.Err()))
 						blockerErrors <- ctx.Err()
 						return nil, ctx.Err()
 					case "hook_downstream":
@@ -433,9 +440,18 @@ func TestLifecycleDeadlineCannotBeContinued(t *testing.T) {
 				}))
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
+				started = time.Now()
 				run, err := nativeTestExecutor(t, e).Run(ctx, RunRequest{Ref: "workflows/main.yml"})
+				t.Logf("handler deadline phases=%v total=%s caller=%v", phases, time.Since(started), ctx.Err())
 				if err == nil || !blocked || hookDownstream || downstream || ctx.Err() != nil || run.Jobs["task"].Steps["work"].Status == RunStatusSucceeded {
 					t.Fatalf("continued handler deadline: blocked=%v hookDownstream=%v downstream=%v run=%+v err=%v", blocked, hookDownstream, downstream, run, err)
+				}
+				want := []string{"primary", "blocker"}
+				if nesting != "direct" {
+					want = []string{"primary", "nested", "blocker"}
+				}
+				if !reflect.DeepEqual(calls, want) {
+					t.Fatalf("deadline callback order=%v want=%v", calls, want)
 				}
 				select {
 				case blockerErr := <-blockerErrors:

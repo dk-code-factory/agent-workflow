@@ -359,6 +359,12 @@ func (e *Executor) settleAgentTask(ctx context.Context, ec expressionContext, li
 // Reopen only a known original session after owned work and tool effects have
 // settled. This changes no grants, state owner, definition, or remaining turns.
 func (m *WorkerManager) reopenAgentTask(ctx context.Context, run, id, role string) error {
+	return m.reopenAgentTaskChecked(ctx, run, id, role, nil)
+}
+
+// expected is a request-local fence checked in the same transaction as reopening.
+// Ordinary native delivery retains the existing reopen guards without a hook.
+func (m *WorkerManager) reopenAgentTaskChecked(ctx context.Context, run, id, role string, expected func(*sql.Tx) error) error {
 	m.mu.Lock()
 	done := m.done[id]
 	m.mu.Unlock()
@@ -425,6 +431,9 @@ func (m *WorkerManager) reopenAgentTask(ctx context.Context, run, id, role strin
 		return err
 	}
 	if worker.Status != "closed" && worker.Status != RunStatusNeedsAttention {
+		if expected != nil {
+			return fmt.Errorf("%w: original session status changed", ErrActionIntegrity)
+		}
 		return nil
 	}
 	var pending int
@@ -436,6 +445,11 @@ func (m *WorkerManager) reopenAgentTask(ctx context.Context, run, id, role strin
 	}
 	if worker.Remaining <= 0 {
 		return fmt.Errorf("agent turn allowance exhausted")
+	}
+	if expected != nil {
+		if err = expected(tx); err != nil {
+			return err
+		}
 	}
 	worker.Status = "idle"
 	if worker.SessionOwnerID == "" {

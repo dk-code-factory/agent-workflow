@@ -174,11 +174,16 @@ func (b *nativeContinuationBoundary) RunContainerAction(ctx context.Context, req
 
 func nativeContinuationFixture(t *testing.T, inspect func(context.Context, *taskStateService, ActionContext) error, children ...string) (*Executor, *SQLiteStore, *nativeContinuationBoundary, RunRequest) {
 	t.Helper()
+	return nativeContinuationFixtureOwned(t, inspect, nil, children...)
+}
+
+func nativeContinuationFixtureOwned(t *testing.T, inspect func(context.Context, *taskStateService, ActionContext) error, owner func(context.CancelFunc, <-chan struct{}), children ...string) (*Executor, *SQLiteStore, *nativeContinuationBoundary, RunRequest) {
+	t.Helper()
 	child := nativeContinuationChild
 	if len(children) == 1 {
 		child = children[0]
 	}
-	e, store, engine, _, req := nativeDependencyFixture(t, nativeContinuationParent, func(context.Context, *taskStateService, ActionContext) error { return nil }, "name: reviewer\ndescription: Review\ninstructions: Inspect captured assignment\nmodel: captured\n")
+	e, store, engine, _, req := nativeDependencyFixtureOwned(t, nativeContinuationParent, func(context.Context, *taskStateService, ActionContext) error { return nil }, owner, "name: reviewer\ndescription: Review\ninstructions: Inspect captured assignment\nmodel: captured\n")
 	// This is the actual parent's reusable source, package and admitted closure.
 	// Only low-level provider replies and the container boundary are scripted.
 	recaptureEnvelopeFixture(t, &req, engine, func(record *NativePlanRecord) {
