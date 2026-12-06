@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -232,10 +233,14 @@ func TestDispatcherWorkflowReadFreshAfterExecutionExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitDispatcherSessionStatus(t, client, root.RunID, workflows.RunStatusSucceeded)
+	read := plugins.DispatchWorkflowRead{Workflow: workflow, RunID: root.RunID}
+	var before workflows.DispatchWorkflowResult
+	if err = client.callDispatcherWorkflowRead(ctx, "/dispatcher/read-workflow-result", read, &before, workflow.Intent.Scope); err != nil || !before.Terminal || !before.Succeeded {
+		t.Fatal("completed result before expiry", before, err)
+	}
 	<-ctx.Done()
 	fresh, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	read := plugins.DispatchWorkflowRead{Workflow: workflow, RunID: root.RunID}
 	var found struct {
 		Found    bool                          `json:"found"`
 		Retained *workflows.DispatchProjection `json:"retained"`
@@ -248,7 +253,7 @@ func TestDispatcherWorkflowReadFreshAfterExecutionExpiry(t *testing.T) {
 		t.Fatal("fresh completed status", status, err)
 	}
 	var result workflows.DispatchWorkflowResult
-	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/read-workflow-result", read, &result, workflow.Intent.Scope); err != nil || !result.Terminal || !result.Succeeded || !result.Ready {
+	if err = client.callDispatcherWorkflowRead(fresh, "/dispatcher/read-workflow-result", read, &result, workflow.Intent.Scope); err != nil || !reflect.DeepEqual(result, before) {
 		t.Fatal("fresh completed result", result, err)
 	}
 }
