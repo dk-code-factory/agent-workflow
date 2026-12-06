@@ -1,11 +1,13 @@
 package clirunner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"sort"
 
 	"github.com/dk-code-factory/agent-workflow/internal/buildinfo"
@@ -88,21 +90,43 @@ type planCaptureRecord struct {
 func capturePlan(ctx context.Context, request PlanAdmissionRequest) (*capturedPlan, error) {
 	// Inspection validates all identities/classification before a private record
 	// can exist. It always uses this engine's actual build metadata.
-	report := InspectPlan(ctx, request)
+	inspection := inspectPlanOwned(ctx, request, buildinfo.Metadata(), false, nil)
+	report := inspection.report
 	if !report.Bound {
 		if report.interruption != nil {
 			return nil, report.interruption
 		}
 		return nil, fmt.Errorf("plan_unadmitted")
 	}
-	sources, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sources := inspection.capture
+	if sources == nil || !reflect.DeepEqual(report.Build, buildinfo.Metadata()) {
+		return nil, fmt.Errorf("invalid_plan_capture")
+	}
+	record := sources.Record()
+	// The inspector owns these bytes. Reentrant contexts or caller aliases
+	// cannot pair its report with a subsequently changed request.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	selection, err := workflows.CaptureNativePlan(ctx, nil, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
 	if err != nil {
 		if contextfailure.InterruptionOnly(err) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("invalid_plan_capture")
 	}
-	record := sources.Record()
+	if len(request.Sources) != len(record.Sources) || !reflect.DeepEqual(selection.Selection(), record.Selection) {
+		return nil, fmt.Errorf("invalid_plan_capture")
+	}
+	for i, source := range request.Sources {
+		expected := record.Sources[i]
+		if source.Classification != expected.Classification || source.Input.Path != expected.Input.Path || source.Input.Mode != expected.Input.Mode || !bytes.Equal(source.Input.Data, expected.Input.Data) {
+			return nil, fmt.Errorf("invalid_plan_capture")
+		}
+	}
 	request.Sources, request.Inputs, request.Skills, request.Envelope = record.Sources, record.Selection.Inputs, record.Selection.Skills, record.Selection.Envelope
 	capture := &capturedPlan{request: request, sources: sources, identity: report.Identity, build: maps.Clone(report.Build)}
 	if _, err := capture.executionConfig(); err != nil {

@@ -164,7 +164,24 @@ func inspectPlanSelection(ctx context.Context, request PlanAdmissionRequest, bui
 	return inspectPlanSelectionComponent(ctx, request, build, runtimeOnly, nil)
 }
 
+// ownedPlanInspection is local to one synchronous inspection. Public reports
+// never retain the classified source buffers.
+type ownedPlanInspection struct {
+	report  PlanAdmissionReport
+	capture *workflows.NativePlanCapture
+}
+
 func inspectPlanSelectionComponent(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool, component *workflows.NativeComponentSelection) PlanAdmissionReport {
+	return inspectPlanOwned(ctx, request, build, runtimeOnly, component).report
+}
+
+func inspectPlanOwned(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool, component *workflows.NativeComponentSelection) ownedPlanInspection {
+	var capture *workflows.NativePlanCapture
+	report := inspectPlanSelectionInto(ctx, request, build, runtimeOnly, component, &capture)
+	return ownedPlanInspection{report: report, capture: capture}
+}
+
+func inspectPlanSelectionInto(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool, component *workflows.NativeComponentSelection, owned **workflows.NativePlanCapture) PlanAdmissionReport {
 	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: planPolicyRevision, EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
 	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
 		report.EngineIdentity = "verified_from_build_metadata"
@@ -437,6 +454,9 @@ func inspectPlanSelectionComponent(ctx context.Context, request PlanAdmissionReq
 		if report.Identity == "" {
 			return fail("invalid_plan_identity")
 		}
+	}
+	if report.Bound && !runtimeOnly && component == nil {
+		*owned = capture
 	}
 	return report
 }
