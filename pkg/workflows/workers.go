@@ -475,6 +475,11 @@ func (m *WorkerManager) Spawn(ctx context.Context, spec WorkerSpec) (Worker, err
 	if err = checkEffectAdmission(ctx, tx, spec.RunID); err != nil {
 		return Worker{}, err
 	}
+	if spec.ParentID != "" {
+		if err = checkNativeHandleWorkerAdmission(ctx, tx, spec.ParentID); err != nil {
+			return Worker{}, err
+		}
+	}
 	var currentGeneration int64
 	var currentStatus string
 	var currentOwner string
@@ -685,6 +690,9 @@ func (m *WorkerManager) sendTask(ctx context.Context, run, id, requestID string,
 		return WorkerMessage{}, err
 	}
 	if err = decodeJSONWithNumbers(workerRecord, &w); err != nil {
+		return WorkerMessage{}, err
+	}
+	if err = checkNativeHandleWorkerAdmission(ctx, tx, id); err != nil {
 		return WorkerMessage{}, err
 	}
 	if err = w.validateSkillContinuation(); err != nil {
@@ -971,6 +979,10 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 			return
 		}
 		if err = checkEffectAdmission(ctx, tx, w.RunID); err != nil {
+			tx.Rollback()
+			return
+		}
+		if err = checkNativeHandleWorkerAdmission(ctx, tx, w.ID); err != nil {
 			tx.Rollback()
 			return
 		}
@@ -1492,6 +1504,9 @@ func (m *WorkerManager) Resume(ctx context.Context, run, id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = checkNativeHandleWorkerAdmission(ctx, tx, id); err != nil {
+		return err
+	}
 	var w Worker
 	var raw []byte
 	if err = tx.QueryRowContext(ctx, "SELECT record FROM workers WHERE id=? AND run_id=?", id, run).Scan(&raw); err != nil {

@@ -820,6 +820,9 @@ func (m *WorkerManager) admitManagedCodexRecovery(ctx context.Context, w Worker)
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err = checkNativeHandleWorkerAdmission(ctx, tx, w.ID); err != nil {
+		return nil, err
+	}
 	var raw []byte
 	if err = tx.QueryRowContext(ctx, `SELECT record FROM workers WHERE id=? AND status=?`, w.ID, RunStatusNeedsAttention).Scan(&raw); err != nil {
 		return nil, err

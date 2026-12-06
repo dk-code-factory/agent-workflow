@@ -9,7 +9,7 @@ import (
 	"github.com/dk-code-factory/agent-workflow/internal/ownership"
 )
 
-const schemaVersion = 14
+const schemaVersion = 15
 
 const schemaV1 = `
 CREATE TABLE runs(id TEXT PRIMARY KEY,status TEXT NOT NULL,record BLOB NOT NULL,snapshot BLOB NOT NULL,updated TEXT NOT NULL);
@@ -106,6 +106,14 @@ END;
 const schemaV14 = `
 CREATE INDEX IF NOT EXISTS usage_managed_sdk_parent ON usage_observations(CAST(json_extract(CAST(record AS TEXT),'$.managed_sdk_attempt.original_admission.task.parent_id') AS TEXT)) WHERE observation_key IN ('managed-sdk-attempt','codex-managed-admission');
 CREATE INDEX IF NOT EXISTS usage_managed_codex_parent ON usage_observations(CAST(json_extract(CAST(record AS TEXT),'$.managed_codex_admission.admission.task.parent_id') AS TEXT)) WHERE observation_key IN ('managed-sdk-attempt','codex-managed-admission');
+`
+
+// These fences are immutable admission barriers, not successful cleanup receipts.
+// Recovery must audit the actual messages and invocation cleanup again.
+const schemaV15 = `
+CREATE TABLE IF NOT EXISTS native_handle_scopes(id TEXT PRIMARY KEY,root_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,record BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS native_handle_jobs(run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,job_id TEXT NOT NULL,scope_id TEXT NOT NULL REFERENCES native_handle_scopes(id) ON DELETE CASCADE,PRIMARY KEY(run_id,job_id));
+CREATE TABLE IF NOT EXISTS native_handle_workers(worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,scope_id TEXT NOT NULL REFERENCES native_handle_scopes(id) ON DELETE CASCADE);
 `
 
 const schemaV10InputIndexes = `
@@ -209,7 +217,7 @@ func (s *SQLiteStore) Migrate(ctx context.Context, owner *ownership.Lock) error 
 		}
 		return s.CleanupHelperStaging(ctx, owner)
 	}
-	migrations := []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14}
+	migrations := []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15}
 	for next := version + 1; next <= schemaVersion; next++ {
 		if _, err = tx.ExecContext(ctx, migrations[next-1]); err != nil {
 			return fmt.Errorf("schema migration %d: %w", next, err)

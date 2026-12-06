@@ -239,6 +239,11 @@ func (s *SQLiteStore) Admit(ctx context.Context, r *Run, snap Snapshot) error {
 	if err = checkEffectAdmission(ctx, tx, originID(r, snap)); err != nil {
 		return err
 	}
+	if edge := snap.ReusableInvocation; edge != nil {
+		if err = checkNativeHandleJobAdmission(ctx, tx, edge.ParentRunID, edge.JobID); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,status,record,snapshot,updated,origin_id,generation,owner,admitted) VALUES(?,?,?,?,?,?,?,?,?)", r.ID, r.Status, b, p, time.Now().UTC().Format(time.RFC3339Nano), originID(r, snap), r.Generation, r.Owner, time.Now().UTC().UnixNano()); err != nil {
 		return err
 	}
@@ -493,6 +498,9 @@ func (s *SQLiteStore) beginInput(ctx context.Context, run, job, step string, ite
 		return Attempt{}, false, err
 	}
 	a := Attempt{Phase: phase, InputFingerprint: fingerprint, ID: newID(), RunID: run, JobID: job, StepID: step, Iteration: iteration, Number: last.Number + 1, Status: RunStatusRunning, StartedAt: time.Now().UTC()}
+	if err = checkNativeHandleJobAdmission(ctx, tx, run, job); err != nil {
+		return Attempt{}, false, err
+	}
 	if (phase == "orchestration" || phase == "conversation") && last.Conversation != nil {
 		a.Conversation = last.Conversation
 	}
@@ -891,6 +899,11 @@ func (s *SQLiteStore) RecordAttempt(ctx context.Context, a Attempt) error {
 	defer tx.Rollback()
 	if err = checkFence(ctx, tx); err != nil {
 		return err
+	}
+	if a.AgentTask != nil {
+		if err = checkNativeHandleJobAdmission(ctx, tx, a.RunID, a.JobID); err != nil {
+			return err
+		}
 	}
 	res, err := tx.ExecContext(ctx, "UPDATE attempts SET record=? WHERE id=? AND run_id=? AND status='running'", b, a.ID, a.RunID)
 	if err != nil {

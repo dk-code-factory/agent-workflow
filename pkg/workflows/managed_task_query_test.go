@@ -225,7 +225,7 @@ func TestManagedConversationParentIndexMigration(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					assertSchema(14, 2)
+					assertSchema(schemaVersion, 2)
 					for _, a := range []Attempt{turn, parent} {
 						if _, _, err = fresh.BeginInput(ctx, run.ID, a.JobID, a.StepID, a.Iteration, true, "changed", true, ""); !errors.Is(err, ErrActionIntegrity) {
 							t.Fatal("upgraded original lost direct/parent hold", a.ID, err)
@@ -257,7 +257,7 @@ func TestManagedConversationParentIndexMigration(t *testing.T) {
 				if err = fresh.db.QueryRow(`SELECT record FROM usage_observations WHERE invocation_id=? AND observation_key=?`, turn.ID, key).Scan(&after); err != nil || string(before) != string(after) {
 					t.Fatal("migration rewrote original marker", err)
 				}
-				backup, err := openBackupSource(ctx, filepath.Join(fresh.Dir, "state.pre-v14.db"))
+				backup, err := openBackupSource(ctx, filepath.Join(fresh.Dir, fmt.Sprintf("state.pre-v%d.db", schemaVersion)))
 				if err != nil {
 					t.Fatal(err)
 				}
