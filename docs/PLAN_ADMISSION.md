@@ -605,6 +605,23 @@ These deterministic checks establish scoped handle closure with a scripted
 session backend. They do not qualify live providers, actual container mounts,
 the public issue procedure, or permission to dispose application evidence.
 
+## Dispatcher startup observation
+
+Before recovery, the controller checks retained dispatcher admissions without
+executing or resuming work. One startup observation verifies each native family
+once under the installed policy, including the existing captured source and
+current engine checks. It detaches only the run identity and package, request
+and hash projection before verifier callbacks can retain mutable graphs. Every
+member still receives its original dispatcher projection, package asset and
+workspace checks. Ordinary families retain complete `Load` validation.
+
+The detached projection is limited to 4096 members and 64 MiB per family;
+exceeding either limit refuses startup. A final fresh query compares complete
+membership and exact record/snapshot hashes, generation, owner and origin for
+all rows, rejecting changes during the observation. No verified view survives
+this call or grants execution authority. Later recovery and resume keep their
+independent admission and owner fences.
+
 ## Authenticated retained source closure
 
 Each identity read loads every distinct original-action, active-owner and root

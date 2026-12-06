@@ -11,27 +11,11 @@ import (
 )
 
 func (s *Server) validateDispatcherAdmissions(ctx context.Context) error {
-	runs, err := s.Store.List(ctx)
-	if err != nil {
-		return err
+	var workspace string
+	if s.Executor != nil {
+		workspace = plugins.DispatchScope{Workspace: filepath.Clean(s.Executor.WorkspaceDir)}.Provenance().WorkspaceDigest
 	}
-	for _, run := range runs {
-		_, snap, err := s.Store.Load(ctx, run.ID)
-		if err != nil {
-			return err
-		}
-		_, sealed := snap.Hashes[workflows.DispatchSnapshotHashKey]
-		if sealed || snap.Package != nil && snap.Package.Dispatch != nil {
-			p, err := s.Store.DispatchRun(ctx, run.ID)
-			if err != nil {
-				return err
-			}
-			if s.Executor == nil || p.Provenance.WorkspaceDigest != (plugins.DispatchScope{Workspace: filepath.Clean(s.Executor.WorkspaceDir)}).Provenance().WorkspaceDigest {
-				return fmt.Errorf("retained dispatcher workspace differs")
-			}
-		}
-	}
-	return nil
+	return s.Store.CheckDispatcherAdmissionRecovery(ctx, workspace)
 }
 
 // prepareDispatcher independently captures sources at the controller boundary.
