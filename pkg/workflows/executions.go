@@ -127,6 +127,12 @@ func (s *SQLiteStore) queueResume(ctx context.Context, id, requestID string, ret
 		}
 		return &run, tx.Commit()
 	}
+	if automatic && !retry {
+		retry, err = consumePendingInputRetry(ctx, tx, run)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if run.FailureClass == "restore_uncertainty" && !retry {
 		return retryRequired("restored effects require explicit retry_uncertain acknowledgement")
 	}
@@ -159,6 +165,11 @@ AND length(json_extract(CAST(m.record AS TEXT),'$.failure_acknowledgement.reques
 		return nil, err
 	}
 	if pending > 0 {
+		if !automatic && retry && run.FailureClass == "restore_uncertainty" {
+			if err = grantPendingInputRetry(ctx, tx, run); err != nil {
+				return nil, err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, "UPDATE input_controls SET paused=0 WHERE run_id=?", id); err != nil {
 			return nil, err
 		}
@@ -180,6 +191,11 @@ AND length(json_extract(CAST(m.record AS TEXT),'$.failure_acknowledgement.reques
 			return nil, err
 		}
 		return &run, tx.Commit()
+	}
+	if !automatic && retry {
+		if _, err = consumePendingInputRetry(ctx, tx, run); err != nil {
+			return nil, err
+		}
 	}
 	if maxQueued > 0 {
 		var queued int
