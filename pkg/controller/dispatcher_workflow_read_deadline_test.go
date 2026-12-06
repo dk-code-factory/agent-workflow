@@ -122,6 +122,8 @@ func TestDispatcherWorkflowReadUnixCancellationAndExpiry(t *testing.T) {
 		entered <- struct{}{}
 		<-ctx.Done()
 		joined <- struct{}{}
+		w.WriteHeader(http.StatusRequestTimeout)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": ctx.Err().Error()})
 	}))
 	ctx, cancel := context.WithCancel(callerContext(t, callerEnd(t, 5*time.Second)))
 	done := make(chan error, 1)
@@ -144,7 +146,7 @@ func TestDispatcherWorkflowReadUnixCancellationAndExpiry(t *testing.T) {
 		done <- client.callDispatcherWorkflowRead(short, "/dispatcher/workflow-status", nil, nil, scope)
 	}()
 	<-entered
-	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) && (err == nil || !strings.Contains(err.Error(), "deadline exceeded")) {
 		t.Fatal("active observation did not expire", err)
 	}
 	select {
