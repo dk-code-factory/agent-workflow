@@ -101,7 +101,12 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			if payloadErr != nil {
 				return nil, payloadErr
 			}
-			if err = client.Call(ctx, "POST", endpoint, payload, &result); err != nil {
+			if i.Purpose == "workflow" {
+				err = client.callDispatcherWorkflowRead(ctx, endpoint, payload, &result, i.Intent.Scope)
+			} else {
+				err = client.Call(ctx, "POST", endpoint, payload, &result)
+			}
+			if err != nil {
 				return nil, err
 			}
 			if !result.Found {
@@ -230,7 +235,7 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 					return nil, err
 				}
 				var result workflows.DispatchWorkflowStatus
-				err = client.Call(ctx, "POST", endpoint, payload, &result)
+				err = client.callDispatcherWorkflowRead(ctx, endpoint, payload, &result, read.Session.Intent.Scope)
 				return &result, err
 			}
 			if err != nil {
@@ -293,7 +298,7 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 					return nil, err
 				}
 				var result workflows.DispatchWorkflowResult
-				err = client.Call(ctx, "POST", endpoint, payload, &result)
+				err = client.callDispatcherWorkflowRead(ctx, endpoint, payload, &result, read.Session.Intent.Scope)
 				return &result, err
 			}
 			if err != nil {
