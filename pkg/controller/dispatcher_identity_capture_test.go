@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -351,9 +352,7 @@ jobs:
 	}
 	installed := filepath.Join(dist, "identity-capture-fixture/plugins/identity-capture-fixture")
 	derived := filepath.Join(t.TempDir(), "identity-only")
-	if err = os.CopyFS(derived, os.DirFS(installed)); err != nil {
-		t.Fatal(err)
-	}
+	copyIdentityCaptureFixture(t, installed, derived)
 	d, err = plugins.ReadDescriptor(derived)
 	if err != nil {
 		t.Fatal(err)
@@ -380,6 +379,77 @@ jobs:
 	capture := plugins.DispatchIdentityCaptureIntent{Intent: plugins.DispatchIntent{Scope: scope, DerivedRoot: derived, DerivedDigest: identity.Digest(), Inputs: map[string]any{"request": "requests/original.json"}}}
 	root := plugins.DispatchWorkflowIntent{Intent: plugins.DispatchIntent{Scope: scope, DerivedRoot: installed, DerivedDigest: original.Digest(), Inputs: map[string]any{"request": "requests/routed-narrowed.json"}}}
 	return capture, root
+}
+
+// CopyFS creates regular files with 0666 filtered by ambient umask. The
+// authored host manifest binds the original permissions as well as bytes.
+func copyIdentityCaptureFixture(t *testing.T, source, target string) {
+	t.Helper()
+	if err := os.CopyFS(target, os.DirFS(source)); err != nil {
+		t.Fatal(err)
+	}
+	preserveIdentityCaptureFixtureModes(t, source, target)
+}
+
+func preserveIdentityCaptureFixtureModes(t *testing.T, source, target string) {
+	t.Helper()
+	if err := filepath.WalkDir(source, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, name)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return fmt.Errorf("unsupported fixture copy mode %s", info.Mode())
+		}
+		return os.Chmod(filepath.Join(target, rel), info.Mode().Perm())
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDispatcherIdentityFixtureCopyPreservesExactPermissions(t *testing.T) {
+	source, target := t.TempDir(), filepath.Join(t.TempDir(), "derived")
+	if err := os.Mkdir(filepath.Join(source, "host"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(source, "host/main.py")
+	if err := os.WriteFile(original, []byte("exact original host source\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(target, os.DirFS(source)); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(target, "host/main.py")
+	before, err := os.Stat(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("actual CopyFS host mode before preservation: %04o, original: 0644", before.Mode().Perm())
+	// Exercise the ambient group-write drift explicitly without changing this
+	// process's global umask or weakening the production host-manifest guard.
+	if err := os.Chmod(copied, 0664); err != nil {
+		t.Fatal(err)
+	}
+	preserveIdentityCaptureFixtureModes(t, source, target)
+	file, err := os.Stat(copied)
+	if err != nil || file.Mode().Perm() != 0644 {
+		t.Fatal(file, err)
+	}
+	directory, err := os.Stat(filepath.Join(target, "host"))
+	if err != nil || directory.Mode().Perm() != 0750 {
+		t.Fatal(directory, err)
+	}
+	got, err := os.ReadFile(copied)
+	if err != nil || string(got) != "exact original host source\n" {
+		t.Fatal(string(got), err)
+	}
 }
 
 func TestControllerIdentityCaptureHTTPBudgetJoinLifecycle(t *testing.T) {
