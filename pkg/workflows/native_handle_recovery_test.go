@@ -12,6 +12,58 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/runtimeexec"
 )
 
+func closeCompletedNativeHandleFixture(ctx context.Context, s *taskStateService, root string, handle HelperNativeHandle) error {
+	for _, message := range handle.Messages {
+		if !message.Terminal || !message.CleanupConfirmed {
+			return fmt.Errorf("fixture must close an already completed original writer")
+		}
+	}
+	manager := s.executor.Workers
+	if err := manager.Interrupt(ctx, root, handle.Agent, true); err != nil {
+		return err
+	}
+	manager.mu.Lock()
+	done := manager.done[handle.Agent]
+	manager.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestNativeHandleFinalizerAcceptsAlreadyClosedTerminalWorker(t *testing.T) {
+	checked := false
+	e, _, req := nativeHandleFixture(t, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+		invocation := &helperInvocation{helperCoordinate(ac), "execute"}
+		current, err := s.store.currentHelperRun(ctx, invocation)
+		if err != nil {
+			return err
+		}
+		audit, err := s.store.auditNativeHandles(ctx, current, s.executor.nativePlan.Capture)
+		if err != nil {
+			return err
+		}
+		if err = closeCompletedNativeHandleFixture(ctx, s, current.RootRunID, audit.evidence.Handles[0]); err != nil {
+			return err
+		}
+		out, err := s.nativeHandles(ctx, invocation, true)
+		if err != nil || out == nil || !out.Finalized {
+			return fmt.Errorf("closed terminal original worker was refused: %v", err)
+		}
+		checked = true
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if run, err := e.Run(ctx, req); err != nil || run.Status != RunStatusSucceeded || !checked {
+		t.Fatal(run, checked, err)
+	}
+}
+
 func TestNativeHandleFinalizerRejectsUnenumeratedAndUncertainHistory(t *testing.T) {
 	for _, injury := range []string{"queued", "running", "uncertain", "outside-message", "outside-worker", "child-worker", "attempt-runtime", "stale", "cancel", "no-deadline"} {
 		t.Run(injury, func(t *testing.T) {
@@ -28,6 +80,14 @@ func TestNativeHandleFinalizerRejectsUnenumeratedAndUncertainHistory(t *testing.
 				}
 				handle := audit.evidence.Handles[0]
 				id := handle.Messages[0].MessageID
+				if injury == "queued" {
+					// A live idle worker can consume this injected queued row while
+					// finalization audits it. Close/join only its completed original
+					// writer first, so this remains uncertain retained history.
+					if err = closeCompletedNativeHandleFixture(ctx, s, current.RootRunID, handle); err != nil {
+						return err
+					}
+				}
 				switch injury {
 				case "queued", "running", "uncertain", "outside-message":
 					var raw []byte
@@ -81,15 +141,27 @@ func TestNativeHandleFinalizerRejectsUnenumeratedAndUncertainHistory(t *testing.
 				}
 				if out, err := s.nativeHandles(ctx, invocation, true); err == nil || out != nil {
 					return fmt.Errorf("uncertain/foreign handle received successful closure: %s", injury)
+				} else if injury == "queued" && !strings.Contains(err.Error(), "native assessment messages or cleanup remain uncertain") {
+					return fmt.Errorf("queued history missed its uncertainty guard: %w", err)
+				}
+				if injury == "queued" {
+					var status string
+					if err = s.store.db.QueryRowContext(ctx, "SELECT status FROM messages WHERE id=?", id).Scan(&status); err != nil {
+						return err
+					}
+					worker, err := s.executor.Workers.Get(ctx, current.RootRunID, handle.Agent)
+					if err != nil || worker.Status != "closed" || status != "queued" {
+						return fmt.Errorf("queued original history was consumed: worker=%s message=%s err=%v", worker.Status, status, err)
+					}
 				}
 				checked = true
 				return nil
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			_, _ = e.Run(ctx, req)
+			run, runErr := e.Run(ctx, req)
 			if !checked {
-				t.Fatal("required injury never reached the authenticated finalizer")
+				t.Fatalf("required injury never reached the authenticated finalizer: run=%+v err=%v", run, runErr)
 			}
 		})
 	}

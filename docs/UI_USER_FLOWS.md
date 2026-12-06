@@ -72,7 +72,7 @@ fields. Escape discards an uncommitted field edit.
 
 **UI tests**: [UI tests](../ui/test/browser/flows/uf-04.spec.ts)
 
-- **Coverage:** The shared workflow fixture uses canonical YAML agent-definition paths; this flow keeps its interaction and recovery assertions while exercising those revised source references. The shared native task fixture carries an explicit definition path; the controls and history below are exercised with canonical task parameters.  Collapse, zoom, fit, auto layout, and dragging preserve workflow source; drag positions reach host layout storage. A 5,000-job dependency chain mounts and rearranges with bounded visible cards while preserving its YAML and reporting no browser errors.
+- **Coverage:** The shared workflow fixture uses canonical YAML agent-definition paths; this flow keeps its interaction and recovery assertions while exercising those revised source references. The shared native task fixture carries an explicit definition path; the controls and history below are exercised with canonical task parameters.  Collapse, zoom, fit, auto layout, and dragging preserve workflow source; drag positions reach host layout storage. A 5,000-job dependency chain mounts and rearranges with bounded visible cards while preserving its YAML and reporting no browser errors. New cards with different heights preserve placement order around an existing position, ignore stale positions, and retain the original source while reusing one occupied-position list per placement pass.
 
 - **Starting point:** I am viewing the graph.
 - **My flow:** I pan or zoom → drag job cards → collapse or expand cards → use
