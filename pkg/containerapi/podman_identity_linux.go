@@ -97,7 +97,14 @@ func (r *podmanRuntime) freshLocalProbeIdentity(ctx context.Context) (identity s
 	}
 	_ = childControl.Close()
 	diagnostics := make(chan error, 1)
-	go func() { diagnostics <- identityDrainDiagnostics(control) }()
+	diagnosticFailure := make(chan error, 1)
+	go func() {
+		err := identityDrainDiagnostics(control)
+		diagnostics <- err // Retain the original result for final cleanup.
+		if err != nil {
+			diagnosticFailure <- err
+		}
+	}()
 	// The direct child cannot be reaped before every group signal is disabled.
 	// Its reserved PID therefore cannot name an unrelated process group.
 	leader := cmd.Process.Pid
@@ -162,6 +169,10 @@ func (r *podmanRuntime) freshLocalProbeIdentity(ctx context.Context) (identity s
 		select {
 		case err := <-readDone:
 			return err
+		case err := <-diagnosticFailure:
+			_ = stdout.Close()
+			<-readDone
+			return fmt.Errorf("identity diagnostics failed: %w", err)
 		case <-ctx.Done():
 			_ = stdout.Close()
 			<-readDone
@@ -242,6 +253,10 @@ func (r *podmanRuntime) freshLocalProbeIdentity(ctx context.Context) (identity s
 		if err != io.EOF || limited.N <= 0 {
 			return "", false, nil
 		}
+	case err = <-diagnosticFailure:
+		_ = stdout.Close()
+		<-endRead
+		return "", true, fmt.Errorf("identity diagnostics failed: %w", err)
 	case <-ctx.Done():
 		_ = stdout.Close()
 		<-endRead

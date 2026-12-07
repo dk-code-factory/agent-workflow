@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -76,7 +77,10 @@ if mode in ('result-held','trailing','source-gone'):
  sys.stdout.buffer.write(result+b'extra\n');sys.stdout.buffer.flush()
  parent_control.sendall(upstream.readline());parent_control.shutdown(socket.SHUT_WR)
  sys.exit(child.wait())
-if mode=='diagnostic-overflow': os.write(2,b'x'*65537)
+if mode in ('diagnostic-overflow','diagnostic-overflow-stall'):
+ os.write(2,b'x'*65537)
+ if mode=='diagnostic-overflow-stall':
+  (root/'overflow-held').write_text('yes');time.sleep(10)
 if mode=='diagnostic-bounded': os.write(2,b'x'*65536)
 child=subprocess.Popen(args[2:],env=env)
 (root/'child').write_text(str(child.pid))
@@ -430,6 +434,36 @@ func TestPodmanIdentityBoundedDiagnosticChannel(t *testing.T) {
 				t.Fatal("diagnostic error renewed authority observation")
 			}
 		})
+	}
+}
+
+func TestPodmanIdentityDiagnosticFailureInterruptsStalledFrame(t *testing.T) {
+	r, dir := identityFake(t, "diagnostic-overflow-stall")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		value, used, err := r.freshLocalProbeIdentity(ctx)
+		if value != "" || !used || err == nil {
+			done <- fmt.Errorf("overflow became fallback or success: %q %v %v", value, used, err)
+			return
+		}
+		done <- err
+	}()
+	// This is a failure-response bound inside the unchanged 15s caller end;
+	// the fake keeps stdout open for 10s and cannot complete a frame.
+	select {
+	case err := <-done:
+		if !strings.Contains(err.Error(), "diagnostics exceeded bound") {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("diagnostic overflow was not observed during the frame wait")
+	}
+	if ctx.Err() != nil || len(identityCalls(t, dir)) != 1 {
+		t.Fatal("failure needed a renewed authority call or caller expiration", ctx.Err())
 	}
 }
 
