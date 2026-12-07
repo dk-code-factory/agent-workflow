@@ -76,7 +76,7 @@ func TestRetainedPureProducerInterruptionThroughActionRecovery(t *testing.T) {
 		skill             bool
 	}
 	cases := []producer{
-		{name: "package-envelope", root: "jobs: {work: {steps: [{argv: [never-dispatched]}]}}", frames: []string{"describeAssetSource", "(*NativePlanCapture).packageSource"}, at: 2},
+		{name: "package-envelope", root: "jobs: {work: {steps: [{argv: [never-dispatched]}]}}", frames: []string{"(*NativePlanCapture).packageManifest", "(*NativePlanCapture).packageSource"}, at: 2},
 		{name: "selected-skill-projection", root: skillInputs + "jobs: {work: {steps: [" + skillStep + "]}}", frames: []string{"describeAssetSource", "(*nativePlanSkillProjections).binding", "nativePlanSkill"}, at: 2, skill: true},
 		{name: "forwarded-skill-projection", root: skillInputs + "jobs: {call: {uses: workflows/child.yml, with: {selected: '${{ inputs.selected }}', subject: '${{ inputs.subject }}'}}}", child: skillInputs + "jobs: {work: {steps: [" + skillStep + "]}}", frames: []string{"describeAssetSource", "(*nativePlanSkillProjections).binding", "nativePlanForwardedSkill"}, at: 2, skill: true},
 		{name: "skill-rendered-text", root: skillInputs + "jobs: {work: {steps: [" + skillStep + "]}}", frames: []string{"(*nativePlanSkillTextContext).construct", "(*nativePlanSkillTextContext).render", "nativePlanSkill"}, at: 2, skill: true},

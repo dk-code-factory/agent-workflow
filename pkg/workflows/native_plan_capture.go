@@ -116,14 +116,10 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 	if c == nil {
 		return nil, nil, fmt.Errorf("invalid_capture_record")
 	}
-	// Rebuild public views on every call; parsed workflows/tasks never alias the
-	// capture. The report's asset entries likewise cannot mutate retained state.
+	// Parse fresh public views on every call. The capture already owns immutable
+	// file bytes; only detached manifests and parsed controls can escape here.
 	sources := append([]NativePlanSource(nil), c.sources...)
-	inputs := make([]AssetInput, len(sources))
-	for i, source := range sources {
-		inputs[i] = source.Input
-	}
-	bundle, files, _, err := describeAssetSource(ctx, inputs)
+	bundle, files, err := c.inspectionSource(ctx)
 	if err != nil {
 		return nil, nil, nativePlanCaptureError(err)
 	}
@@ -163,6 +159,37 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 		return nil, nil, materialization.interruption
 	}
 	return plan, resolved, err
+}
+
+// inspectionSource borrows only this capture's constructor-owned immutable
+// bytes. No parser or public plan retains those byte slices: workflow decoding
+// makes new controls, skill projections expose detached manifests, and public
+// Record/ReadFile remain owning exports. No verification result is retained.
+func (c *NativePlanCapture) inspectionSource(ctx context.Context) (*AssetBundle, map[string][]byte, error) {
+	if c.bundle == nil {
+		// A zero/unconstructed public capture keeps the original refusal path.
+		inputs := make([]AssetInput, len(c.sources))
+		for i, source := range c.sources {
+			inputs[i] = source.Input
+		}
+		bundle, files, _, err := describeAssetSource(ctx, inputs)
+		return bundle, files, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	files := make(map[string][]byte, len(c.files))
+	for _, source := range c.sources {
+		// Preserve the original per-source cancellation observation, including
+		// reentrant contexts. This is input reuse, never a fresh time allowance.
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if !source.Input.Mode.IsDir() {
+			files[source.Input.Path] = c.files[source.Input.Path]
+		}
+	}
+	return c.SourceManifest(), files, nil
 }
 
 // ReadFile returns only an explicitly captured regular file, detached from the

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
@@ -148,7 +150,7 @@ func (c *NativePlanCapture) packageSource(ctx context.Context) (*PackageSource, 
 			return nil, fmt.Errorf("missing_package_source")
 		}
 	}
-	b, _, _, err := describeAssetSource(ctx, source.Entries)
+	b, err := c.packageManifest(ctx, source.Entries)
 	if err != nil {
 		if contextfailure.InterruptionOnly(err) {
 			return nil, err
@@ -159,6 +161,49 @@ func (c *NativePlanCapture) packageSource(ctx context.Context) (*PackageSource, 
 		return nil, fmt.Errorf("package_identity_changed")
 	}
 	return source, nil
+}
+
+// packageManifest derives a fresh detached subset of the immutable manifest
+// already established by CaptureNativePlan. Package validation needs metadata,
+// not another full copy of the same private source bytes. All current physical
+// source reads and owned family/row checks remain outside this pure projection.
+func (c *NativePlanCapture) packageManifest(ctx context.Context, inputs []AssetInput) (*AssetBundle, error) {
+	if c.bundle == nil {
+		bundle, _, _, err := describeAssetSource(ctx, inputs)
+		return bundle, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(inputs) > MaxHelperFiles {
+		return nil, fmt.Errorf("retained asset source exceeds 4096 entries")
+	}
+	byPath := make(map[string]AssetEntry, len(c.bundle.Entries))
+	for _, entry := range c.bundle.Entries {
+		byPath[entry.Path] = entry
+	}
+	bundle := &AssetBundle{Version: AssetBundleVersion, Entries: make([]AssetEntry, 0, len(inputs))}
+	var total int64
+	for _, input := range inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if input.Mode & ^(fs.ModeDir|0777) != 0 || int64(len(input.Data)) > MaxHelperBytes-total {
+			return nil, fmt.Errorf("unsupported source mode or retained asset byte limit: %s", input.Path)
+		}
+		total += int64(len(input.Data))
+		entry, ok := byPath[input.Path]
+		if !ok {
+			return nil, fmt.Errorf("missing_package_source")
+		}
+		bundle.Entries = append(bundle.Entries, entry)
+	}
+	sort.Slice(bundle.Entries, func(i, j int) bool { return bundle.Entries[i].Path < bundle.Entries[j].Path })
+	if _, err := assetDirectories(bundle.Entries); err != nil {
+		return nil, err
+	}
+	bundle.ID = assetBundleID(bundle.Entries)
+	return bundle, nil
 }
 
 func (c *NativePlanCapture) validateEnvelope(ctx context.Context, entry string, all map[string]*Workflow) error {
