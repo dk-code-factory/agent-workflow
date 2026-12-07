@@ -118,7 +118,7 @@ func (c *NativePlanCapture) inspectWithInputs(ctx context.Context, ref string, m
 	}
 	// Rebuild public views on every call; parsed workflows/tasks never alias the
 	// capture. The report's asset entries likewise cannot mutate retained state.
-	sources := c.Record().Sources
+	sources := append([]NativePlanSource(nil), c.sources...)
 	inputs := make([]AssetInput, len(sources))
 	for i, source := range sources {
 		inputs[i] = source.Input
