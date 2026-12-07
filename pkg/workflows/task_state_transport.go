@@ -278,7 +278,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 	if request.Operation == "get_current_prior_finalizer_v1" {
-		result, err = s.readHelperPriorFinalizer(ctx, c.invocation)
+		result, err = s.readHelperIdentityCheckpoint(ctx, c.invocation, request.Operation)
 	} else if request.Operation == "get_current_native_handles_v1" || request.Operation == "finalize_current_native_handles_v1" {
 		result, err = s.nativeHandles(ctx, c.invocation, request.Operation == "finalize_current_native_handles_v1")
 	} else if request.Operation == "get_current_original_root_source_v1" {
@@ -308,7 +308,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "current-run identity accepts only operation", http.StatusBadRequest)
 			return
 		}
-		result, err = s.store.currentHelperRun(ctx, c.invocation)
+		result, err = s.readHelperIdentityCheckpoint(ctx, c.invocation, request.Operation)
 	} else {
 		result, err = s.store.TaskState(ctx, request)
 	}
