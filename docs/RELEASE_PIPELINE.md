@@ -118,6 +118,10 @@ Compiler-cache paths are retained in the job environment so nested composite
 post-actions can save them after successful checks. Workflow shard 4 writes the
 AMD64 PR/main compiler cache; shard 0 writes the separate ARM64 cache.
 Release shards retain their existing writer.
+Build caches restore only their own workload prefix, so race jobs do not inherit
+unrelated native binaries. AMD64 race caches use a fresh namespace to discard
+the historical oversized archives; native and already isolated ARM64 caches
+retain their existing keys. Module-cache keys are independent and unchanged.
 PR and pre-release shards upload top-level timing reports, including pass/skip
 status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a

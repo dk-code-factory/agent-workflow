@@ -35,6 +35,10 @@ runs:
     - uses: ./.github/actions/go-cache
       with:
         workload: ${{ inputs.suite }}-race
+        # AMD64 caches inherited large unrelated native artifacts through the
+        # former cross-workload fallback. Start those namespaces clean once.
+        # ARM64 already has a small cache built from this workload alone.
+        build-cache-version: ${{ runner.arch == 'X64' && 'v2' || 'v1' }}
         save-build: ${{ inputs.shard == inputs.cache-writer-shard }}
     - name: Check expected native platform
       if: inputs.platform != ''
