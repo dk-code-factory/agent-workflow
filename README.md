@@ -999,8 +999,9 @@ AGENT_WORKFLOW_CONTAINER_IMAGE=sha256:IMAGE_ID go test ./pkg/clirunner -run Test
 ```
 
 Pull requests, merge queues (`merge_group: checks_requested`), and pushes to
-`main` run Native Linux AMD64, six PR-fix race shards, four workflow race
-shards, two CLI runner race shards, private read-only dispatcher checks,
+`main` run Native Linux AMD64, four PR-fix race shards, eight workflow race
+shards (the longest on native ARM64, the others on AMD64), one CLI runner race
+shard, private read-only dispatcher checks,
 Workflow validation (actionlint), Workflow UI Chromium, and the `Required`
 aggregate. Native checks include the remaining packages with race detection,
 vet, workflow validation, release-tooling tests, binary builds, bridge

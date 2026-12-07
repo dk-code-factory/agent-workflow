@@ -81,6 +81,107 @@ func TestWeightedShardsAreStableAndIncludeNewTests(t *testing.T) {
 	}
 }
 
+func TestWorkflowPartitionBalancesExclusiveAndConcurrentPhases(t *testing.T) {
+	names := []string{"TestExclusiveA", "TestExclusiveB"}
+	durations := map[string]float64{"TestExclusiveA": 300, "TestExclusiveB": 100}
+	for i := range 4 {
+		name := fmt.Sprintf("TestCheckpointDecoderDifferentialPart%d", i)
+		names = append(names, name)
+		durations[name] = 100
+	}
+	groups, err := partitionPhases(names, 2, 4, durations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Four decoder processes cost one hundred seconds together. Putting any
+	// beside the three-hundred-second exclusive test would extend the gate.
+	if !slices.Equal(groups[0], []string{"TestExclusiveA"}) || len(groups[1]) != 5 {
+		t.Fatalf("ignored phase overlap: %v", groups)
+	}
+	slices.Reverse(names)
+	again, err := partitionPhases(names, 2, 4, durations)
+	if err != nil || !reflect.DeepEqual(groups, again) {
+		t.Fatalf("unstable phase partition: %v %v", again, err)
+	}
+	sequential, err := partitionPhases(names, 2, 1, durations)
+	ordinary, _ := partition(names, 2, durations)
+	if err != nil || !reflect.DeepEqual(sequential, ordinary) {
+		t.Fatalf("single-worker partition changed: %v %v", sequential, err)
+	}
+	for _, workers := range []int{1, 4, 20} {
+		groups, err := partitionPhases(names, len(names), workers, durations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected []string
+		for _, group := range groups {
+			if len(group) != 1 {
+				t.Fatalf("empty or overlapping mandatory shard: %v", groups)
+			}
+			selected = append(selected, group...)
+		}
+		slices.Sort(selected)
+		sorted := slices.Clone(names)
+		slices.Sort(sorted)
+		if !slices.Equal(selected, sorted) {
+			t.Fatalf("coverage changed: %v", selected)
+		}
+	}
+	if _, err := partitionPhases(names, 2, 0, durations); err == nil {
+		t.Fatal("accepted zero phase workers")
+	}
+}
+
+func TestWorkflowPartitionAccountsForTwoFixtureBatches(t *testing.T) {
+	groups, err := partitionPhases([]string{"TestFixtureA", "TestFixtureB", "TestFixtureC", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB"}, 2, 4, map[string]float64{
+		"TestFixtureA": 300, "TestFixtureB": 200, "TestFixtureC": 180,
+		"TestCheckpointDecoderDifferentialA": 170, "TestCheckpointDecoderDifferentialB": 160,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// B and C share a two-process fixture phase; both decoders then overlap.
+	// Its estimated wall time is 370 seconds, versus A's 300 seconds alone.
+	if !slices.Equal(groups[0], []string{"TestFixtureA"}) || len(groups[1]) != 4 {
+		t.Fatalf("fixture batches were summed instead of overlapped: %v", groups)
+	}
+}
+
+func TestDedicatedWorkflowFixtureIsIsolatedRegardlessOfMeasuredCost(t *testing.T) {
+	names := []string{"TestDedicated", "TestHeavyA", "TestHeavyB", "TestNew"}
+	for _, cost := range []float64{0.01, 10000} {
+		groups, err := partitionWorkflow(names, 3, 4, map[string]float64{
+			"TestDedicated": cost, "TestHeavyA": 100, "TestHeavyB": 100,
+		}, "TestDedicated")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(groups[0], []string{"TestDedicated"}) {
+			t.Fatalf("dedicated fixture moved with timings: %v", groups)
+		}
+		var selected []string
+		for _, group := range groups {
+			if len(group) == 0 {
+				t.Fatal("empty mandatory shard")
+			}
+			selected = append(selected, group...)
+		}
+		slices.Sort(selected)
+		if !slices.Equal(selected, names) {
+			t.Fatalf("coverage differs: %v", groups)
+		}
+	}
+	for _, test := range []string{"TestMissing", "TestDedicated"} {
+		shards := 3
+		if test == "TestDedicated" {
+			shards = 1
+		}
+		if _, err := partitionWorkflow(names, shards, 4, nil, test); err == nil {
+			t.Fatal("accepted invalid dedicated partition", test, shards)
+		}
+	}
+}
+
 func TestTimingInventoryRejectsInvalidCosts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timings.json")
 	for _, value := range []string{"-1", "0", "1e999", "true", `"1"`, "null", "NaN"} {
@@ -159,6 +260,36 @@ func TestSupportingPackagesStartLongestFirstWithoutChangingCoverage(t *testing.T
 	want := []task{{Package: "example/z"}, {Package: "example/a"}, {Package: "example/new"}}
 	if !reflect.DeepEqual(tasks, want) {
 		t.Fatalf("plan %v, want %v", tasks, want)
+	}
+}
+
+func TestExecutionWrapperDoesNotWrapDiscoveryOrChangeSelection(t *testing.T) {
+	r := fixtureRunner(t)
+	var commands [][]string
+	r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+		commands = append(commands, slices.Clone(args))
+		if slices.Contains(args, "-list") {
+			fmt.Fprintln(out, "TestA\nTestB")
+		}
+		return 0
+	}
+	o, err := parseOptions([]string{"--package", workflowPackage, "--shard", "0", "--shards", "1", "--jobs", "1", "--exec", "fixture-wrapper argument"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run(t.Context(), o); code != 0 {
+		t.Fatal(code)
+	}
+	if len(commands) != 2 || slices.Contains(commands[0], "-exec") {
+		t.Fatal("wrapper affected discovery", commands)
+	}
+	args := commands[1]
+	index := slices.Index(args, "-exec")
+	if index < 0 || args[index+1] != o.testExec || !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") {
+		t.Fatal("execution lost wrapper, race checking or fresh results", args)
+	}
+	if args[slices.Index(args, "-run")+1] != "^(TestA|TestB)$" {
+		t.Fatal("wrapper changed selected tests", args)
 	}
 }
 
@@ -296,6 +427,176 @@ func TestReportsStreamAndAccountForEverySelectedTest(t *testing.T) {
 	}
 }
 
+func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
+	for _, tc := range []struct {
+		pkg     string
+		jobs    int
+		failure bool
+	}{{prfixPackage, 2, false}, {prfixPackage, 2, true}, {workflowPackage, 4, false}, {workflowPackage, 4, true}, {workflowPackage, 64, false}} {
+		t.Run(fmt.Sprintf("%s/jobs=%d/failure=%v", tc.pkg, tc.jobs, tc.failure), func(t *testing.T) {
+			r := fixtureRunner(t)
+			var output bytes.Buffer
+			r.stdout = &lockedWriter{writer: &output}
+			selected := task{tc.pkg, []string{"TestA", "TestB", "TestNew"}}
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			var mu sync.Mutex
+			seen := map[string]int{}
+			batches := 0
+			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
+				mu.Lock()
+				batches++
+				mu.Unlock()
+				if !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") || !slices.Contains(args, "-json") {
+					t.Errorf("lost race checking, fresh execution or timing events: %v", args)
+				}
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return 1
+				}
+				pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
+				code := 0
+				for _, name := range selected.Tests {
+					if !pattern.MatchString(name) {
+						continue
+					}
+					mu.Lock()
+					seen[name]++
+					mu.Unlock()
+					action := "pass"
+					if tc.failure && name == "TestB" {
+						action, code = "fail", 7
+					}
+					fmt.Fprintf(out, "{\"Action\":%q,\"Test\":%q,\"Elapsed\":2}\n", action, name)
+				}
+				return code
+			}
+			path := filepath.Join(t.TempDir(), "shard.json")
+			done := make(chan int, 1)
+			go func() { done <- r.runShard(t.Context(), selected, tc.jobs, false, path) }()
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					close(release)
+					t.Fatal("selected shard did not start two concurrent test processes")
+				}
+			}
+			close(release)
+			want := 0
+			if tc.failure {
+				want = 7
+			}
+			if code := <-done; code != want {
+				t.Fatalf("status %d, want %d", code, want)
+			}
+			if batches != 2 {
+				t.Fatalf("recovery fixtures exceeded the two-process budget: %d", batches)
+			}
+			for _, name := range selected.Tests {
+				if seen[name] != 1 {
+					t.Fatalf("test %s ran %d times", name, seen[name])
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report timingReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Returncode != want || !slices.Equal(report.Selected, selected.Tests) || len(report.Results) != len(selected.Tests) {
+				t.Fatalf("incomplete aggregate report: %+v", report)
+			}
+			if strings.Count(output.String(), "RACE_TIMING_REPORT=") != 1 {
+				t.Fatalf("expected one shard report: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestWorkflowFixturesFinishBeforeParallelDecoderProcesses(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failure=%v", failure), func(t *testing.T) {
+			r := fixtureRunner(t)
+			var output bytes.Buffer
+			r.stdout = &lockedWriter{writer: &output}
+			selected := task{workflowPackage, []string{"TestFixture", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB"}}
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			var mu sync.Mutex
+			exclusiveDone := false
+			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
+				pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
+				if pattern.MatchString("TestFixture") {
+					if pattern.MatchString(selected.Tests[1]) || pattern.MatchString(selected.Tests[2]) {
+						t.Error("deadline-bound fixture shares a decoder batch")
+					}
+					mu.Lock()
+					exclusiveDone = true
+					mu.Unlock()
+					action, code := "pass", 0
+					if failure {
+						action, code = "fail", 7
+					}
+					fmt.Fprintf(out, "{\"Action\":%q,\"Test\":\"TestFixture\",\"Elapsed\":1}\n", action)
+					return code
+				}
+				mu.Lock()
+				if !exclusiveDone {
+					t.Error("decoder process overlaps the exclusive fixture phase")
+				}
+				mu.Unlock()
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return 1
+				}
+				for _, name := range selected.Tests[1:] {
+					if pattern.MatchString(name) {
+						fmt.Fprintf(out, "{\"Action\":\"pass\",\"Test\":%q,\"Elapsed\":1}\n", name)
+					}
+				}
+				return 0
+			}
+			path := filepath.Join(t.TempDir(), "shard.json")
+			done := make(chan int, 1)
+			go func() { done <- r.runShard(t.Context(), selected, 2, false, path) }()
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					close(release)
+					t.Fatal("decoder processes did not start concurrently after fixtures")
+				}
+			}
+			close(release)
+			want := 0
+			if failure {
+				want = 7
+			}
+			if code := <-done; code != want {
+				t.Fatalf("status %d, want %d", code, want)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report timingReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Returncode != want || len(report.Results) != len(selected.Tests) {
+				t.Fatalf("lost a phase's results or failure: %+v", report)
+			}
+		})
+	}
+}
+
 func TestRepositorySuitesDiscoverPackagesAndIncludeExampleNormally(t *testing.T) {
 	for _, suite := range []string{"support", "core", "all", "native"} {
 		r := fixtureRunner(t)
@@ -354,7 +655,7 @@ esac
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	r.execute = r.command
-	groups, err := r.discover(t.Context(), prfixPackage, 2)
+	groups, err := r.discover(t.Context(), prfixPackage, 2, 4, "")
 	if err != nil || len(groups) != 2 {
 		t.Fatalf("discovery: %v %v", groups, err)
 	}
@@ -594,7 +895,7 @@ func ciCommands(t *testing.T, root string, steps []ciStep, inputs map[string]str
 	return commands.String()
 }
 
-func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
+func TestCIKeepsRaceShardsMandatory(t *testing.T) {
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {
 		t.Fatal(err)
@@ -632,16 +933,40 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 			if !ok || !slices.Contains(workflow.Jobs["required"].Needs, key) {
 				t.Fatal("CLI runner coverage is not mandatory", key)
 			}
-			if !slices.Equal(selected.Strategy.Matrix.Shards, []int{0, 1}) {
+			if !slices.Equal(selected.Strategy.Matrix.Shards, []int{0}) {
 				t.Fatal("incomplete CLI runner partition")
 			}
 			runs := ciCommands(t, root, selected.Steps, nil, 0)
-			if !strings.Contains(runs, "--package ./pkg/clirunner") || !strings.Contains(runs, "--shard ${{ matrix.shard }} --shards 2") || !strings.Contains(runs, "--report") {
+			if !strings.Contains(runs, "--package ./pkg/clirunner") || !strings.Contains(runs, "--shard ${{ matrix.shard }} --shards 1") || !strings.Contains(runs, "--report") {
 				t.Fatal("CLI runner partition or fresh report omitted", runs)
 			}
 			native := ciCommands(t, root, workflow.Jobs["native"].Steps, nil, 0)
 			if !strings.Contains(native, "make ci-native-check") {
 				t.Fatal("native coverage does not match the standalone race jobs", native)
+			}
+			critical, exists := workflow.Jobs["workflows-critical-race"]
+			remaining := workflow.Jobs["workflows-race"]
+			if !exists || !slices.Contains(workflow.Jobs["required"].Needs, "workflows-critical-race") || !slices.Contains(workflow.Jobs["required"].Needs, "workflows-race") {
+				t.Fatal("critical or remaining workflow coverage is not mandatory")
+			}
+			partition := append([]int{0}, remaining.Strategy.Matrix.Shards...)
+			slices.Sort(partition)
+			if !slices.Equal(partition, []int{0, 1, 2, 3, 4, 5, 6, 7}) {
+				t.Fatal("workflow partition has missing or duplicate shards", partition)
+			}
+			for _, check := range []struct {
+				job   job
+				shard string
+			}{{critical, "0"}, {remaining, "${{ matrix.shard }}"}} {
+				runs := ciCommands(t, root, check.job.Steps, nil, 0)
+				if !strings.Contains(runs, "--package ./pkg/workflows") || !strings.Contains(runs, "--shard "+check.shard+" --shards 8") || !strings.Contains(runs, "--report") {
+					t.Fatal("workflow partition execution or evidence omitted", runs)
+				}
+				for _, step := range check.job.Steps {
+					if step.Uses == "./.github/actions/race-shard" && step.With["dedicated-test"] != "TestPortablePRFixAuthoredDefaults" {
+						t.Fatal("inconsistent dedicated workflow fixture", step.With)
+					}
+				}
 			}
 			if name == "pre-release.yml" {
 				var platforms []string

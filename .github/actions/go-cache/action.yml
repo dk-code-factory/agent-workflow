@@ -10,44 +10,47 @@ inputs:
   save-build:
     description: Let this job populate its workload build cache after success.
     default: 'false'
+  build-cache-version:
+    description: Build-cache namespace; modules retain their independent key.
+    default: v1
 runs:
   using: composite
   steps:
     - id: paths
       shell: bash
       run: |
-        echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
-        echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+        # Nested composite post-actions cannot read the inner step outputs.
+        # Job environment values remain available when cache writers run.
+        echo "CI_GO_MODULE_CACHE_PATH=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+        echo "CI_GO_BUILD_CACHE_PATH=$(go env GOCACHE)" >> "$GITHUB_ENV"
         echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
         echo "image=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
     # Only one native job per platform writes modules. Race shards restore them.
     - if: inputs.save-modules == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.paths.outputs.modules }}
+        path: ${{ env.CI_GO_MODULE_CACHE_PATH }}
         key: go-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
     - if: inputs.save-modules != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.paths.outputs.modules }}
+        path: ${{ env.CI_GO_MODULE_CACHE_PATH }}
         key: go-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.version }}-${{ hashFiles('go.mod', 'go.sum') }}
     # Compilation covers the entire package even when -run selects one shard.
     # One writer per workload prevents identical per-shard cache uploads.
-    # A compatible workload can seed a cold cache; Go validates compiler flags
-    # and source/dependency hashes before reusing individual build outputs.
+    # Keep workloads separate so restoring one suite does not transfer large
+    # unrelated native/test binaries accumulated by another suite.
     - if: inputs.save-build == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.paths.outputs.build }}
-        key: go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-${{ github.sha }}
+        path: ${{ env.CI_GO_BUILD_CACHE_PATH }}
+        key: go-build-${{ inputs.build-cache-version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-${{ github.sha }}
         restore-keys: |
-          go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-
-          go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-
+          go-build-${{ inputs.build-cache-version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-
     - if: inputs.save-build != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.paths.outputs.build }}
-        key: go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-${{ github.sha }}
+        path: ${{ env.CI_GO_BUILD_CACHE_PATH }}
+        key: go-build-${{ inputs.build-cache-version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-${{ github.sha }}
         restore-keys: |
-          go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-
-          go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-
+          go-build-${{ inputs.build-cache-version }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.image }}-${{ steps.paths.outputs.version }}-${{ inputs.workload }}-

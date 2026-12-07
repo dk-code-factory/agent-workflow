@@ -67,18 +67,68 @@ architectures without provider calls.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
 invoke live conformance. PR/main CI runs `make ci-native-check`,
-with the complete workflow package distributed across four jobs and PR-fix
-across six jobs. The workflow's authored-selection scenarios are separate Go
+with the complete workflow package distributed across eight jobs and PR-fix
+across four jobs. One CLI runner job covers that complete package. The reusable
+pre-release gate retains six PR-fix, four workflow and two CLI runner shards per
+architecture. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
 inputs to `Required`. Shards use longest-first scheduling with measured race
-test durations in `scripts/race-test-durations.json`; the recorded commands and
+test durations in `scripts/race-test-durations.json`. Workflow partitioning
+estimates the longest fixture batch plus the longest concurrent decoder batch,
+using the same `--jobs` value on every shard of a package. Other packages use
+summed test durations. The recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
+The authored-defaults fixture is reserved alone on workflow shard zero with
+`--dedicated-test TestPortablePRFixAuthoredDefaults`, consistently on every
+shard. Its placement does not depend on its measured runtime on either CPU
+architecture. That shard runs natively on Linux ARM64; native checks and all
+other PR/main shards remain on Linux AMD64. The release gate still runs every
+race shard on both architectures. The longest workflow shard and native checks
+start alongside actionlint and UI checks. Other PR-fix and workflow race shards
+start after lint passes. Installed dispatcher checks follow UI checks; CLI
+runner and read-only dispatcher checks follow native checks. This reserves
+early capacity for the long tests and gives short checks a released runner
+without adding a scheduling-only job.
+Native fake-gateway checks discover the existing selection in both packages
+and distribute it across three isolated Go processes. Every selected test runs
+once with its complete subtests, fresh execution and the existing ten-minute
+Go test timeout. A discovery or batch failure fails native checks.
+Within a selected CI shard, `--jobs` distributes those tests into weighted
+batches that run in separate Go test processes. The shared race action uses
+`nproc` workers, with half that many Go processes for PR-fix because each process
+already admits two isolated recovery fixtures. Workflow fixtures execute
+guardian/helper children and have short recovery deadlines, so their process
+pool uses half the CPU budget, capped at two processes. Their CPU-only checkpoint
+differential tests run in a separate
+concurrent phase after the fixtures finish. Both phases execute even if one
+fails, and their results form one complete shard report. PR-fix and CLI runner
+tests use concurrent weighted batches throughout. Each process keeps its own
+environment and fixtures; failures from any batch fail the shard.
+`--jobs 1` retains sequential execution. The large legacy
+checkpoint decoder matrix has independent top-level parts so one test cannot
+hold an entire batch. Twenty top-level tests retain all 204 shape and mutation
+cases, allowing individual shards to use more CPUs in their decoder phase.
+PR/main race jobs place disposable fixtures in a private 3 GiB tmpfs that is
+unmounted on exit. A Go `--exec` wrapper redirects only test execution to that
+filesystem; initial compilation and compiler caches use the runner's disk.
+Native filesystem checks and release gates retain their existing storage.
+The race action logs wall time, CPU time and peak memory for further tuning.
+Compiler-cache paths are retained in the job environment so nested composite
+post-actions can save them after successful checks. Workflow shard 4 writes the
+AMD64 PR/main compiler cache; shard 0 writes the separate ARM64 cache.
+Release shards retain their existing writer.
+Build caches restore only their own workload prefix, so race jobs do not inherit
+unrelated native binaries. AMD64 race caches use a fresh namespace to discard
+the historical oversized archives; native and already isolated ARM64 caches
+retain their existing keys. Module-cache keys are independent and unchanged.
 PR and pre-release shards upload top-level timing reports, including pass/skip
-status and the exact selected names. Each report is also printed after
+status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
-telemetry service failure cannot invalidate successful tests. Use only complete
-successful Linux amd64 reports from one source commit to refresh the timing
+telemetry service failure cannot invalidate successful tests. Reports identify
+their native OS/architecture. Mixed runner measurements retain per-test platform
+overrides in the inventory; unlabeled or unsupported platforms are rejected.
+Use only complete successful Linux reports from one source commit to refresh the timing
 inventory; skipped tests do not provide passing runtime measurements.
 Refresh the inventory with `python3 scripts/refresh_test_timings.py --source-tree
 <full-measured-commit> --run-url <CI-run-url> <downloaded-report-files...>`.

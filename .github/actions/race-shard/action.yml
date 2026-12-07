@@ -16,6 +16,15 @@ inputs:
   artifact-prefix:
     description: Timing artifact namespace for this workflow.
     default: race
+  memory-fixtures:
+    description: Use a private bounded tmpfs for disposable PR test fixtures.
+    default: 'false'
+  cache-writer-shard:
+    description: One shard that saves the shared package compiler cache.
+    default: '0'
+  dedicated-test:
+    description: Workflow test reserved alone on shard zero of this partition.
+    default: ''
 runs:
   using: composite
   steps:
@@ -26,7 +35,11 @@ runs:
     - uses: ./.github/actions/go-cache
       with:
         workload: ${{ inputs.suite }}-race
-        save-build: ${{ inputs.shard == '0' }}
+        # AMD64 caches inherited large unrelated native artifacts through the
+        # former cross-workload fallback. Start those namespaces clean once.
+        # ARM64 already has a small cache built from this workload alone.
+        build-cache-version: ${{ runner.arch == 'X64' && 'v2' || 'v1' }}
+        save-build: ${{ inputs.shard == inputs.cache-writer-shard }}
     - name: Check expected native platform
       if: inputs.platform != ''
       shell: bash
@@ -42,7 +55,35 @@ runs:
         PACKAGE: ./pkg/${{ inputs.suite }}
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
-      run: go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --report "$RUNNER_TEMP/race-timings.json"
+        MEMORY_FIXTURES: ${{ inputs.memory-fixtures }}
+        DEDICATED_TEST: ${{ inputs.dedicated-test }}
+      run: |
+        jobs="$(nproc)"
+        # PR-fix already admits two isolated recovery fixtures per Go process.
+        if [ "$PACKAGE" = ./pkg/prfix ]; then jobs="$(( (jobs + 1) / 2 ))"; fi
+        # The runner caps workflow fixture processes at half this CPU budget
+        # (at most two), then runs a separate CPU-only decoder phase.
+        args=(--package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json")
+        if [ -n "$DEDICATED_TEST" ]; then args+=(--dedicated-test "$DEDICATED_TEST"); fi
+        if [ "$MEMORY_FIXTURES" = true ]; then
+          fixture_root="$(mktemp -d "$RUNNER_TEMP/fx.XXXXXX")"
+          sudo mount -t tmpfs -o "size=3g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$fixture_root"
+          cleanup_fixtures() {
+            fixture_status=$?
+            if ! sudo umount "$fixture_root"; then exit 1; fi
+            exit "$fixture_status"
+          }
+          trap cleanup_fixtures EXIT
+          wrapper="$(mktemp "$RUNNER_TEMP/test-exec.XXXXXX")"
+          cat > "$wrapper" <<'SH'
+        #!/usr/bin/env bash
+        exec env GOTMPDIR="$RACE_FIXTURE_TMPDIR" TMPDIR="$RACE_FIXTURE_TMPDIR" "$@"
+        SH
+          chmod 0700 "$wrapper"
+          export RACE_FIXTURE_TMPDIR="$fixture_root"
+          args+=(--exec "$wrapper")
+        fi
+        /usr/bin/time -v go run ./cmd/test-runner "${args[@]}"
     - name: Upload race test timings
       if: always()
       # Reports also remain in the job log; telemetry cannot invalidate tests.

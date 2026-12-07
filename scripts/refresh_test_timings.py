@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh shard weights from complete, successful Linux amd64 CI reports."""
+"""Refresh shard weights from complete, successful Linux CI reports."""
 import argparse
 import json
 import math
@@ -17,14 +17,19 @@ def refreshed_inventory(inventory, reports, discovered, source_tree, run_url):
     """Validate every report before replacing any inventory entries."""
     result = json.loads(json.dumps(inventory))
     grouped = {}
+    platforms = {}
     for report in reports:
         package = report['package']
         if package not in PACKAGES or report['returncode'] != 0:
             raise ValueError('unsupported package or unsuccessful report')
+        platform = report.get('platform')
+        if platform not in ('linux/amd64', 'linux/arm64'):
+            raise ValueError('report must identify its measured Linux architecture')
         selected = report['selected']
         if not selected or len(set(selected)) != len(selected) or set(selected) != set(report['results']):
             raise ValueError('report must account for every selected test exactly once')
         tests = grouped.setdefault(package, {})
+        measured_platforms = platforms.setdefault(package, {})
         for name in selected:
             event = report['results'][name]
             elapsed = event['elapsed']
@@ -33,6 +38,7 @@ def refreshed_inventory(inventory, reports, discovered, source_tree, run_url):
             if isinstance(elapsed, bool) or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0:
                 raise ValueError('invalid elapsed time: ' + name)
             tests[name] = event
+            measured_platforms[name] = platform
     if not grouped:
         raise ValueError('no timing reports')
     for package, tests in grouped.items():
@@ -45,11 +51,18 @@ def refreshed_inventory(inventory, reports, discovered, source_tree, run_url):
         result['packages'][package] = dict(sorted(weights.items()))
         result.setdefault('sources', {})[package] = {
             'source_tree': source_tree, 'run_url': run_url,
-            'platform': 'linux/amd64', 'discovered': len(tests),
+            'platform': max(sorted(set(platforms[package].values())),
+                            key=lambda value: list(platforms[package].values()).count(value)),
+            'discovered': len(tests),
             'passed': sum(event['action'] == 'pass' for event in tests.values()),
             'skipped': sorted(name for name, event in tests.items() if event['action'] == 'skip'),
             'minimum_seconds': MINIMUM_SECONDS,
         }
+        source = result['sources'][package]
+        overrides = {name: platform for name, platform in sorted(platforms[package].items())
+                     if platform != source['platform']}
+        if overrides:
+            source['platform_overrides'] = overrides
     return result
 
 

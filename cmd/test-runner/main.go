@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ const workflowPackage = "./pkg/workflows"
 const clirunnerPackage = "./pkg/clirunner"
 
 type options struct {
-	pkg, suite, report                                                string
+	pkg, suite, report, testExec, dedicatedTest                       string
 	shard, shards, workflowShards, prfixShards, clirunnerShards, jobs int
 	all, list, cache                                                  bool
 }
@@ -48,6 +49,8 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	f.BoolVar(&o.list, "list", false, "print selections without executing tests")
 	f.BoolVar(&o.cache, "cache", false, "allow successful Go test-result reuse")
 	f.StringVar(&o.report, "report", "", "write top-level timings for one executing shard")
+	f.StringVar(&o.testExec, "exec", "", "test execution wrapper, as accepted by go test -exec")
+	f.StringVar(&o.dedicatedTest, "dedicated-test", "", "workflow test reserved alone on shard zero; use consistently on every shard")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -68,6 +71,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	}
 	if o.report != "" && (o.cache || o.all || o.list) {
 		return o, errors.New("--report requires a fresh executing --shard; omit --cache, --all and --list")
+	}
+	if o.dedicatedTest != "" && (o.suite != "" || o.pkg != workflowPackage || !testName.MatchString(o.dedicatedTest) || o.shards < 2) {
+		return o, errors.New("--dedicated-test requires a workflow package partition with at least two shards and a valid test name")
 	}
 	return o, nil
 }
@@ -154,9 +160,26 @@ func loadPackageDurations(path string) (map[string]float64, error) {
 }
 
 func partition(names []string, shards int, durations map[string]float64) ([][]string, error) {
+	return partitionPhases(names, shards, 1, durations)
+}
+
+func workflowFixtureWorkers(jobs int) int {
+	// Recovery fixtures also launch helpers. Leave half the CPU budget to
+	// those children and admit at most two fixtures at once.
+	return min(2, max(1, jobs/2))
+}
+
+// Workflow shards run bounded fixture batches followed by a decoder phase.
+// Balance the longest batch in each phase, rather than summing overlapping
+// work. A single worker retains ordinary longest-first partitioning.
+func partitionPhases(names []string, shards, workers int, durations map[string]float64) ([][]string, error) {
 	if shards < 1 || shards > len(names) {
 		return nil, errors.New("every shard must contain at least one test")
 	}
+	if workers < 1 {
+		return nil, errors.New("phase workers must be positive")
+	}
+	workers = min(workers, len(names))
 	ordered := slices.Clone(names)
 	cost := func(name string) float64 {
 		if v, ok := durations[name]; ok {
@@ -174,16 +197,54 @@ func partition(names []string, shards int, durations map[string]float64) ([][]st
 		return strings.Compare(a, b)
 	})
 	groups := make([][]string, shards)
-	totals := make([]float64, shards)
-	for _, name := range ordered {
-		selected := 0
-		for i := 1; i < shards; i++ {
-			if totals[i] < totals[selected] {
-				selected = i
+	loads := make([][2][]float64, shards)
+	for i := range loads {
+		loads[i][0] = make([]float64, workflowFixtureWorkers(workers))
+		loads[i][1] = make([]float64, workers)
+	}
+	phase := func(name string) int {
+		if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+			return 1
+		}
+		return 0
+	}
+	estimate := func(i int, name string) (float64, int) {
+		selectedPhase := phase(name)
+		slot := 0
+		for j := 1; j < len(loads[i][selectedPhase]); j++ {
+			if loads[i][selectedPhase][j] < loads[i][selectedPhase][slot] {
+				slot = j
+			}
+		}
+		wall := 0.0
+		for p, batches := range loads[i] {
+			peak := 0.0
+			for j, load := range batches {
+				if p == selectedPhase && j == slot {
+					load += cost(name)
+				}
+				peak = max(peak, load)
+			}
+			wall += peak
+		}
+		return wall, slot
+	}
+	for index, name := range ordered {
+		selected := index
+		// Seed every shard before overlapping work can make an occupied
+		// shard tie an empty one. No mandatory shard may be empty.
+		if index >= shards {
+			selected = 0
+			best, _ := estimate(selected, name)
+			for i := 1; i < shards; i++ {
+				if next, _ := estimate(i, name); next < best {
+					selected, best = i, next
+				}
 			}
 		}
 		groups[selected] = append(groups[selected], name)
-		totals[selected] += cost(name)
+		_, slot := estimate(selected, name)
+		loads[selected][phase(name)][slot] += cost(name)
 	}
 	for _, group := range groups {
 		slices.Sort(group)
@@ -197,6 +258,21 @@ func runPattern(names []string) string {
 		escaped[i] = regexp.QuoteMeta(name)
 	}
 	return "^(" + strings.Join(escaped, "|") + ")$"
+}
+
+func partitionWorkflow(names []string, shards, workers int, durations map[string]float64, dedicated string) ([][]string, error) {
+	if dedicated == "" {
+		return partitionPhases(names, shards, workers, durations)
+	}
+	if shards < 2 || !slices.Contains(names, dedicated) {
+		return nil, errors.New("dedicated workflow test must exist and leave at least one ordinary shard")
+	}
+	remaining := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == dedicated })
+	groups, err := partitionPhases(remaining, shards-1, workers, durations)
+	if err != nil {
+		return nil, err
+	}
+	return append([][]string{{dedicated}}, groups...), nil
 }
 
 type task struct {
@@ -217,6 +293,7 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 
 type runner struct {
 	root           string
+	testExec       string
 	stdout, stderr io.Writer
 	// env is nil for execution; discovery alone overrides GORACE.
 	execute func(context.Context, []string, []string, io.Writer) int
@@ -237,7 +314,7 @@ func (r *runner) command(ctx context.Context, args, env []string, stdout io.Writ
 	return 0
 }
 
-func (r *runner) discover(ctx context.Context, pkg string, shards int) ([][]string, error) {
+func (r *runner) discover(ctx context.Context, pkg string, shards, workers int, dedicated string) ([][]string, error) {
 	var output bytes.Buffer
 	env := []string{}
 	for _, item := range os.Environ() {
@@ -257,13 +334,16 @@ func (r *runner) discover(ctx context.Context, pkg string, shards int) ([][]stri
 	if err != nil {
 		return nil, err
 	}
+	if pkg == workflowPackage {
+		return partitionWorkflow(names, shards, workers, durations, dedicated)
+	}
 	return partition(names, shards, durations)
 }
 
 func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 	tasks := []task{}
 	add := func(pkg string, count int) error {
-		groups, err := r.discover(ctx, pkg, count)
+		groups, err := r.discover(ctx, pkg, count, o.jobs, o.dedicatedTest)
 		if err != nil {
 			return err
 		}
@@ -355,12 +435,13 @@ type result struct {
 }
 type timingReport struct {
 	Package    string            `json:"package"`
+	Platform   string            `json:"platform"`
 	Selected   []string          `json:"selected"`
 	Results    map[string]result `json:"results"`
 	Returncode int               `json:"returncode"`
 }
 
-func (r *runner) runTask(ctx context.Context, t task, cache bool, report string) int {
+func (r *runner) testArgs(t task, cache bool) []string {
 	timeout := "90m"
 	if t.Package == workflowPackage {
 		timeout = "120m"
@@ -368,6 +449,9 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 		timeout = "60m"
 	}
 	args := []string{"test", "-race", "-timeout", timeout, t.Package}
+	if r.testExec != "" {
+		args = append(args, "-exec", r.testExec)
+	}
 	if t.Package == prfixPackage {
 		// Each parallel recovery fixture owns a separate instrumented process.
 		args = append(args, "-parallel=2")
@@ -382,10 +466,18 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 	if !cache {
 		args = append(args, "-count=1")
 	}
+	return args
+}
+
+func (r *runner) runTask(ctx context.Context, t task, cache bool, report string) int {
 	if report == "" {
-		return r.execute(ctx, args, nil, r.stdout)
+		return r.execute(ctx, r.testArgs(t, cache), nil, r.stdout)
 	}
-	args = append(args, "-json")
+	return r.writeReport(r.runTimedTask(ctx, t, cache), report)
+}
+
+func (r *runner) runTimedTask(ctx context.Context, t task, cache bool) timingReport {
+	args := append(r.testArgs(t, cache), "-json")
 	reader, writer := io.Pipe()
 	status := make(chan int, 1)
 	go func() { code := r.execute(ctx, args, nil, writer); writer.Close(); status <- code }()
@@ -431,7 +523,11 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 			code = 1
 		}
 	}
-	data := timingReport{t.Package, t.Tests, results, code}
+	return timingReport{Package: t.Package, Platform: runtime.GOOS + "/" + runtime.GOARCH, Selected: t.Tests, Results: results, Returncode: code}
+}
+
+func (r *runner) writeReport(data timingReport, report string) int {
+	code := data.Returncode
 	encoded, _ := json.MarshalIndent(data, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(report), 0755); err != nil {
 		fmt.Fprintln(r.stderr, err)
@@ -446,7 +542,85 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 	return code
 }
 
+// Separate processes keep environment-mutating fixtures isolated while the
+// selected CI shard uses its runner's CPU capacity. Only the aggregate report
+// is published, with the original selection and every batch's actual results.
+func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bool, report string) int {
+	if jobs == 1 {
+		return r.runTask(ctx, selected, cache, report)
+	}
+	durations, err := loadDurations(filepath.Join(r.root, "scripts", "race-test-durations.json"), selected.Package)
+	if err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	parallel := selected.Tests
+	var exclusive []string
+	if selected.Package == workflowPackage {
+		parallel = nil
+		for _, name := range selected.Tests {
+			// Recovery fixtures launch helpers and need a smaller process
+			// pool than the CPU-only decoder matrix. Keep the phases apart.
+			if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+				parallel = append(parallel, name)
+			} else {
+				exclusive = append(exclusive, name)
+			}
+		}
+	}
+	var phases [][]task
+	appendPhase := func(names []string, workers int) error {
+		if len(names) == 0 {
+			return nil
+		}
+		groups, err := partition(names, min(workers, len(names)), durations)
+		if err != nil {
+			return err
+		}
+		tasks := make([]task, len(groups))
+		for i, tests := range groups {
+			tasks[i] = task{selected.Package, tests}
+		}
+		phases = append(phases, tasks)
+		return nil
+	}
+	if err := appendPhase(exclusive, workflowFixtureWorkers(jobs)); err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	if err := appendPhase(parallel, jobs); err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	data := timingReport{Package: selected.Package, Platform: runtime.GOOS + "/" + runtime.GOARCH, Selected: selected.Tests, Results: map[string]result{}}
+	var mu sync.Mutex
+	run := func(t task) int {
+		if report == "" {
+			return r.runTask(ctx, t, cache, "")
+		}
+		batch := r.runTimedTask(ctx, t, cache)
+		mu.Lock()
+		for name, result := range batch.Results {
+			data.Results[name] = result
+		}
+		mu.Unlock()
+		return batch.Returncode
+	}
+	code := 0
+	for _, tasks := range phases {
+		if status := runTasks(ctx, tasks, jobs, run); code == 0 {
+			code = status
+		}
+	}
+	if report == "" {
+		return code
+	}
+	data.Returncode = code
+	return r.writeReport(data, report)
+}
+
 func (r *runner) run(ctx context.Context, o options) int {
+	r.testExec = o.testExec
 	tasks, err := r.plan(ctx, o)
 	if err != nil {
 		fmt.Fprintln(r.stderr, err)
@@ -465,6 +639,7 @@ func (r *runner) run(ctx context.Context, o options) int {
 			fmt.Fprintln(r.stderr, err)
 			return 1
 		}
+		return r.runShard(ctx, tasks[0], o.jobs, o.cache, o.report)
 	}
 	return runTasks(ctx, tasks, o.jobs, func(t task) int { return r.runTask(ctx, t, o.cache, o.report) })
 }

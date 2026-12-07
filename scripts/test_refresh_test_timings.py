@@ -8,7 +8,7 @@ class TimingRefreshTests(unittest.TestCase):
     def setUp(self):
         self.inventory = {'packages': {'./pkg/workflows': {'TestOld': 100, 'TestSkipped': 20},
                                       './pkg/prfix': {'TestOther': 4}}, 'sources': {}}
-        self.report = {'package': './pkg/workflows', 'returncode': 0,
+        self.report = {'package': './pkg/workflows', 'platform': 'linux/amd64', 'returncode': 0,
                        'selected': ['TestNew', 'TestSkipped'],
                        'results': {'TestNew': {'action': 'pass', 'elapsed': 7},
                                    'TestSkipped': {'action': 'skip', 'elapsed': 0}}}
@@ -57,6 +57,23 @@ class TimingRefreshTests(unittest.TestCase):
                 self.report['results']['TestNew']['elapsed'] = elapsed
                 with self.assertRaises(ValueError):
                     self.refresh()
+
+    def test_retains_the_architecture_of_each_mixed_runner_measurement(self):
+        arm = copy.deepcopy(self.report)
+        arm['platform'] = 'linux/arm64'
+        arm['selected'] = ['TestNew']
+        arm['results'].pop('TestSkipped')
+        amd = copy.deepcopy(self.report)
+        amd['selected'] = ['TestSkipped']
+        amd['results'].pop('TestNew')
+        source = self.refresh([amd, arm])['sources']['./pkg/workflows']
+        self.assertEqual(source['platform'], 'linux/amd64')
+        self.assertEqual(source['platform_overrides'], {'TestNew': 'linux/arm64'})
+        for platform in (None, '', 'darwin/arm64', 'linux/unknown'):
+            with self.subTest(platform=platform):
+                arm['platform'] = platform
+                with self.assertRaises(ValueError):
+                    self.refresh([amd, arm])
 
 
 if __name__ == '__main__':
