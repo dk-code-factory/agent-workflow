@@ -76,11 +76,15 @@ inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`; the recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
+The longest workflow shard and native checks start alongside actionlint. The
+remaining jobs fan out after lint passes, giving the critical path earlier
+access to shared runner capacity without adding a scheduling-only job.
 Within a selected CI shard, `--jobs` distributes those tests into weighted
 batches that run in separate Go test processes. The shared race action uses
 `nproc` workers, with half that many Go processes for PR-fix because each process
-already admits two isolated recovery fixtures. Workflow fixtures execute CPU-intensive guardian/helper children
-and have short recovery deadlines, so they run sequentially with exclusive
+already admits two isolated recovery fixtures. Workflow fixtures execute
+CPU-intensive guardian/helper children and have short recovery deadlines,
+so they run sequentially with exclusive
 runner access. Their CPU-only checkpoint differential tests run in a separate
 concurrent phase after the fixtures finish. Both phases execute even if one
 fails, and their results form one complete shard report. PR-fix and CLI runner
@@ -94,6 +98,8 @@ unmounted on exit. A Go `--exec` wrapper redirects only test execution to that
 filesystem; initial compilation and compiler caches use the runner's disk.
 Native filesystem checks and release gates retain their existing storage.
 The race action logs wall time, CPU time and peak memory for further tuning.
+Compiler-cache paths are retained in the job environment so nested composite
+post-actions can save them after successful checks.
 PR and pre-release shards upload top-level timing reports, including pass/skip
 status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a

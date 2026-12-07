@@ -783,7 +783,7 @@ func ciCommands(t *testing.T, root string, steps []ciStep, inputs map[string]str
 	return commands.String()
 }
 
-func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
+func TestCIKeepsRaceShardsMandatory(t *testing.T) {
 	root, err := repositoryRoot(mustWorkingDirectory(t))
 	if err != nil {
 		t.Fatal(err)
@@ -831,6 +831,25 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 			native := ciCommands(t, root, workflow.Jobs["native"].Steps, nil, 0)
 			if !strings.Contains(native, "make ci-native-check") {
 				t.Fatal("native coverage does not match the standalone race jobs", native)
+			}
+			critical, exists := workflow.Jobs["workflows-critical-race"]
+			remaining := workflow.Jobs["workflows-race"]
+			if !exists || !slices.Contains(workflow.Jobs["required"].Needs, "workflows-critical-race") || !slices.Contains(workflow.Jobs["required"].Needs, "workflows-race") {
+				t.Fatal("critical or remaining workflow coverage is not mandatory")
+			}
+			partition := append([]int{0}, remaining.Strategy.Matrix.Shards...)
+			slices.Sort(partition)
+			if !slices.Equal(partition, []int{0, 1, 2, 3, 4, 5, 6, 7, 8}) {
+				t.Fatal("workflow partition has missing or duplicate shards", partition)
+			}
+			for _, check := range []struct {
+				job   job
+				shard string
+			}{{critical, "0"}, {remaining, "${{ matrix.shard }}"}} {
+				runs := ciCommands(t, root, check.job.Steps, nil, 0)
+				if !strings.Contains(runs, "--package ./pkg/workflows") || !strings.Contains(runs, "--shard "+check.shard+" --shards 9") || !strings.Contains(runs, "--report") {
+					t.Fatal("workflow partition execution or evidence omitted", runs)
+				}
 			}
 			if name == "pre-release.yml" {
 				var platforms []string

@@ -44,6 +44,7 @@ jobs:
       - uses: ./.github/actions/native-checks
   prfix-race:
     name: PR-fix race ${{ matrix.shard }}
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -60,13 +61,30 @@ jobs:
           shards: 4
           artifact-prefix: ci-race
           memory-fixtures: 'true'
+  workflows-critical-race:
+    # Admit the longest weighted shard before the short-job fan-out competes
+    # for organization runner capacity. Keep the same complete partition.
+    name: Workflow race 0
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/race-shard
+        with:
+          suite: workflows
+          shard: 0
+          shards: 9
+          artifact-prefix: ci-race
+          memory-fixtures: 'true'
   workflows-race:
     name: Workflow race ${{ matrix.shard }}
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,6 +98,7 @@ jobs:
           memory-fixtures: 'true'
   clirunner-race:
     name: CLI runner race ${{ matrix.shard }}
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -98,6 +117,7 @@ jobs:
           memory-fixtures: 'true'
   dispatcher-readonly:
     name: Dispatcher private read-only mounts
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -125,6 +145,7 @@ jobs:
         timeout-minutes: 5
   dispatcher-installed:
     name: Dispatcher installed controller fixtures
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -163,6 +184,7 @@ jobs:
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=
   workflow-ui:
     name: Workflow UI Chromium
+    needs: [workflow-validation]
     runs-on: ubuntu-24.04
     container:
       # Keep this version aligned with @playwright/test in ui/package-lock.json.
@@ -180,7 +202,7 @@ jobs:
   required:
     name: Required
     if: always()
-    needs: [native, prfix-race, workflows-race, clirunner-race, dispatcher-readonly, dispatcher-installed, workflow-validation, workflow-ui]
+    needs: [native, prfix-race, workflows-critical-race, workflows-race, clirunner-race, dispatcher-readonly, dispatcher-installed, workflow-validation, workflow-ui]
     runs-on: ubuntu-24.04
     steps:
       - env:
