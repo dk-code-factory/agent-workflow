@@ -3,6 +3,8 @@ package workflows
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -512,6 +514,7 @@ func verifyAssetBundleDirectoryRead(ctx context.Context, directory string, bundl
 	if read != nil {
 		// Independently verify every payload again before publishing the owned
 		// first bytes. Metadata equality is not a portable content version.
+		scratch := make([]byte, 32<<10)
 		for _, entry := range bundle.Entries {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -523,8 +526,8 @@ func verifyAssetBundleDirectoryRead(ctx context.Context, directory string, bundl
 			if err := noSymlinkComponents(root, name); err != nil {
 				return err
 			}
-			contents, err := readRegularAsset(root, name, entry.Size+1)
-			if err != nil || int64(len(contents)) != entry.Size || digestBytes(contents) != entry.SHA256 {
+			count, digest, err := independentAssetDigest(root, name, entry.Size+1, scratch)
+			if err != nil || count != entry.Size || digest != entry.SHA256 {
 				return fmt.Errorf("retained asset independent checksum mismatch: %s", entry.Path)
 			}
 		}
@@ -553,6 +556,19 @@ func verifyAssetBundleDirectoryRead(ctx context.Context, directory string, bundl
 		read.inputs = inputs
 	}
 	return nil
+}
+
+// independentAssetDigest retains no payload. Both wrappers intentionally hide
+// WriterTo/ReaderFrom so the one call-owned scratch buffer bounds every copy.
+func independentAssetDigest(root *os.Root, name string, limit int64, scratch []byte) (int64, string, error) {
+	file, err := openRegularAsset(root, name)
+	if err != nil {
+		return 0, "", err
+	}
+	defer file.Close() // Preserve readRegularAsset close/error behavior.
+	digest := sha256.New()
+	count, err := io.CopyBuffer(struct{ io.Writer }{digest}, struct{ io.Reader }{io.LimitReader(file, limit)}, scratch)
+	return count, hex.EncodeToString(digest.Sum(nil)), err
 }
 
 func sameAssetObservation(before, after os.FileInfo) bool {
