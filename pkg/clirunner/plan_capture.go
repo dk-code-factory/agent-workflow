@@ -156,11 +156,21 @@ func capturePlanOwned(ctx context.Context, source *workflows.NativePlanCapture, 
 		return nil, fmt.Errorf("invalid_plan_capture")
 	}
 	selection := sources.Selection()
-	if selection.Classification != request.InputsClassification || selection.Workspace != request.Workspace || selection.NativeRole != request.NativeRole || !reflect.DeepEqual(selection.Inputs, request.Inputs) || !reflect.DeepEqual(selection.Skills, request.Skills) || !reflect.DeepEqual(selection.Envelope, request.Envelope) {
-		return nil, fmt.Errorf("invalid_plan_capture")
-	}
+	// Retain the original post-report, empty-source selection-constructor
+	// observation here. Moving it into RevalidateOwned would precede config
+	// parsing and change malformed-input versus cancellation precedence.
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	checked, err := workflows.CaptureNativePlan(ctx, nil, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
+	if err != nil {
+		if contextfailure.InterruptionOnly(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("invalid_plan_capture")
+	}
+	if !reflect.DeepEqual(checked.Selection(), selection) {
+		return nil, fmt.Errorf("invalid_plan_capture")
 	}
 	capture := &capturedPlan{request: request, sources: sources, identity: report.Identity, build: maps.Clone(report.Build)}
 	if _, err := capture.executionConfig(); err != nil {

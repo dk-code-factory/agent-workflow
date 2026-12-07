@@ -236,6 +236,32 @@ func TestOpaqueRecapturePublicCallerFencesAndInjuries(t *testing.T) {
 	}
 }
 
+func TestOpaqueRecaptureWholeOriginalCancellationAndErrorOrder(t *testing.T) {
+	requireOwnedRecordedBuild(t)
+	for _, fixture := range []func() PlanAdmissionRequest{nativePlanFixture, selectedSkillPlanFixture, reusableCatalogPlanFixture, func() PlanAdmissionRequest {
+		request := nativePlanFixture()
+		request.Sources = []PlanSource{{Classification: "nonsecret", Input: workflows.AssetInput{Path: request.Config, Mode: 0600, Data: []byte("invalid-config")}}}
+		return request
+	}} {
+		request := fixture()
+		source := opaqueSource(t, request)
+		baseline := &opaqueComponentContext{Context: t.Context()}
+		_, _ = originalOpaqueRecapture51622(baseline, source, request.Config, request.Workflow)
+		for stop := 1; stop <= baseline.calls+1; stop++ {
+			oldctx := &opaqueComponentContext{Context: t.Context(), stop: stop}
+			newctx := &opaqueComponentContext{Context: t.Context(), stop: stop}
+			old, oldErr := originalOpaqueRecapture51622(oldctx, source, request.Config, request.Workflow)
+			got, newErr := recapturePlanVerification(newctx, source, request.Config, request.Workflow)
+			if fmt.Sprint(oldErr) != fmt.Sprint(newErr) || oldctx.calls != newctx.calls || (old == nil) != (got == nil) {
+				t.Fatal("whole recapture cancellation/error observation order changed", request.Workflow, len(request.Sources), stop, oldErr, newErr, oldctx.calls, newctx.calls)
+			}
+			if old != nil && !reflect.DeepEqual(old.record(), got.record()) {
+				t.Fatal("whole recapture observation result changed", stop)
+			}
+		}
+	}
+}
+
 // Literal original component source traversal at actual parent51622.
 func (r *Runner) originalOpaqueComponent51622(ctx context.Context, source *workflows.NativePlanCapture, raw json.RawMessage, selected workflows.HelperComponentSelection, selectedSkills bool) (*workflows.NativeComponentControls, error) {
 	capture, err := originalOpaqueRestore51622(ctx, source, raw)

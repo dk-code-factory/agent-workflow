@@ -129,7 +129,7 @@ func TestOpaqueOwnedCaptureRepeatsChecksAndKeepsExportsDetached(t *testing.T) {
 		if err != nil || got == c || got.bundle == c.bundle || !reflect.DeepEqual(before, got.Record()) {
 			t.Fatal("opaque result changed or retained a prior observation", err)
 		}
-		if ctx.calls != 2*len(sources)+2 {
+		if ctx.calls != 2*len(sources)+1 {
 			t.Fatal("fresh constructor/descriptor observations missing", ctx.calls)
 		}
 		if pass > 0 && observations != ctx.calls {
@@ -214,7 +214,7 @@ func TestOpaqueOwnedCaptureFreshBytesMetadataAndCancellationRefuse(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for stop := 1; stop <= 2*len(c.sources)+2; stop++ {
+	for stop := 1; stop <= 2*len(c.sources)+1; stop++ {
 		got, err := c.RevalidateOwned(&opaqueStepContext{Context: t.Context(), stop: stop})
 		if got != nil || !errors.Is(err, context.Canceled) {
 			t.Fatal("lost original cancellation", stop, err)

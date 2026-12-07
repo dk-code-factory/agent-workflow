@@ -126,9 +126,6 @@ func (c *NativePlanCapture) RevalidateOwned(ctx context.Context) (*NativePlanCap
 			return nil, fmt.Errorf("capture_identity_changed")
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	return &NativePlanCapture{sources: sources, selection: selection, bundle: bundle, files: files, ownedIdentity: c.ownedIdentity}, nil
 }
 
