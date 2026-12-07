@@ -44,9 +44,8 @@ runs:
         SHARDS: ${{ inputs.shards }}
       run: |
         jobs="$(nproc)"
-        # Workflow fixtures also run CPU-intensive guardian/helper processes.
-        # Leave capacity for those children instead of oversubscribing the host.
-        if [ "$PACKAGE" = ./pkg/workflows ]; then jobs="$(( (jobs + 1) / 2 ))"; fi
+        # The runner gives workflow fixtures exclusive access and runs the
+        # CPU-only decoder phase in isolated concurrent processes.
         go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json"
     - name: Upload race test timings
       if: always()

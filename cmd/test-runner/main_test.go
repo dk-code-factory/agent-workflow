@@ -302,7 +302,7 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 			r := fixtureRunner(t)
 			var output bytes.Buffer
 			r.stdout = &lockedWriter{writer: &output}
-			selected := task{workflowPackage, []string{"TestA", "TestB", "TestNew"}}
+			selected := task{prfixPackage, []string{"TestA", "TestB", "TestNew"}}
 			started := make(chan struct{}, 2)
 			release := make(chan struct{})
 			var mu sync.Mutex
@@ -371,6 +371,85 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 			}
 			if strings.Count(output.String(), "RACE_TIMING_REPORT=") != 1 {
 				t.Fatalf("expected one shard report: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestWorkflowFixturesFinishBeforeParallelDecoderProcesses(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failure=%v", failure), func(t *testing.T) {
+			r := fixtureRunner(t)
+			var output bytes.Buffer
+			r.stdout = &lockedWriter{writer: &output}
+			selected := task{workflowPackage, []string{"TestFixture", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB"}}
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			var mu sync.Mutex
+			exclusiveDone := false
+			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
+				pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
+				if pattern.MatchString("TestFixture") {
+					if pattern.MatchString(selected.Tests[1]) || pattern.MatchString(selected.Tests[2]) {
+						t.Error("deadline-bound fixture shares a decoder batch")
+					}
+					mu.Lock()
+					exclusiveDone = true
+					mu.Unlock()
+					action, code := "pass", 0
+					if failure {
+						action, code = "fail", 7
+					}
+					fmt.Fprintf(out, "{\"Action\":%q,\"Test\":\"TestFixture\",\"Elapsed\":1}\n", action)
+					return code
+				}
+				mu.Lock()
+				if !exclusiveDone {
+					t.Error("decoder process overlaps the exclusive fixture phase")
+				}
+				mu.Unlock()
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return 1
+				}
+				for _, name := range selected.Tests[1:] {
+					if pattern.MatchString(name) {
+						fmt.Fprintf(out, "{\"Action\":\"pass\",\"Test\":%q,\"Elapsed\":1}\n", name)
+					}
+				}
+				return 0
+			}
+			path := filepath.Join(t.TempDir(), "shard.json")
+			done := make(chan int, 1)
+			go func() { done <- r.runShard(t.Context(), selected, 2, false, path) }()
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					close(release)
+					t.Fatal("decoder processes did not start concurrently after fixtures")
+				}
+			}
+			close(release)
+			want := 0
+			if failure {
+				want = 7
+			}
+			if code := <-done; code != want {
+				t.Fatalf("status %d, want %d", code, want)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report timingReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Returncode != want || len(report.Results) != len(selected.Tests) {
+				t.Fatalf("lost a phase's results or failure: %+v", report)
 			}
 		})
 	}

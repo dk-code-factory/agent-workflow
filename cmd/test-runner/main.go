@@ -470,18 +470,40 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 		fmt.Fprintln(r.stderr, err)
 		return 1
 	}
-	groups, err := partition(selected.Tests, min(jobs, len(selected.Tests)), durations)
-	if err != nil {
-		fmt.Fprintln(r.stderr, err)
-		return 1
+	parallel := selected.Tests
+	var exclusive []string
+	if selected.Package == workflowPackage {
+		parallel = nil
+		for _, name := range selected.Tests {
+			// Recovery fixtures have short wall-clock deadlines and launch
+			// their own helpers. Only the CPU-only decoder matrix benefits
+			// from concurrent processes without starving those children.
+			if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+				parallel = append(parallel, name)
+			} else {
+				exclusive = append(exclusive, name)
+			}
+		}
 	}
-	tasks := make([]task, len(groups))
-	for i, tests := range groups {
-		tasks[i] = task{selected.Package, tests}
+	var phases [][]task
+	if len(exclusive) != 0 {
+		phases = append(phases, []task{{selected.Package, exclusive}})
+	}
+	if len(parallel) != 0 {
+		groups, err := partition(parallel, min(jobs, len(parallel)), durations)
+		if err != nil {
+			fmt.Fprintln(r.stderr, err)
+			return 1
+		}
+		tasks := make([]task, len(groups))
+		for i, tests := range groups {
+			tasks[i] = task{selected.Package, tests}
+		}
+		phases = append(phases, tasks)
 	}
 	data := timingReport{Package: selected.Package, Selected: selected.Tests, Results: map[string]result{}}
 	var mu sync.Mutex
-	code := runTasks(ctx, tasks, jobs, func(t task) int {
+	run := func(t task) int {
 		if report == "" {
 			return r.runTask(ctx, t, cache, "")
 		}
@@ -492,7 +514,13 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 		}
 		mu.Unlock()
 		return batch.Returncode
-	})
+	}
+	code := 0
+	for _, tasks := range phases {
+		if status := runTasks(ctx, tasks, jobs, run); code == 0 {
+			code = status
+		}
+	}
 	if report == "" {
 		return code
 	}
