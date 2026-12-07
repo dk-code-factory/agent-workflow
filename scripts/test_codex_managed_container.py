@@ -69,7 +69,7 @@ class ManagedContainerInputs(unittest.TestCase):
                                 if primary:
                                     for name,mode in [('production-guardian',0o755),('relay.mjs',0o644),('guardian-fixture.sh',0o755),('bridge/bridge.mjs',0o644)]:
                                         self.assertEqual((context/name).stat().st_mode & 0o777,mode)
-                                    self.assertIn('agent-workflow.codex-cli="'+('0.167.1' if native else '0.172.0')+'"', (context/'Dockerfile').read_text())
+                                    self.assertIn('agent-workflow.codex-cli="'+('0.167.1' if native else '0.173.0')+'"', (context/'Dockerfile').read_text())
                                     self.assertIn('agent-workflow.claude-sdk="0.3.334"', (context/'Dockerfile').read_text())
                                 self.assertTrue((output/'context/production-guardian').is_file())
                                 iid=Path(argv[argv.index('--iidfile')+1])

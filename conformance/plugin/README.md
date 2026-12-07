@@ -12,7 +12,7 @@ recurring release gates. Run them only with current explicit authorization:
 The [driver](acceptance.py) seeds disposable Git repositories, installs the
 production plugin through native Codex marketplace commands in an isolated
 `CODEX_HOME`, and communicates over native app-server JSON-RPC. It requires the
-repository-pinned Codex version (currently 0.172.0), a local candidate archive
+repository-pinned Codex version (currently 0.173.0), a local candidate archive
 and expected digest, and an existing explicitly selected native credential
 route. It does not alter normal Codex state, install provider versions, run
 login, create test issues, or publish anything. It copies selected authentication

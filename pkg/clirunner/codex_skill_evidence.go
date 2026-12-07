@@ -13,7 +13,7 @@ import (
 )
 
 // The pinned native loader produces this user fragment with server-owned
-// metadata (rust-v0.172.0 ext/skills/src/fragments.rs). A requested typed input,
+// metadata (rust-v0.173.0 ext/skills/src/fragments.rs). A requested typed input,
 // model report, analytics event or historical message is not this receipt.
 func codexSkillObservation(req workflows.SessionRequest, session, turn string, raw json.RawMessage) (*workflows.SkillObservation, error) {
 	var event struct {

@@ -308,7 +308,7 @@ baseline. Missing or conflicting accounting retains known charges and prevents
 completion. A malformed cumulative receipt cannot lower already retained parent and child usage floors; those floors are added only above the original session baseline. Resource paths use the same canonical relative identity for parent and child admission. The engine holds its execution lease throughout this synchronous
 profile; it makes no broker-capacity release or general quiescence claim.
 
-The stock Codex 0.172.0 local profile requires a pinned model, empty skill
+The stock Codex 0.173.0 local profile requires a pinned model, empty skill
 arguments, the tested default/read-only sandbox setting and no reasoning-effort
 override. The sandbox setting does not establish nonmutating native execution.
 Each process registers the retained
