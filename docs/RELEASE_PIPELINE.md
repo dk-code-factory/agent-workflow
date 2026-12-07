@@ -76,9 +76,14 @@ inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`; the recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
-The longest workflow shard and native checks start alongside actionlint. The
-remaining jobs fan out after lint passes, giving the critical path earlier
-access to shared runner capacity without adding a scheduling-only job.
+The longest workflow shard and native checks start alongside actionlint. Other
+PR-fix and workflow race shards start after lint passes. Shorter CLI runner,
+dispatcher and UI jobs wait for native checks, giving the long race shards
+earlier access to shared runner capacity without adding a scheduling-only job.
+Native fake-gateway checks discover the existing selection in both packages
+and distribute it across three isolated Go processes. Every selected test runs
+once with its complete subtests, fresh execution and the existing ten-minute
+Go test timeout. A discovery or batch failure fails native checks.
 Within a selected CI shard, `--jobs` distributes those tests into weighted
 batches that run in separate Go test processes. The shared race action uses
 `nproc` workers, with half that many Go processes for PR-fix because each process

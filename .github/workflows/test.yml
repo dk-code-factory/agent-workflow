@@ -98,7 +98,7 @@ jobs:
           memory-fixtures: 'true'
   clirunner-race:
     name: CLI runner race ${{ matrix.shard }}
-    needs: [workflow-validation]
+    needs: [native, workflow-validation]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -117,7 +117,7 @@ jobs:
           memory-fixtures: 'true'
   dispatcher-readonly:
     name: Dispatcher private read-only mounts
-    needs: [workflow-validation]
+    needs: [native, workflow-validation]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -145,7 +145,7 @@ jobs:
         timeout-minutes: 5
   dispatcher-installed:
     name: Dispatcher installed controller fixtures
-    needs: [workflow-validation]
+    needs: [native, workflow-validation]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -184,7 +184,7 @@ jobs:
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=
   workflow-ui:
     name: Workflow UI Chromium
-    needs: [workflow-validation]
+    needs: [native, workflow-validation]
     runs-on: ubuntu-24.04
     container:
       # Keep this version aligned with @playwright/test in ui/package-lock.json.
