@@ -257,8 +257,10 @@ an entirely fresh proof after the original root is claimed or releases its owner
 or a captured reusable descendant, independently journaled ordered descendant,
 or original recovery-validation member is admitted. Every new proof rechecks the full
 family, current source and policy, and original admission before returning data.
-A read without a caller deadline performs one observation. Helper capabilities
-still reject changed physical owners; queries share no proof with later requests.
+On Linux, remote public reads also carry the HTTP client's existing timeout;
+an earlier caller deadline still wins. A read without either bound performs one
+observation. Helper capabilities still reject changed physical owners; queries
+share no proof with later requests.
 
 `read_workflow_result` uses that same exact `workflow`/`run_id` binding. It adds
 `ready` and, only when ready, an `outputs` object to the lifecycle result.
