@@ -327,7 +327,9 @@ func TestPlanVerificationActualRecordedEngineAndCoherentMutationRefusals(t *test
 	if _, exists := inputs["subject"]; exists || inputs["count"] != json.Number("9007199254740993") {
 		t.Fatal("recapture replaced raw inputs with defaults or rounded numbers", inputs)
 	}
-	report := InspectPlan(t.Context(), actual.request)
+	// The public inspection handoff exports the complete owning request. The
+	// private recapture may retain source bytes only in its opaque capture.
+	report := InspectPlan(t.Context(), actual.record().Request)
 	if !report.Admitted || report.Occurrences[0].SelectedSkill.ArgumentsDigest != planDigest("Review Default proposal") {
 		t.Fatal("reusable parent default did not reach actual selected skill", report)
 	}
