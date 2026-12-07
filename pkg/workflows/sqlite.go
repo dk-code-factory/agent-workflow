@@ -391,16 +391,20 @@ func decodeNativePlanCheckpointRetained(b, p []byte, generation int64, owner str
 		canonicalRun, runErr := marshalRunRecord(&r)
 		var canonicalSnapshot []byte
 		var snapErr error
+		var snapshotMatches bool
 		if decoded.strict.matches(p) {
 			// Hydration just constructed these exact canonical definitions from
 			// this read's graph. No caller can mutate it before this check. Keep
 			// the complete envelope/definition allowance and JSON byte comparison;
 			// only avoid constructing the same canonical definitions twice.
-			canonicalSnapshot, snapErr = snap.marshalNativeJSONRetained(decoded.strict.canonical, &weight, &decoded.strict.encoding)
+			var wire nativeSnapshotWire
+			wire, snapErr = snap.nativeJSONRetainedWire(decoded.strict.canonical, &weight, &decoded.strict.encoding)
+			snapshotMatches = wire.equal(p)
 		} else {
 			canonicalSnapshot, snapErr = json.Marshal(snap)
+			snapshotMatches = bytes.Equal(p, canonicalSnapshot)
 		}
-		if runErr != nil || snapErr != nil || !bytes.Equal(b, canonicalRun) || !bytes.Equal(p, canonicalSnapshot) {
+		if runErr != nil || snapErr != nil || !bytes.Equal(b, canonicalRun) || !snapshotMatches {
 			return nil, snap, nativePlanInvalid()
 		}
 	}
