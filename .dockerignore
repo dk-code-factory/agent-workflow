@@ -4,6 +4,8 @@
 !internal/
 !internal/socketfence/
 !internal/socketfence/**
+!internal/podmanidentity/
+!internal/podmanidentity/**
 !pkg/
 !pkg/process/
 !pkg/process/**
