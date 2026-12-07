@@ -116,6 +116,15 @@ func TestCredentialDelimiterOriginalAgreement(t *testing.T) {
 		for n := 0; n <= len(v); n++ {
 			check(v[:n])
 		}
+		// Exercise bytes inside the prefix and at the minimum sk/token boundary,
+		// in addition to lane/tail placement around the complete credential.
+		for _, boundary := range []int{0, len(prefix) / 2, len(prefix) - 1, len(prefix), len(prefix) + 15, len(prefix) + 16} {
+			for octet := 0; octet < 256; octet++ {
+				b := string([]byte{byte(octet)})
+				check(v[:boundary] + b + v[boundary:])
+				check(v[:boundary] + b + v[boundary+1:])
+			}
+		}
 		for lane := 0; lane < 24; lane++ {
 			for octet := 0; octet < 256; octet++ {
 				check(strings.Repeat("x", lane) + string([]byte{byte(octet)}) + v)
