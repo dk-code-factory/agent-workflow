@@ -14,7 +14,8 @@ import (
 )
 
 const managedSDKAttemptKey = "managed-sdk-attempt"
-const managedSDKProfile = "claude-sdk@0.3.332/broker-stream-v1"
+const managedSDKProfile = "claude-sdk@0.3.334/broker-stream-v1"
+const legacySDKProfile = "claude-sdk@0.3.332/broker-stream-v1"
 
 type managedSDKAttempt struct {
 	RunID          string                 `json:"run_id"`
@@ -188,14 +189,160 @@ func putManagedSDKAttempt(ctx context.Context, tx *sql.Tx, inv string, fields ma
 	return err
 }
 func sdkAttemptMatches(a *managedSDKAttempt, b runtimeexec.Binding, w Worker, msg WorkerMessage) bool {
-	return a != nil && a.Profile == managedSDKProfile && a.RunID == b.RunID && a.InvocationID == msg.ID && (a.Generation == b.Generation && a.Owner == b.Owner || a.LastGeneration == b.Generation && a.LastOwner == b.Owner) && a.Admission != nil && a.Admission.WorkerID == w.ID && a.Admission.MessageID == msg.ID && a.Admission.StartedAt.Equal(msg.StartedAt) && a.Admission.BoundarySHA256 == managedBoundaryDigest(w, msg) && w.Remaining >= 0 && w.Remaining <= a.Admission.RemainingCeiling
+	return a != nil && a.Profile == managedSDKProfile && sdkAttemptBoundaryMatches(a, b, w, msg)
 }
+
+// This predicate carries no profile authority. Fresh callbacks use sdkAttemptMatches;
+// saved-terminal readers additionally bind the original exact provider tuple.
+func sdkAttemptBoundaryMatches(a *managedSDKAttempt, b runtimeexec.Binding, w Worker, msg WorkerMessage) bool {
+	return a != nil && a.RunID == b.RunID && a.InvocationID == msg.ID && (a.Generation == b.Generation && a.Owner == b.Owner || a.LastGeneration == b.Generation && a.LastOwner == b.Owner) && a.Admission != nil && a.Admission.WorkerID == w.ID && a.Admission.MessageID == msg.ID && a.Admission.StartedAt.Equal(msg.StartedAt) && a.Admission.BoundarySHA256 == managedBoundaryDigest(w, msg) && w.Remaining >= 0 && w.Remaining <= a.Admission.RemainingCeiling
+}
+
+// Historical terminal settlement never grants a fresh SDK invocation. A saved
+// terminal must identify the exact profile written by its original attempt.
+func sdkRetainedTerminalMatches(a *managedSDKAttempt, b runtimeexec.Binding, w Worker, msg WorkerMessage, result SessionResult) bool {
+	return a != nil && a.State == "terminal" && a.Terminal != nil && retainedSDKProviderVersion(a.Profile) != "" && result.ProviderVersion == retainedSDKProviderVersion(a.Profile) && a.Terminal.ProviderVersion == result.ProviderVersion && sdkAttemptBoundaryMatches(a, b, w, msg)
+}
+func retainedSDKProviderVersion(profile string) string {
+	switch profile {
+	case managedSDKProfile:
+		return "claude-agent-sdk@0.3.334"
+	case legacySDKProfile:
+		return "claude-agent-sdk@0.3.332"
+	}
+	return ""
+}
+
+// This error-only path follows admitManagedCodexRecovery. The private context
+// value schedules a read; the saved rows and current owner remain authoritative.
+// It never admits a provider call or reconstructs a missing terminal.
+func (m *WorkerManager) validateRetainedSDKRecovery(ctx context.Context, w Worker, msg WorkerMessage, expected *managedSDKAttempt, runner SessionRunner) (bool, error) {
+	if expected == nil || expected.Profile != legacySDKProfile {
+		return false, nil
+	}
+	if expected.Terminal == nil {
+		return false, fmt.Errorf("original SDK terminal is missing")
+	}
+	tx, err := m.Store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err = checkFence(ctx, tx); err != nil {
+		return false, err
+	}
+	if err = checkEffectAdmission(ctx, tx, w.RunID); err != nil {
+		return false, err
+	}
+	if err = checkNativeHandleWorkerAdmission(ctx, tx, w.ID); err != nil {
+		return false, err
+	}
+	_, actual, err := readManagedSDKAttempt(ctx, tx, msg.ID)
+	if err != nil {
+		return false, err
+	}
+	var raw []byte
+	var current Worker
+	if err = tx.QueryRowContext(ctx, `SELECT record FROM workers WHERE id=? AND run_id=? AND status='running'`, w.ID, w.RunID).Scan(&raw); err != nil {
+		return false, err
+	}
+	if err = decodeJSONWithNumbers(raw, &current); err != nil {
+		return false, err
+	}
+	var message WorkerMessage
+	if err = tx.QueryRowContext(ctx, `SELECT record FROM messages WHERE id=? AND worker_id=? AND status='running'`, msg.ID, w.ID).Scan(&raw); err != nil {
+		return false, err
+	}
+	if err = decodeJSONWithNumbers(raw, &message); err != nil {
+		return false, err
+	}
+	owner, ok := ctx.Value(fenceKey{}).(executionFence)
+	binding := runtimeexec.Binding{RunID: owner.id, Generation: owner.generation, Owner: owner.owner}
+	if !ok || binding.RunID != w.RunID || binding.Owner == "" || binding.Generation <= 0 {
+		return false, fmt.Errorf("original SDK recovery lacks current execution owner")
+	}
+	if !ok || actionHash(actual) != actionHash(expected) || actionHash(current) != actionHash(w) || actionHash(message) != actionHash(msg) || actual.LastGeneration != binding.Generation || actual.LastOwner != binding.Owner || actual.Generation >= binding.Generation || actual.Owner == "" || actual.Owner == binding.Owner || !sdkRetainedTerminalMatches(actual, binding, w, msg, *expected.Terminal) {
+		return false, fmt.Errorf("%w: original SDK terminal recovery changed", ErrActionIntegrity)
+	}
+	deadline := managedOriginalDeadline(w, msg)
+	if deadline.IsZero() || !time.Now().Before(deadline) {
+		return false, fmt.Errorf("original SDK terminal deadline expired")
+	}
+	digest, digestErr := managedResultDigest(*actual.Terminal)
+	if digestErr != nil || digest != actual.TerminalSHA256 || actual.SessionID != actual.Terminal.SessionID || !msg.RepairOnly && w.SessionID != actual.SessionID || actual.Terminal.Status != RunStatusSucceeded || actual.Terminal.ProviderStatus != "success" {
+		return false, fmt.Errorf("%w: original SDK terminal changed", ErrActionIntegrity)
+	}
+	identity, err := managedProviderUsageIdentity(ctx, tx, w.RunID, msg.ID, "claude-sdk")
+	if err != nil {
+		return false, err
+	}
+	if identity.Finished || identity.WorkerID != w.ID || identity.Model != actual.Model || identity.SessionID != actual.SessionID {
+		return false, fmt.Errorf("original SDK usage identity changed")
+	}
+	if err = validateManagedSDKResponseTotals(ctx, tx, msg.ID, *actual.Terminal); err != nil {
+		return false, err
+	}
+	var cancelled bool
+	if err = tx.QueryRowContext(ctx, `SELECT record,cancellation_requested FROM executions WHERE run_id=? AND generation=?`, w.RunID, actual.Generation).Scan(&raw, &cancelled); err != nil {
+		return false, err
+	}
+	var previous Run
+	if err = decodeJSONWithNumbers(raw, &previous); err != nil {
+		return false, err
+	}
+	if cancelled || previous.Status != RunStatusNeedsAttention || previous.FailureClass != "owner_loss" {
+		return false, fmt.Errorf("original SDK execution is not a recoverable owner loss")
+	}
+	var pending int
+	if err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM invocations WHERE run_id=? AND state!='cleaned') + (SELECT count(*) FROM tool_calls WHERE run_id=? AND invocation_id=? AND status NOT IN ('completed','denied'))`, w.RunID, w.RunID, msg.ID).Scan(&pending); err != nil {
+		return false, err
+	}
+	if pending != 0 {
+		return false, fmt.Errorf("original SDK effects remain uncertain")
+	}
+	// The runner checks only the retained definition against its actual runtime
+	// role. It returns no grant/plan and cannot start a replacement SDK turn.
+	if w.Definition == nil {
+		if w.Skill != nil || actual.Terminal.TaskEffort != nil || actual.Terminal.TaskPolicy != nil {
+			return false, fmt.Errorf("%w: unrequested original SDK controls", ErrActionIntegrity)
+		}
+		return true, nil
+	}
+	validator, ok := runner.(interface{ ValidateRetainedNativeTask(*AgentDefinition) error })
+	if !ok {
+		return false, fmt.Errorf("retained SDK controls require an enforcing runtime")
+	}
+	if err = validator.ValidateRetainedNativeTask(w.Definition); err != nil {
+		return false, err
+	}
+	if w.Definition != nil && (w.Definition.NativeEffortProfile != "" && w.Definition.NativeEffortProfile != legacyClaudeNativeHighProfile || w.Definition.NativePolicy != nil && w.Definition.NativePolicy.Profile != "claude-sdk@0.3.332/native-task-read-only-v1") {
+		return false, fmt.Errorf("%w: original SDK terminal control profile changed", ErrActionIntegrity)
+	}
+	if err = validateNativeTaskEffort(w.Definition); err != nil {
+		return false, err
+	}
+	if err = validateNativeTaskPolicy(w.Definition); err != nil {
+		return false, err
+	}
+	if w.Skill != nil || w.Definition != nil && w.Definition.NativePolicy != nil && (len(w.ToolGrants) != 0 || actionHash(w.Tools) != actionHash(w.Definition.NativePolicy.NativeTools)) {
+		return false, fmt.Errorf("%w: original SDK controls changed", ErrActionIntegrity)
+	}
+	result := *actual.Terminal
+	if err = retainNativeTaskEffort(w, msg, &result, true); err != nil {
+		return false, err
+	}
+	if err = retainNativeTaskPolicy(w, msg, &result, true); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (m *WorkerManager) sdkTerminalRecorder(w Worker, msg WorkerMessage, secrets map[string]string) managedSDKTerminalRecorder {
 	return func(ctx context.Context, result SessionResult) error {
 		if err := checkManagedProviderAuthority(ctx, w.RunID, msg.ID, "claude-sdk"); err != nil {
 			return err
 		}
-		if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.332" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
+		if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.334" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
 			return fmt.Errorf("SDK terminal/accounting is incomplete")
 		}
 		result.Outputs, _ = redactValue(result.Outputs, secrets).(map[string]any)
@@ -265,7 +412,7 @@ func settleManagedSDKAttempt(ctx context.Context, tx *sql.Tx, w Worker, msg Work
 		return err
 	}
 	binding, ok := runtimeexec.BindingFrom(ctx)
-	if !ok || !sdkAttemptMatches(a, binding, w, msg) || a.State != "terminal" || msg.Status != RunStatusSucceeded || a.SessionID != result.SessionID {
+	if !ok || !sdkRetainedTerminalMatches(a, binding, w, msg, result) || a.State != "terminal" || msg.Status != RunStatusSucceeded || a.SessionID != result.SessionID {
 		return fmt.Errorf("SDK original attempt remains unsettled")
 	}
 	digest, err := managedResultDigest(result)
@@ -393,7 +540,7 @@ func managedSDKReadTerminalCandidate(ctx context.Context, tx *sql.Tx, w Worker, 
 	if a.State != "terminal" {
 		return nil, nil
 	}
-	if a.Terminal == nil || a.SessionID == "" || a.Profile != managedSDKProfile || a.RunID != run.ID || a.InvocationID != msg.ID || identity.ID != msg.ID || identity.RunID != run.ID || identity.WorkerID != w.ID || identity.Provider != "claude-sdk" || identity.Finished || identity.Model != a.Model || identity.SessionID != a.SessionID {
+	if a.Terminal == nil || a.SessionID == "" || retainedSDKProviderVersion(a.Profile) == "" || a.Terminal.ProviderVersion != retainedSDKProviderVersion(a.Profile) || a.RunID != run.ID || a.InvocationID != msg.ID || identity.ID != msg.ID || identity.RunID != run.ID || identity.WorkerID != w.ID || identity.Provider != "claude-sdk" || identity.Finished || identity.Model != a.Model || identity.SessionID != a.SessionID {
 		return nil, fmt.Errorf("SDK original terminal identity is invalid")
 	}
 	oldGen, oldOwner := a.Generation, a.Owner
@@ -401,7 +548,7 @@ func managedSDKReadTerminalCandidate(ctx context.Context, tx *sql.Tx, w Worker, 
 		oldGen, oldOwner = a.LastGeneration, a.LastOwner
 	}
 	b := runtimeexec.Binding{RunID: run.ID, Generation: oldGen, Owner: oldOwner}
-	if !sdkAttemptMatches(a, b, w, msg) || msg.Generation != oldGen || run.Generation <= oldGen || run.Owner == oldOwner || oldOwner == "" || run.Owner == "" || msg.Status != RunStatusRunning || w.Status != RunStatusNeedsAttention {
+	if !sdkRetainedTerminalMatches(a, b, w, msg, *a.Terminal) || msg.Generation != oldGen || run.Generation <= oldGen || run.Owner == oldOwner || oldOwner == "" || run.Owner == "" || msg.Status != RunStatusRunning || w.Status != RunStatusNeedsAttention {
 		return nil, nil
 	}
 	deadline := managedOriginalDeadline(w, msg)

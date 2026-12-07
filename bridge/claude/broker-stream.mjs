@@ -1,4 +1,4 @@
-// This validator is specific to the locked native 2.1.332 streaming executor.
+// This validator is specific to the locked native 2.1.334 streaming executor.
 // The serial MCP callback stays held; a message_stop alone grants no authority.
 // Keep numeric source tokens through the bridge's JSON serialization. The
 // controller compares original arguments against the SDK callback before effects.

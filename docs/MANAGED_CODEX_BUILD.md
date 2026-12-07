@@ -11,7 +11,7 @@ continues to reject managed tool subsets and tool-free repair.
 The stock package and CI fixture image use Codex 0.172.0. The managed source
 profile remains on its independently pinned 0.167.1 patch, build tuple and
 container labels; its handshake is checked against that source version.
-Claude uses SDK 0.3.332. Versioned SDK and selected-skill profiles from an
+Claude uses SDK 0.3.334. Versioned SDK and selected-skill profiles from an
 earlier runtime are rejected on recovery; finish retained work with its
 original runtime before upgrading. The captured SDK 0.3.322 child fixture
 keeps its original provenance and supplies historical wire regression coverage.

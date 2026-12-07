@@ -28,11 +28,11 @@ func selectedNativeLedger(worker Worker, message WorkerMessage, frame nativeCont
 		if plan.Arguments != "" || len(plan.Children) != 0 || len(plan.EffectiveTools) != 0 || plan.ResolvedEffort != "" || !plan.ContinuationRequiresEvidence {
 			return fail()
 		}
-	case "claude-sdk@0.3.332/local-skill-v1":
+	case "claude-sdk@0.3.332/local-skill-v1", "claude-sdk@0.3.334/local-skill-v1":
 		if len(plan.Children) != 0 || len(plan.EffectiveTools) != 0 || plan.ResolvedEffort != "" || plan.ContinuationRequiresEvidence {
 			return fail()
 		}
-	case "claude-sdk@0.3.332/sonnet46-one-read-child-v1":
+	case "claude-sdk@0.3.332/sonnet46-one-read-child-v1", "claude-sdk@0.3.334/sonnet46-one-read-child-v1":
 		if len(plan.Children) != 1 || plan.Model != "claude-sonnet-4-6" || plan.ResolvedEffort != "high" || actionHash(plan.EffectiveTools) != actionHash([]string{"Read"}) || !plan.ContinuationRequiresEvidence {
 			return fail()
 		}
@@ -160,7 +160,7 @@ func selectedNativeLedger(worker Worker, message WorkerMessage, frame nativeCont
 			continue
 		}
 		var usage UsageObservation
-		if decodeJSONWithNumbers(row.Raw, &usage) != nil || !validContinuationUsage(usage) || usage.CounterBasis != ClaudeChildUsageBasis || !usage.Final || !usage.Complete || usage.CostIncomplete || usage.CounterReset {
+		if decodeJSONWithNumbers(row.Raw, &usage) != nil || !validContinuationUsage(usage) || usage.CounterBasis != plan.Profile+"/modelUsage" || !usage.Final || !usage.Complete || usage.CostIncomplete || usage.CounterReset {
 			return fail()
 		}
 		finalUsage = true

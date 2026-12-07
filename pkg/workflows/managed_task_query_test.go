@@ -55,7 +55,7 @@ func TestManagedConversationAdmissionDoesNotParseUnrelatedTerminals(t *testing.T
 		t.Fatal(err)
 	}
 	marker.Attempt.State = "settled"
-	marker.Attempt.Terminal = &SessionResult{Status: RunStatusSucceeded, SessionID: "session", ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", Outputs: map[string]any{"text": strings.Repeat("x", 1<<20), "cost_usd": float64(0), "usage": map[string]any{"input_tokens": 16, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
+	marker.Attempt.Terminal = &SessionResult{Status: RunStatusSucceeded, SessionID: "session", ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.334", Outputs: map[string]any{"text": strings.Repeat("x", 1<<20), "cost_usd": float64(0), "usage": map[string]any{"input_tokens": 16, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}}
 	marker.Attempt.SessionID = "session"
 	marker.Attempt.TerminalSHA256, _ = managedResultDigest(*marker.Attempt.Terminal)
 	identity.SessionID = "session"

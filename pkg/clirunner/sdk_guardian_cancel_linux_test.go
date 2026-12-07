@@ -384,7 +384,7 @@ export function query({prompt,options}) {
  original.once('exit',(code,signal)=>writeFileSync('original-exit',JSON.stringify({code,signal})));
  const pending=()=>{process.stdout.write(JSON.stringify({version:2,type:'progress',data:{type:'pending-readback',guardian_pid:process.ppid,bridge_pid:process.pid,original_pid:original.pid}})+'\n');return new Promise((resolve,r)=>{reject=r;});};
  return {
- initializationResult:async()=>PHASE==='initialization'?pending():({claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
+ initializationResult:async()=>PHASE==='initialization'?pending():({claude_code_version:'2.1.334',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
  getSettings:async()=>pending(), close(){reject?.(Error('RAW_SECRET pendingControlResponse rejected'));},interrupt:async()=>{},
  async *[Symbol.asyncIterator](){const row=await prompt[Symbol.asyncIterator]().next();if(!row.done)writeFileSync('prompted','unexpected');}
  };}`
@@ -448,7 +448,7 @@ export function query({prompt,options}) {
 func TestNativeHighRunnerCleanupKeepsIndependentControlFailure(t *testing.T) {
 	const sdk = `export const tool=()=>{};export const createSdkMcpServer=()=>{};
 export function query(){return {
- initializationResult:async()=>({claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
+ initializationResult:async()=>({claude_code_version:'2.1.334',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
  getSettings:async()=>{process.stdout.write(JSON.stringify({version:2,type:'progress',data:{type:'owned-cleanup',guardian_pid:process.ppid,bridge_pid:process.pid}})+'\n');return {applied:{model:'claude-sonnet-4-6',effort:'medium'}};},close(){},interrupt:async()=>{},async *[Symbol.asyncIterator](){}
  };}`
 	runner := sdkFailureDiagnosticRunner(t, sdk)

@@ -30,7 +30,7 @@ func planCLIRequest() clirunner.PlanAdmissionRequest {
 		"workflows/main.yml":      "jobs: {review: {steps: [{uses: agent/run, with: {agent: reviewer.yaml, prompt: Review}}]}}\n",
 		"workflows/reviewer.yaml": "name: reviewer\ndescription: Review\ninstructions: Inspect captured material\ntool-policy: read-only\n",
 		"bridge/bridge.mjs":       "// captured bytes; never executed\n",
-		"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.332"}`,
+		"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.334"}`,
 	} {
 		request.Sources = append(request.Sources, clirunner.PlanSource{Classification: "nonsecret", Input: workflows.AssetInput{Path: name, Mode: 0644, Data: []byte(data)}})
 	}

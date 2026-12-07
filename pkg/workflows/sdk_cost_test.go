@@ -139,7 +139,7 @@ func testManagedSDKKnownTerminalCost(t *testing.T, annotated bool) {
 		t.Fatal(err)
 	}
 	baselineBefore := string(raw)
-	result := SessionResult{Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", SessionID: id.SessionID, Outputs: map[string]any{"text": "known output", "usage": usage, "cost_usd": 0.000246}}
+	result := SessionResult{Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.334", SessionID: id.SessionID, Outputs: map[string]any{"text": "known output", "usage": usage, "cost_usd": 0.000246}}
 	if annotated {
 		result.Outputs["provider"] = "claude-sdk"
 		result.Outputs["model"] = id.Model
@@ -333,7 +333,7 @@ func TestManagedSDKTerminalRejectsOutputIdentitySubstitution(t *testing.T) {
 					t.Fatal(err)
 				}
 				id.SessionID = "session"
-				result := SessionResult{Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", SessionID: id.SessionID, Outputs: map[string]any{"usage": usage, "cost_usd": 0.000123}}
+				result := SessionResult{Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.334", SessionID: id.SessionID, Outputs: map[string]any{"usage": usage, "cost_usd": 0.000123}}
 				if stage == "repeated-known" {
 					if err := RecordManagedSDKTerminalCost(ctx, id.RunID, id.ID, result); err != nil {
 						t.Fatal(err)

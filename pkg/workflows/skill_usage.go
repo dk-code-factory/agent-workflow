@@ -9,7 +9,7 @@ import (
 	"math"
 )
 
-const ClaudeChildUsageBasis = "claude-sdk@0.3.332/sonnet46-one-read-child-v1/modelUsage"
+const ClaudeChildUsageBasis = "claude-sdk@0.3.334/sonnet46-one-read-child-v1/modelUsage"
 
 var ErrUsageCounterConflict = errors.New("original native skill session usage counter conflicts with its retained highwater")
 

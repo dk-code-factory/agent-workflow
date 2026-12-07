@@ -595,7 +595,7 @@ class CertificationTests(unittest.TestCase):
                 continue
             scenario = json.loads((e2e.ROOT / 'conformance/scenarios' / (row['scenario']+'.json')).read_text())
             provider = row['provider']
-            versions = {provider: 'claude-agent-sdk@0.3.332' if provider == 'claude-sdk' else 'codex-cli 0.172.0' if provider.startswith('codex') else '2.1.323 (Claude Code)'}
+            versions = {provider: 'claude-agent-sdk@0.3.334' if provider == 'claude-sdk' else 'codex-cli 0.172.0' if provider.startswith('codex') else '2.1.323 (Claude Code)'}
             if row['scenario'].startswith('mixed-development-'):
                 versions['codex-app-server'] = 'codex_cli_rs/0.172.0 (Linux 6.11.0; x86_64)'
             record = dict(row, engine={'commit': self.commit, 'source_fingerprint': self.fingerprint, 'version': self.policy['version'], 'dirty': 'false'},

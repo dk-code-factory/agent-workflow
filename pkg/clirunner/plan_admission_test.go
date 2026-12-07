@@ -38,7 +38,7 @@ func nativePlanFixture() PlanAdmissionRequest {
 		"workflows/main.yml":      "jobs: {review: {steps: [{id: inspect, uses: agent/run, with: {agent: reviewer.yaml, prompt: Review}}]}}\n",
 		"workflows/reviewer.yaml": "name: reviewer\ndescription: Review changes\ninstructions: Inspect the proposal\ntool-policy: read-only\n",
 		"role.md":                 "Captured role instructions.\n", "bridge/bridge.mjs": "// captured bridge, never executed\n",
-		"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.332"}`,
+		"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.334"}`,
 	} {
 		request.Sources = append(request.Sources, PlanSource{Classification: "nonsecret", Input: workflows.AssetInput{Path: name, Mode: 0644, Data: []byte(data)}})
 	}

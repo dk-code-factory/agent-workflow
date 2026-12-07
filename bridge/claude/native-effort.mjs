@@ -1,6 +1,6 @@
 // This compatibility boundary deliberately targets one installed SDK/CLI pair.
 // Unknown getter contents are never copied into bridge output or errors.
-export const nativeHighProfile = 'claude-sdk@0.3.332/cli-2.1.332/sonnet46-native-high-v1';
+export const nativeHighProfile = 'claude-sdk@0.3.334/cli-2.1.334/sonnet46-native-high-v1';
 export const nativeHighModel = 'claude-sonnet-4-6';
 class NativeEffortIntegrityError extends Error {}
 export const nativeEffortIntegrityError = () => new NativeEffortIntegrityError('Native effort control integrity failed');
@@ -25,7 +25,7 @@ export function nativeEffortControl(expected, requestedSession = '') {
       try {
         await Promise.race([lifetime.then(error => { throw error; }), (async () => {
           const init = await query.initializationResult();
-          if (init?.claude_code_version !== '2.1.332' || init.hooks_applied !== true || init.hook_on_failure_supported !== true || !Array.isArray(init.models) || init.models.length > 256) fail();
+          if (init?.claude_code_version !== '2.1.334' || init.hooks_applied !== true || init.hook_on_failure_supported !== true || !Array.isArray(init.models) || init.models.length > 256) fail();
           const rows = init.models.filter(row => row?.value === nativeHighModel);
           const row = rows[0];
           if (rows.length !== 1 || row.resolvedModel !== nativeHighModel || row.supportsEffort !== true || !Array.isArray(row.supportedEffortLevels) || row.supportedEffortLevels.length > 8 || row.supportedEffortLevels.some(x => typeof x !== 'string' || x.length > 16) || !row.supportedEffortLevels.includes('high')) fail();

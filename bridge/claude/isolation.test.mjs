@@ -17,7 +17,7 @@ test('managed environment overrides inherited compaction settings', () => {
 });
 
 test('known builtin native hooks are explicitly disabled', () => {
-  for (const name of ['agents-md', 'telemetry', 'privacy', 'plugin-authoring', 'easel']) {
+  for (const name of ['agents-md', 'telemetry', 'privacy', 'plugin-authoring', 'easel', 'verbs']) {
     assert.equal(isolatedSettings.enabledPlugins['cc-plugin-' + name + '@builtin'], false);
   }
 });
@@ -79,7 +79,7 @@ test('reject unknown plugins, missing evidence, skills and delegation while reta
 });
 
 test('selected skill requires qualified acknowledgement and exact later plugin set', () => {
-  const init = {claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};
+  const init = {claude_code_version:'2.1.334',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};
   assert.doesNotThrow(() => assertSkillAcknowledgement(init,'aw-probe:probe'));
   for (const changes of [{plugins_applied:false},{plugins_applied:undefined},{commands:[]},{claude_code_version:'2.1.319'},{hooks_applied:false},{hook_on_failure_supported:false}]) assert.throws(() => assertSkillAcknowledgement({...init,...changes},'aw-probe:probe'));
   const skill={name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin'};
@@ -93,11 +93,11 @@ test('selected skill requires qualified acknowledgement and exact later plugin s
 });
 
 test('native task read-only policy requires exact grants and verified blocking hooks', () => {
-  const policy = {mode:'read-only',provider:'claude-sdk',profile:'claude-sdk@0.3.332/native-task-read-only-v1',native_tools:['Read']};
+  const policy = {mode:'read-only',provider:'claude-sdk',profile:'claude-sdk@0.3.334/native-task-read-only-v1',native_tools:['Read']};
   assert.doesNotThrow(() => assertNativeTaskPolicy(policy,['Read']));
   for (const changes of [{mode:'unrestricted'},{provider:'codex-app-server'},{profile:'future'},{native_tools:['Bash']},{native_tools:['Read','Read']}]) assert.throws(() => assertNativeTaskPolicy({...policy,...changes},['Read']));
   assert.throws(() => assertNativeTaskPolicy(policy,['Read','Bash']));
-  const acknowledgement={claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true};
+  const acknowledgement={claude_code_version:'2.1.334',hooks_applied:true,hook_on_failure_supported:true};
   assert.doesNotThrow(() => assertNativeTaskAcknowledgement(acknowledgement));
   for (const changes of [{claude_code_version:'future'},{hooks_applied:false},{hook_on_failure_supported:undefined}]) assert.throws(() => assertNativeTaskAcknowledgement({...acknowledgement,...changes}));
   const init={plugins:[],skills:[],tools:['Read']};
@@ -156,7 +156,7 @@ test('actual bridge catch returns only rejected SDK init diagnostic in ordinary 
       export const tool=()=>{}; export const createSdkMcpServer=()=>{};
       export function query() { return {
         close() {},
-        async initializationResult() { return {claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}; },
+        async initializationResult() { return {claude_code_version:'2.1.334',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}; },
         async *[Symbol.asyncIterator]() { yield ${JSON.stringify(rejected)}; throw new Error('unexpected continued provider iteration'); }
       }; }
     `);
@@ -172,7 +172,7 @@ test('actual bridge catch returns only rejected SDK init diagnostic in ordinary 
     const timer=setTimeout(()=>child.kill('SIGKILL'),5000);
     const code=await new Promise((resolve,reject)=>{
       child.on('error',reject);child.on('close',resolve);
-      child.stdin.write(JSON.stringify({version:2,type:'turn_start',workspace:dir,tools:['Skill','Read'],prompt:'fixture',skill:{name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin',arguments:'',profile:'claude-sdk@0.3.332/local-skill-v1'}})+'\n');
+      child.stdin.write(JSON.stringify({version:2,type:'turn_start',workspace:dir,tools:['Skill','Read'],prompt:'fixture',skill:{name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin',arguments:'',profile:'claude-sdk@0.3.334/local-skill-v1'}})+'\n');
     }).finally(()=>clearTimeout(timer));
     assert.equal(code,1,stderr);
     const frames=stdout.trim().split('\n').map(line=>JSON.parse(line));
@@ -219,7 +219,7 @@ test('actual bridge selected child init derives formatting solely from original 
         export const tool=()=>{};export const createSdkMcpServer=()=>{};
         export function query(){return{
           close(){},
-          async initializationResult(){return{claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};},
+          async initializationResult(){return{claude_code_version:'2.1.334',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]};},
           async *[Symbol.asyncIterator](){yield ${JSON.stringify(init)};throw new Error('original-post-init-marker');}
         };}
       `);
@@ -234,7 +234,7 @@ test('actual bridge selected child init derives formatting solely from original 
       const timer=setTimeout(()=>child.kill('SIGKILL'),5000);
       const code=await new Promise((resolve,reject)=>{
         child.on('error',reject);child.on('close',resolve);
-        child.stdin.write(JSON.stringify({version:2,type:'turn_start',workspace:dir,model:'claude-sonnet-4-6',tools:['Agent','Read','Skill'],prompt:'fixture',...(schema?{schema:{type:'object'}}:{}),skill:{name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin',arguments:'',profile:'claude-sdk@0.3.332/sonnet46-one-read-child-v1',child:{name:'review',type:'aw-child-review',model:'claude-sonnet-4-6',effort:'high',max_turns:2,max_calls:1,background:false,prompt:'original-child',description:'original-desc',resources:['/owned/plugin/skills/probe/refs/rules.md']}}})+'\n');
+        child.stdin.write(JSON.stringify({version:2,type:'turn_start',workspace:dir,model:'claude-sonnet-4-6',tools:['Agent','Read','Skill'],prompt:'fixture',...(schema?{schema:{type:'object'}}:{}),skill:{name:'probe',qualified:'aw-probe:probe',root:'/owned/plugin',arguments:'',profile:'claude-sdk@0.3.334/sonnet46-one-read-child-v1',child:{name:'review',type:'aw-child-review',model:'claude-sonnet-4-6',effort:'high',max_turns:2,max_calls:1,background:false,prompt:'original-child',description:'original-desc',resources:['/owned/plugin/skills/probe/refs/rules.md']}}})+'\n');
       }).finally(()=>clearTimeout(timer));
       assert.equal(code,1,stderr);
       const frames=stdout.trim().split('\n').map(line=>JSON.parse(line));const terminal=frames.at(-1);

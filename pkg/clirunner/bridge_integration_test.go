@@ -233,7 +233,7 @@ func TestSDKProviderModelObservationScriptedParents(t *testing.T) {
 				}
 				sdk := `export const tool=()=>{};export const createSdkMcpServer=()=>{};
 export function query({options}) {return {
- initializationResult:async()=>({claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}),interrupt:async()=>{},close(){},
+ initializationResult:async()=>({claude_code_version:'2.1.334',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}),interrupt:async()=>{},close(){},
  async *[Symbol.asyncIterator]() {
   const session_id='original-session',child=process.env.MODEL_PROFILE==='child',mode=process.env.MODEL_CASE;
   const invoke=input=>options.hooks.PreToolUse[0].hooks[0]({...input,session_id,effort:{level:'high'}});
@@ -257,7 +257,7 @@ export function query({options}) {return {
  }
 };}`
 				for name, raw := range map[string]string{
-					"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.332"}`,
+					"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.334"}`,
 					"node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs":      sdk,
 					"node_modules/zod/package.json":                            `{"type":"module","exports":"./index.mjs"}`,
 					"node_modules/zod/index.mjs":                               `export const z={};`,
@@ -302,7 +302,7 @@ export function query({options}) {return {
 				defer cancel()
 				stopTurn := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
 				defer stopTurn()
-				skill := map[string]any{"profile": "claude-sdk@0.3.332/local-skill-v1", "name": "probe", "qualified": "aw-probe:probe", "root": root, "arguments": "exact"}
+				skill := map[string]any{"profile": "claude-sdk@0.3.334/local-skill-v1", "name": "probe", "qualified": "aw-probe:probe", "root": root, "arguments": "exact"}
 				tools := []string{"Skill"}
 				if profile == "child" {
 					skill["profile"] = claudeSkillChildProfile

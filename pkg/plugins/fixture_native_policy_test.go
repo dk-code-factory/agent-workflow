@@ -199,7 +199,7 @@ func TestPluginFixtureNativePolicyRejectsReceiptChanges(t *testing.T) {
 			case "tools":
 				receipt = strings.Replace(receipt, "native-tools: []", "native-tools: [Read]", 1)
 			case "profile":
-				receipt = strings.Replace(receipt, fixtureReadOnlyProfile, "claude-sdk@0.3.332/native-task-read-only-v1", 1)
+				receipt = strings.Replace(receipt, fixtureReadOnlyProfile, "claude-sdk@0.3.334/native-task-read-only-v1", 1)
 			case "provider":
 				receipt = strings.Replace(receipt, "provider: claude-sdk", "provider: codex-app-server", 1)
 			case "mode":
