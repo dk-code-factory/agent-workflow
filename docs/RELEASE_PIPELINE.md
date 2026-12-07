@@ -74,8 +74,15 @@ inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`; the recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
+Within a selected CI shard, `--jobs` distributes those tests into weighted
+batches that run in separate Go test processes. The shared race action uses
+`nproc` workers to use the runner's CPUs without adding GitHub jobs. Each
+process keeps its own environment and test fixtures; failures from any batch
+fail the shard. `--jobs 1` retains sequential execution. The large legacy
+checkpoint decoder matrix has independent top-level parts so one test cannot
+hold an entire batch. All existing shape and mutation cases still execute.
 PR and pre-release shards upload top-level timing reports, including pass/skip
-status and the exact selected names. Each report is also printed after
+status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
 telemetry service failure cannot invalidate successful tests. Use only complete
 successful Linux amd64 reports from one source commit to refresh the timing

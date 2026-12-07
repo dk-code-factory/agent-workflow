@@ -42,7 +42,7 @@ runs:
         PACKAGE: ./pkg/${{ inputs.suite }}
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
-      run: go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --report "$RUNNER_TEMP/race-timings.json"
+      run: go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$(nproc)" --report "$RUNNER_TEMP/race-timings.json"
     - name: Upload race test timings
       if: always()
       # Reports also remain in the job log; telemetry cannot invalidate tests.

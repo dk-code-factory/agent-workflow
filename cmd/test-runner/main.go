@@ -360,7 +360,7 @@ type timingReport struct {
 	Returncode int               `json:"returncode"`
 }
 
-func (r *runner) runTask(ctx context.Context, t task, cache bool, report string) int {
+func testArgs(t task, cache bool) []string {
 	timeout := "90m"
 	if t.Package == workflowPackage {
 		timeout = "120m"
@@ -382,10 +382,18 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 	if !cache {
 		args = append(args, "-count=1")
 	}
+	return args
+}
+
+func (r *runner) runTask(ctx context.Context, t task, cache bool, report string) int {
 	if report == "" {
-		return r.execute(ctx, args, nil, r.stdout)
+		return r.execute(ctx, testArgs(t, cache), nil, r.stdout)
 	}
-	args = append(args, "-json")
+	return r.writeReport(r.runTimedTask(ctx, t, cache), report)
+}
+
+func (r *runner) runTimedTask(ctx context.Context, t task, cache bool) timingReport {
+	args := append(testArgs(t, cache), "-json")
 	reader, writer := io.Pipe()
 	status := make(chan int, 1)
 	go func() { code := r.execute(ctx, args, nil, writer); writer.Close(); status <- code }()
@@ -431,7 +439,11 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 			code = 1
 		}
 	}
-	data := timingReport{t.Package, t.Tests, results, code}
+	return timingReport{t.Package, t.Tests, results, code}
+}
+
+func (r *runner) writeReport(data timingReport, report string) int {
+	code := data.Returncode
 	encoded, _ := json.MarshalIndent(data, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(report), 0755); err != nil {
 		fmt.Fprintln(r.stderr, err)
@@ -444,6 +456,48 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 	compact, _ := json.Marshal(data)
 	fmt.Fprintln(r.stdout, "RACE_TIMING_REPORT="+string(compact))
 	return code
+}
+
+// Separate processes keep environment-mutating fixtures isolated while the
+// selected CI shard uses its runner's CPU capacity. Only the aggregate report
+// is published, with the original selection and every batch's actual results.
+func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bool, report string) int {
+	if jobs == 1 {
+		return r.runTask(ctx, selected, cache, report)
+	}
+	durations, err := loadDurations(filepath.Join(r.root, "scripts", "race-test-durations.json"), selected.Package)
+	if err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	groups, err := partition(selected.Tests, min(jobs, len(selected.Tests)), durations)
+	if err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	tasks := make([]task, len(groups))
+	for i, tests := range groups {
+		tasks[i] = task{selected.Package, tests}
+	}
+	data := timingReport{Package: selected.Package, Selected: selected.Tests, Results: map[string]result{}}
+	var mu sync.Mutex
+	code := runTasks(ctx, tasks, jobs, func(t task) int {
+		if report == "" {
+			return r.runTask(ctx, t, cache, "")
+		}
+		batch := r.runTimedTask(ctx, t, cache)
+		mu.Lock()
+		for name, result := range batch.Results {
+			data.Results[name] = result
+		}
+		mu.Unlock()
+		return batch.Returncode
+	})
+	if report == "" {
+		return code
+	}
+	data.Returncode = code
+	return r.writeReport(data, report)
 }
 
 func (r *runner) run(ctx context.Context, o options) int {
@@ -465,6 +519,7 @@ func (r *runner) run(ctx context.Context, o options) int {
 			fmt.Fprintln(r.stderr, err)
 			return 1
 		}
+		return r.runShard(ctx, tasks[0], o.jobs, o.cache, o.report)
 	}
 	return runTasks(ctx, tasks, o.jobs, func(t task) int { return r.runTask(ctx, t, o.cache, o.report) })
 }

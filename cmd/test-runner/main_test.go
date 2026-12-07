@@ -296,6 +296,86 @@ func TestReportsStreamAndAccountForEverySelectedTest(t *testing.T) {
 	}
 }
 
+func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failure=%v", failure), func(t *testing.T) {
+			r := fixtureRunner(t)
+			var output bytes.Buffer
+			r.stdout = &lockedWriter{writer: &output}
+			selected := task{workflowPackage, []string{"TestA", "TestB", "TestNew"}}
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			var mu sync.Mutex
+			seen := map[string]int{}
+			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
+				if !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") || !slices.Contains(args, "-json") {
+					t.Errorf("lost race checking, fresh execution or timing events: %v", args)
+				}
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return 1
+				}
+				pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
+				code := 0
+				for _, name := range selected.Tests {
+					if !pattern.MatchString(name) {
+						continue
+					}
+					mu.Lock()
+					seen[name]++
+					mu.Unlock()
+					action := "pass"
+					if failure && name == "TestB" {
+						action, code = "fail", 7
+					}
+					fmt.Fprintf(out, "{\"Action\":%q,\"Test\":%q,\"Elapsed\":2}\n", action, name)
+				}
+				return code
+			}
+			path := filepath.Join(t.TempDir(), "shard.json")
+			done := make(chan int, 1)
+			go func() { done <- r.runShard(t.Context(), selected, 2, false, path) }()
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					close(release)
+					t.Fatal("selected shard did not start two concurrent test processes")
+				}
+			}
+			close(release)
+			want := 0
+			if failure {
+				want = 7
+			}
+			if code := <-done; code != want {
+				t.Fatalf("status %d, want %d", code, want)
+			}
+			for _, name := range selected.Tests {
+				if seen[name] != 1 {
+					t.Fatalf("test %s ran %d times", name, seen[name])
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report timingReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Returncode != want || !slices.Equal(report.Selected, selected.Tests) || len(report.Results) != len(selected.Tests) {
+				t.Fatalf("incomplete aggregate report: %+v", report)
+			}
+			if strings.Count(output.String(), "RACE_TIMING_REPORT=") != 1 {
+				t.Fatalf("expected one shard report: %s", output.String())
+			}
+		})
+	}
+}
+
 func TestRepositorySuitesDiscoverPackagesAndIncludeExampleNormally(t *testing.T) {
 	for _, suite := range []string{"support", "core", "all", "native"} {
 		r := fixtureRunner(t)
