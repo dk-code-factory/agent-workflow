@@ -387,7 +387,7 @@ func TestPluginFixtureSelectedSkillAdmissionOwnsControls(t *testing.T) {
 			case "child":
 				copy.Children = []workflows.SkillChild{{Name: "review"}}
 			case "profile":
-				copy.Profile = "claude-sdk@0.3.332/local-skill-v1"
+				copy.Profile = "claude-sdk@0.3.334/local-skill-v1"
 			case "continuation":
 				copy.ContinuationRequiresEvidence = true
 			case "runtime-authority":

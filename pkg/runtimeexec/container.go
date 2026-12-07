@@ -99,7 +99,7 @@ func CheckImagePlatform(ctx context.Context, policy Policy, bridge bool, platfor
 	if labels["agent-workflow.guardian-protocol"] != GuardianProtocol {
 		return fmt.Errorf("image lacks the required container lifetime guardian")
 	}
-	if bridge && (labels["agent-workflow.bridge-protocol"] != "2" || labels["agent-workflow.claude-sdk"] != "0.3.332") {
+	if bridge && (labels["agent-workflow.bridge-protocol"] != "2" || labels["agent-workflow.claude-sdk"] != "0.3.334") {
 		return fmt.Errorf("image bridge/SDK versions are incompatible")
 	}
 	return nil

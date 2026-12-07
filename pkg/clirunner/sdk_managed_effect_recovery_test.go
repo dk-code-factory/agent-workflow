@@ -237,7 +237,7 @@ func testSDKManagedEffectRecoveryHold(t *testing.T, mode string) {
 		t.Fatal("SDK hold lost session or consumed allowance", before, err)
 	}
 	messages, err := manager.Messages(ctx, run.ID, worker.ID)
-	if err != nil || len(messages) != 2 || messages[0].ID != original.ID || messages[0].StartedAt.IsZero() || messages[0].UnsafeFailureClass != "integrity" || messages[0].Result.SessionID != before.SessionID || messages[0].Result.ProviderVersion != "claude-agent-sdk@0.3.332" || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || !messages[1].StartedAt.IsZero() {
+	if err != nil || len(messages) != 2 || messages[0].ID != original.ID || messages[0].StartedAt.IsZero() || messages[0].UnsafeFailureClass != "integrity" || messages[0].Result.SessionID != before.SessionID || messages[0].Result.ProviderVersion != "claude-agent-sdk@0.3.334" || messages[1].ID != queued.ID || messages[1].Status != workflows.RunStatusQueued || !messages[1].StartedAt.IsZero() {
 		t.Fatal("SDK original identity or ordered mailbox changed", messages, err)
 	}
 	beforeMessages, err := json.Marshal(messages)

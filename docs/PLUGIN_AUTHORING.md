@@ -1345,8 +1345,8 @@ release-certification and retained successful artifacts unchanged.
 ### Native Claude high effort
 
 Native definitions can declare `reasoning-effort: high` with the pinned local
-Claude SDK 0.3.332, CLI 2.1.332 and canonical `claude-sonnet-4-6` model. The engine
-retains profile `claude-sdk@0.3.332/cli-2.1.332/sonnet46-native-high-v1` internally.
+Claude SDK 0.3.334, CLI 2.1.334 and canonical `claude-sonnet-4-6` model. The engine
+retains profile `claude-sdk@0.3.334/cli-2.1.334/sonnet46-native-high-v1` internally.
 Every catalog member must pass admission, including unselected high definitions.
 Use `output.repair-attempts: 0`; supplied skills, child flows, read-only policy
 composition, other effort values and model aliases are outside this profile.

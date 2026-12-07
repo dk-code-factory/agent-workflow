@@ -217,7 +217,7 @@ func TestNativeHighSDKCheckpointRetainsProvisionalReceipt(t *testing.T) {
 	}
 	result := original.Result
 	result.ProviderStatus = "success"
-	result.ProviderVersion = "claude-agent-sdk@0.3.332"
+	result.ProviderVersion = "claude-agent-sdk@0.3.334"
 	result.TaskEffort.Agent, result.TaskEffort.InvocationID = w.ID, msg.ID
 	result.Outputs = map[string]any{"text": "original", "cost_usd": float64(0), "usage": map[string]any{"input_tokens": 16, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
 	if err = store.ObserveUsage(ctx, id, UsageUpdate{Key: "sdk-response:known-terminal", Provider: "claude-sdk", Model: "fixture", SessionID: "session", Usage: result.Outputs["usage"].(map[string]any), Incomplete: true}); err != nil {
@@ -318,7 +318,7 @@ func (s *nativeHighTerminalSession) UsageProvider(string, string) (string, strin
 }
 func (s *nativeHighTerminalSession) RunTurn(ctx context.Context, req SessionRequest, emit func(ProviderEvent)) (SessionResult, error) {
 	s.calls++
-	result := SessionResult{Status: RunStatusSucceeded, SessionID: "original-session", ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", Outputs: map[string]any{"text": "original"}}
+	result := SessionResult{Status: RunStatusSucceeded, SessionID: "original-session", ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.334", Outputs: map[string]any{"text": "original"}}
 	result.TaskEffort = &NativeTaskEffortEvidence{Profile: ClaudeNativeHighProfile, Model: ClaudeNativeHighModel, Requested: "high", Applied: "high", DefinitionIdentity: NativeTaskDefinitionIdentity(req.Definition), Agent: req.ParentWorkerID, InvocationID: req.InvocationID, SessionFingerprint: NativeTaskSessionFingerprint(result.SessionID)}
 	if err := BeginManagedSDKInvocation(ctx, req.RunID, req.InvocationID, ClaudeNativeHighModel); err != nil {
 		return result, err

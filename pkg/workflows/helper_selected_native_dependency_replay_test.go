@@ -318,7 +318,7 @@ func TestSelectedLedgerReplayExactEncodedBoundary(t *testing.T) {
 }
 
 func TestSelectedLedgerReplayActualProfiles(t *testing.T) {
-	for _, profile := range []string{selectedCodexProfile, "claude-sdk@0.3.332/local-skill-v1", selectedChildProfile} {
+	for _, profile := range []string{selectedCodexProfile, "claude-sdk@0.3.334/local-skill-v1", selectedChildProfile} {
 		t.Run(profile, func(t *testing.T) {
 			runSelectedDependencyCase(t, profile, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
 				got, err := selectedDependencyRead(ctx, s, ac)

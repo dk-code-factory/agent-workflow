@@ -20,12 +20,12 @@ func TestPublicWorkerUncertainEffectRetainsObservedInvocation(t *testing.T) {
 	if err := os.MkdirAll(metadata, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(metadata, "package.json"), []byte(`{"version":"0.3.332"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(metadata, "package.json"), []byte(`{"version":"0.3.334"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	script := `import readline from 'node:readline';
 const emit=x=>process.stdout.write(JSON.stringify({version:2,...x})+'\n');let model,tool;
-emit({type:'hello',provider_version:'claude-agent-sdk@0.3.332'});
+emit({type:'hello',provider_version:'claude-agent-sdk@0.3.334'});
 for await(const line of readline.createInterface({input:process.stdin})){
  const f=JSON.parse(line);
  if(f.type==='turn_start'){model=f.model||'fixture-model';tool=f.broker_tools.find(t=>t.server==='conformance_uncertain');emit({type:'broker_model_identity',data:{requested:f.model||'',resolved:model}});}
@@ -108,7 +108,7 @@ for await(const line of readline.createInterface({input:process.stdin})){
 	if err = collectObservations(root, &report); err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Invocations) != 1 || report.ProviderVersions["claude-sdk"] != "claude-agent-sdk@0.3.332" {
+	if len(report.Invocations) != 1 || report.ProviderVersions["claude-sdk"] != "claude-agent-sdk@0.3.334" {
 		t.Fatalf("missing observed invocation: %+v", report)
 	}
 	store, err := workflows.OpenSQLiteInspection(filepath.Join(root, ".agent-workflow"))
@@ -134,7 +134,7 @@ for await(const line of readline.createInterface({input:process.stdin})){
 		for _, msg := range messages {
 			t.Logf("durable message id=%s status=%s version=%s", msg.ID, msg.Status, msg.Result.ProviderVersion)
 			for _, u := range usage.Invocations {
-				if u.ID == msg.ID && u.WorkerID == worker.ID && u.Provider == "claude-sdk" && msg.Result.ProviderVersion == "claude-agent-sdk@0.3.332" {
+				if u.ID == msg.ID && u.WorkerID == worker.ID && u.Provider == "claude-sdk" && msg.Result.ProviderVersion == "claude-agent-sdk@0.3.334" {
 					found = true
 				}
 			}
@@ -150,7 +150,7 @@ for await(const line of readline.createInterface({input:process.stdin})){
 	if err = collectWorkerObservations(ctx, store, run.ID, usage, &report); err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Invocations) != 1 || len(report.ProviderVersions) != 1 || report.ProviderVersions["claude-sdk"] != "claude-agent-sdk@0.3.332" {
+	if len(report.Invocations) != 1 || len(report.ProviderVersions) != 1 || report.ProviderVersions["claude-sdk"] != "claude-agent-sdk@0.3.334" {
 		t.Fatalf("duplicate or missing invocation: %+v", report)
 	}
 	raw, _ = json.Marshal(report)
@@ -158,7 +158,7 @@ for await(const line of readline.createInterface({input:process.stdin})){
 }
 
 func TestWorkerObservationRequiresOriginalIdentity(t *testing.T) {
-	const version = "claude-agent-sdk@0.3.332"
+	const version = "claude-agent-sdk@0.3.334"
 	for _, name := range []string{"failed", "success", "owner-loss-journal", "foreign-run", "foreign-worker", "foreign-message", "missing-version", "unavailable-version", "provider-conflict", "output-version-conflict", "version-conflict", "journal-provider-conflict", "journal-version-conflict", "no-cross-invocation-version"} {
 		t.Run(name, func(t *testing.T) {
 			invocation := workflows.InvocationUsage{UsageIdentity: workflows.UsageIdentity{ID: "message", RunID: "run", WorkerID: "worker", Kind: "worker", Provider: "claude-sdk"}}
@@ -210,7 +210,7 @@ func TestWorkerObservationRequiresOriginalIdentity(t *testing.T) {
 func TestProviderIdentityJournalPrecedesTurnCompletion(t *testing.T) {
 	root := t.TempDir()
 	bridge := filepath.Join(root, "bridge.mjs")
-	script := `import readline from 'node:readline';process.stdout.write(JSON.stringify({version:2,type:'hello',provider_version:'claude-agent-sdk@0.3.332'})+'\n');for await(const line of readline.createInterface({input:process.stdin})){if(JSON.parse(line).type==='interrupt')process.exit(0)}`
+	script := `import readline from 'node:readline';process.stdout.write(JSON.stringify({version:2,type:'hello',provider_version:'claude-agent-sdk@0.3.334'})+'\n');for await(const line of readline.createInterface({input:process.stdin})){if(JSON.parse(line).type==='interrupt')process.exit(0)}`
 	if err := os.WriteFile(bridge, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestProviderIdentityJournalPrecedesTurnCompletion(t *testing.T) {
 	if len(report.Invocations) != 1 {
 		t.Fatalf("original identity was not saved before its event: %+v", report)
 	}
-	if got := report.Invocations[0]; got.ID != "original-message" || got.Provider != "claude-sdk" || got.Version != "claude-agent-sdk@0.3.332" {
+	if got := report.Invocations[0]; got.ID != "original-message" || got.Provider != "claude-sdk" || got.Version != "claude-agent-sdk@0.3.334" {
 		t.Fatalf("wrong original invocation: %+v", got)
 	}
 	if err := saveObservation(runner.state, observedInvocation{"original-message", "claude-sdk", "other-version"}); err == nil {

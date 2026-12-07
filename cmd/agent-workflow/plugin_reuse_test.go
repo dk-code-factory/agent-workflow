@@ -48,7 +48,7 @@ func TestDispatcherCLIReuseOperationsStayCold(t *testing.T) {
 	}
 	root := filepath.Join(output, "reuse-cli/plugins/reuse-cli")
 	write(workspace, "agents.yml", "agent-runtime: native\nagents:\n  native:\n    provider: claude-sdk\n    bridge: bridge.mjs\n    model: fixture-model\n    tools: [Read]\n    authentication: {mode: native, credential-env: PRIVATE_TOKEN_REFERENCE}\n")
-	write(workspace, "node_modules/@anthropic-ai/claude-agent-sdk/package.json", `{ "version": "0.3.332" }`)
+	write(workspace, "node_modules/@anthropic-ai/claude-agent-sdk/package.json", `{ "version": "0.3.334" }`)
 	write(workspace, "bridge.mjs", "throw new Error('provider must never start');\n")
 	requestFile := filepath.Join(t.TempDir(), "request.json")
 	t.Setenv("AGENT_WORKFLOW_DISPATCH_PYTHON", python)

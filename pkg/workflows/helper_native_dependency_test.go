@@ -372,10 +372,10 @@ func TestHelperNativeDependencySchemaAssociationsAndNoEffects(t *testing.T) {
 				observation["provider"] = "claude-sdk"
 				observation["scope"] = "last_parent_response"
 				observation["source"] = "sdk.assistant.message.model"
-				observation["provider_version"] = "claude-agent-sdk@0.3.332"
+				observation["provider_version"] = "claude-agent-sdk@0.3.334"
 				delete(observation, "turn_id")
 				observation["response_id"] = "foreign-response"
-				copyMessage.Result.ProviderVersion = "claude-agent-sdk@0.3.332"
+				copyMessage.Result.ProviderVersion = "claude-agent-sdk@0.3.334"
 			case "message-worker":
 				copyMessage.WorkerID = "agent_foreign"
 			case "message-attempt":
@@ -706,7 +706,7 @@ func TestHelperNativeDependencyObservationSchemas(t *testing.T) {
 			if provider == "claude-sdk" {
 				observation["scope"] = "last_parent_response"
 				observation["source"] = "sdk.assistant.message.model"
-				observation["provider_version"] = "claude-agent-sdk@0.3.332"
+				observation["provider_version"] = "claude-agent-sdk@0.3.334"
 				delete(observation, "turn_id")
 				observation["response_id"] = "original-response"
 			}

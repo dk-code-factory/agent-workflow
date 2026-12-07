@@ -316,7 +316,7 @@ await import(%q);
 	if err != nil || report.Summary.InputTokens == nil || *report.Summary.InputTokens != 16 || report.Summary.OutputTokens == nil || *report.Summary.OutputTokens != 5 || !report.Summary.Complete {
 		t.Fatal(report, err)
 	}
-	if after.Result.ProviderVersion != "claude-agent-sdk@0.3.332" {
+	if after.Result.ProviderVersion != "claude-agent-sdk@0.3.334" {
 		t.Fatal("SDK original provider identity changed")
 	}
 	t.Logf("SDK .322 original=%s owner=%s/%d->%s/%d sameStartedAt/Remaining%d/API1/runtimecleaned1/usage16-5/completiontxabort/native-free", message.ID, run.Owner, run.Generation, resumed.Owner, resumed.Generation, remaining)

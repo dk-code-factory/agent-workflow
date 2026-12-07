@@ -227,7 +227,7 @@ func selectedDependencyFixture(t *testing.T, profile string, inspect func(contex
 }
 
 func TestSelectedNativeDependencyOriginalInitial(t *testing.T) {
-	for _, profile := range []string{"codex-app-server@0.172.0/local-skill-no-delegation-v1", "claude-sdk@0.3.332/local-skill-v1"} {
+	for _, profile := range []string{"codex-app-server@0.172.0/local-skill-no-delegation-v1", "claude-sdk@0.3.334/local-skill-v1"} {
 		t.Run(profile, func(t *testing.T) {
 			var observed bool
 			e, _, engine, req := selectedDependencyFixture(t, profile, func(ctx context.Context, s *taskStateService, ac ActionContext) error {

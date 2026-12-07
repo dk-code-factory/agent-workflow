@@ -142,7 +142,7 @@ func recordManagedTaskTerminal(ctx context.Context, tag managedTaskAdmission, re
 		if !bytes.Equal(a, b) {
 			return fmt.Errorf("managed conversation total differs from original responses")
 		}
-	} else if result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.332" {
+	} else if result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.334" {
 		return fmt.Errorf("SDK conversation lacks pinned native success")
 	}
 	result.Outputs, _ = redactValue(result.Outputs, secrets).(map[string]any)
@@ -179,7 +179,7 @@ func recordManagedTaskTerminal(ctx context.Context, tag managedTaskAdmission, re
 		if e != nil {
 			return e
 		}
-		if a.State != "active" || a.RunID != run || a.InvocationID != inv || a.Generation != binding.Generation || a.Owner != binding.Owner || !sameManagedTaskAdmission(a.Admission, current) {
+		if a.Profile != managedSDKProfile || a.State != "active" || a.RunID != run || a.InvocationID != inv || a.Generation != binding.Generation || a.Owner != binding.Owner || !sameManagedTaskAdmission(a.Admission, current) {
 			return fmt.Errorf("SDK conversation admission changed")
 		}
 		if err = validateManagedSDKResponseTotals(ctx, tx, inv, result); err != nil {

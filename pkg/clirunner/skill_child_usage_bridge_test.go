@@ -34,7 +34,7 @@ func TestSkillChildBridgePartialUsageKeepsParentNamespaceSeparate(t *testing.T) 
 			}
 			sdk := `export const tool=()=>{}; export const createSdkMcpServer=()=>{};
 export function query({options}) {return {
- initializationResult:async()=>({claude_code_version:'2.1.332',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}),
+ initializationResult:async()=>({claude_code_version:'2.1.334',plugins_applied:true,hooks_applied:true,hook_on_failure_supported:true,commands:[{name:'aw-probe:probe'}]}),
  interrupt:async()=>{}, close(){},
  async *[Symbol.asyncIterator]() {
   const session_id='original-session', id=process.env.AW_FIXTURE_CALL_ID;
@@ -57,7 +57,7 @@ export function query({options}) {return {
  }
 };}`
 			for name, text := range map[string]string{
-				"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.332"}`,
+				"node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"type":"module","exports":"./sdk.mjs","version":"0.3.334"}`,
 				"node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs":      sdk,
 				"node_modules/zod/package.json":                            `{"type":"module","exports":"./index.mjs"}`,
 				"node_modules/zod/index.mjs":                               `export const z={};`,

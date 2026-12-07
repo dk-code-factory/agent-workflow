@@ -31,7 +31,7 @@ class ManagedContainerInputs(unittest.TestCase):
             bridge=repo/'bridge/claude'
             sdk=bridge/'node_modules/@anthropic-ai/claude-agent-sdk'
             sdk.mkdir(parents=True)
-            (sdk/'package.json').write_text(json.dumps({'version':'0.3.332'}))
+            (sdk/'package.json').write_text(json.dumps({'version':'0.3.334'}))
             (bridge/'bridge.mjs').write_text('// mocked bridge input\n')
             fixtures=repo/'scripts/testdata/managed-container'
             fixtures.mkdir(parents=True)
@@ -70,7 +70,7 @@ class ManagedContainerInputs(unittest.TestCase):
                                     for name,mode in [('production-guardian',0o755),('relay.mjs',0o644),('guardian-fixture.sh',0o755),('bridge/bridge.mjs',0o644)]:
                                         self.assertEqual((context/name).stat().st_mode & 0o777,mode)
                                     self.assertIn('agent-workflow.codex-cli="'+('0.167.1' if native else '0.172.0')+'"', (context/'Dockerfile').read_text())
-                                    self.assertIn('agent-workflow.claude-sdk="0.3.332"', (context/'Dockerfile').read_text())
+                                    self.assertIn('agent-workflow.claude-sdk="0.3.334"', (context/'Dockerfile').read_text())
                                 self.assertTrue((output/'context/production-guardian').is_file())
                                 iid=Path(argv[argv.index('--iidfile')+1])
                                 self.assertEqual(iid,(output if primary else context)/'image-id')

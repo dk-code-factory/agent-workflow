@@ -182,6 +182,15 @@ func (e *Executor) validateNativeTaskPolicies(all map[string]*Workflow) error {
 					if !ok {
 						return fmt.Errorf("native task policy requires an enforcing runtime")
 					}
+					legacy := definition.NativeEffortProfile == legacyClaudeNativeHighProfile || definition.NativePolicy != nil && definition.NativePolicy.Profile == "claude-sdk@0.3.332/native-task-read-only-v1"
+					if legacy {
+						if reader, ok := e.Agents.(interface{ ValidateRetainedNativeTask(*AgentDefinition) error }); ok {
+							if err := reader.ValidateRetainedNativeTask(definition); err != nil {
+								return err
+							}
+							continue
+						}
+					}
 					admitted, err := runner.AdmitNativeTask(definition)
 					if err != nil {
 						return err

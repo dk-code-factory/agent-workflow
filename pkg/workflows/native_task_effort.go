@@ -4,7 +4,8 @@ import "fmt"
 
 // ClaudeNativeHighProfile is an expected compatibility contract, not an
 // assertion that a provider has applied the requested effort.
-const ClaudeNativeHighProfile = "claude-sdk@0.3.332/cli-2.1.332/sonnet46-native-high-v1"
+const ClaudeNativeHighProfile = "claude-sdk@0.3.334/cli-2.1.334/sonnet46-native-high-v1"
+const legacyClaudeNativeHighProfile = "claude-sdk@0.3.332/cli-2.1.332/sonnet46-native-high-v1"
 const ClaudeNativeHighModel = "claude-sonnet-4-6"
 
 // NativeTaskEffortEvidence contains only controller-bound applied controls.
@@ -29,7 +30,7 @@ func validateNativeTaskEffort(d *AgentDefinition) error {
 	if d == nil || d.NativeEffortProfile == "" {
 		return nil
 	}
-	if d.NativeEffortProfile != ClaudeNativeHighProfile || d.Model != ClaudeNativeHighModel || d.ReasoningEffort != "high" || d.ToolPolicy != "" || d.NativePolicy != nil {
+	if (d.NativeEffortProfile != ClaudeNativeHighProfile && d.NativeEffortProfile != legacyClaudeNativeHighProfile) || d.Model != ClaudeNativeHighModel || d.ReasoningEffort != "high" || d.ToolPolicy != "" || d.NativePolicy != nil {
 		return fmt.Errorf("%w: native effort profile changed", ErrActionIntegrity)
 	}
 	return nil

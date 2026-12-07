@@ -27,7 +27,7 @@ func entryPureFixture(t *testing.T) (DispatchEntryPlanIntent, json.RawMessage) {
 	}
 	put(t, i.Scope.Workspace, "agents.yml", "agent-runtime: native\nagents:\n  native:\n    provider: claude-sdk\n    bridge: bridge.mjs\n    model: sonnet\n    tools: [Read]\n    authentication: {mode: native, credential-env: PRIVATE_TOKEN}\n")
 	put(t, i.Scope.Workspace, "bridge.mjs", "throw new Error('must stay cold')\n")
-	put(t, i.Scope.Workspace, "node_modules/@anthropic-ai/claude-agent-sdk/package.json", `{"version":"0.3.332"}`)
+	put(t, i.Scope.Workspace, "node_modules/@anthropic-ai/claude-agent-sdk/package.json", `{"version":"0.3.334"}`)
 	a, err := Capture(i.Scope.OriginalRoot)
 	if err != nil {
 		t.Fatal(err)

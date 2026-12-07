@@ -356,7 +356,7 @@ func helperNativeObservation(result SessionResult) (*helperNativeModelObservatio
 			return fail()
 		}
 	case "claude-sdk":
-		if observation.Scope != "last_parent_response" || observation.Source != "sdk.assistant.message.model" || observation.ProviderVersion != "claude-agent-sdk@0.3.332" || !helperNativeLiteral(observation.ResponseID, 256, false) || fields["response_id"] == nil || fields["turn_id"] != nil {
+		if observation.Scope != "last_parent_response" || observation.Source != "sdk.assistant.message.model" || (observation.ProviderVersion != "claude-agent-sdk@0.3.332" && observation.ProviderVersion != "claude-agent-sdk@0.3.334") || !helperNativeLiteral(observation.ResponseID, 256, false) || fields["response_id"] == nil || fields["turn_id"] != nil {
 			return fail()
 		}
 	default:

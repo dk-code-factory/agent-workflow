@@ -25,6 +25,10 @@ type managedSDKCostCounter struct {
 // Completion commits this mutation set. Known-charge recording evaluates it
 // inside a savepoint and retains only the incomplete original cost receipt.
 func observeManagedSDKFinalTx(ctx context.Context, tx *sql.Tx, id UsageIdentity, result SessionResult) error {
+	basis, err := managedSDKOriginalCostBasis(ctx, tx, id, result)
+	if err != nil {
+		return err
+	}
 	if err := validateManagedSDKResultIdentity(id, result); err != nil {
 		return err
 	}
@@ -33,20 +37,27 @@ func observeManagedSDKFinalTx(ctx context.Context, tx *sql.Tx, id UsageIdentity,
 		return fmt.Errorf("managed SDK cumulative cost identity/value is incomplete")
 	}
 	receipt := managedSDKCostReceipt(id, result)
-	key := "claude-sdk\x00" + result.SessionID + "\x00" + managedSDKCostBasis
+	key := "claude-sdk\x00" + result.SessionID + "\x00" + basis
 	var raw []byte
 	var previous managedSDKCostCounter
-	err := tx.QueryRowContext(ctx, `SELECT record FROM usage_session_counters WHERE origin_id=? AND scope_key=?`, id.RunID, key).Scan(&raw)
+	err = tx.QueryRowContext(ctx, `SELECT record FROM usage_session_counters WHERE origin_id=? AND scope_key=?`, id.RunID, key).Scan(&raw)
 	if err == nil {
 		if err = decodeJSONWithNumbers(raw, &previous); err != nil {
 			return err
 		}
-		if previous.Profile != managedSDKCostBasis || previous.Model != id.Model || previous.SessionID != result.SessionID || previous.InvocationID == "" || previous.Receipt == "" || previous.TotalUSD == nil || costValue(*previous.TotalUSD) == nil {
+		if previous.Profile != basis || previous.Model != id.Model || previous.SessionID != result.SessionID || previous.InvocationID == "" || previous.Receipt == "" || previous.TotalUSD == nil || costValue(*previous.TotalUSD) == nil {
 			return fmt.Errorf("managed SDK cumulative cost baseline is malformed")
 		}
 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
+	} else if basis == legacySDKProfile+"/cumulative-cost-v1" {
+		// A genuinely first old terminal may establish its original namespace.
+		// Retained completion from another original in this session proves a
+		// highwater was already required; losing it cannot reset cumulative cost.
+		if err = validateLegacySDKMissingCostBaseline(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	// An original committed receipt stays idempotent even after later turns
 	// advance this session's baseline. Changed originals never rewrite it.
@@ -99,7 +110,7 @@ func observeManagedSDKFinalTx(ctx context.Context, tx *sql.Tx, id UsageIdentity,
 	if final.Scope != "invocation" || final.CounterBasis != "" || !final.Complete {
 		return fmt.Errorf("managed SDK original final token accounting changed")
 	}
-	final.CounterBasis = managedSDKCostBasis
+	final.CounterBasis = basis
 	final.DeltaCostUSD = &delta
 	final.ReceiptFingerprint = receipt
 	raw, err = json.Marshal(final)
@@ -112,13 +123,49 @@ func observeManagedSDKFinalTx(ctx context.Context, tx *sql.Tx, id UsageIdentity,
 	if previous.TotalUSD != nil && *previous.TotalUSD > *total {
 		return nil // An older original receipt never rewinds a later baseline.
 	}
-	next := managedSDKCostCounter{Profile: managedSDKCostBasis, Model: id.Model, SessionID: result.SessionID, InvocationID: id.ID, Receipt: receipt, TotalUSD: total}
+	next := managedSDKCostCounter{Profile: basis, Model: id.Model, SessionID: result.SessionID, InvocationID: id.ID, Receipt: receipt, TotalUSD: total}
 	raw, err = json.Marshal(next)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO usage_session_counters(origin_id,scope_key,record) VALUES(?,?,?) ON CONFLICT(origin_id,scope_key) DO UPDATE SET record=excluded.record`, id.RunID, key, raw)
 	return err
+}
+
+// This historical-only check grants no execution or accounting authority.
+// The joined original identities scope existing completion evidence; no caller
+// output or provider-version annotation can manufacture an empty baseline.
+func validateLegacySDKMissingCostBaseline(ctx context.Context, tx *sql.Tx, id UsageIdentity) error {
+	rows, err := tx.QueryContext(ctx, `SELECT i.id,i.record,o.record FROM usage_invocations i JOIN usage_observations o ON o.invocation_id=i.id WHERE i.origin_id=? AND i.id<>? AND o.observation_key='final'`, id.RunID, id.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var invocation string
+		var identityRaw, finalRaw []byte
+		if err = rows.Scan(&invocation, &identityRaw, &finalRaw); err != nil {
+			return err
+		}
+		var original UsageIdentity
+		if err = decodeJSONWithNumbers(identityRaw, &original); err != nil {
+			return err
+		}
+		if original.ID != invocation || original.RunID != id.RunID {
+			return fmt.Errorf("legacy SDK original cost identity changed")
+		}
+		if original.Provider != id.Provider || original.Model != id.Model || original.SessionID != id.SessionID {
+			continue
+		}
+		var final UsageObservation
+		if err = decodeJSONWithNumbers(finalRaw, &final); err != nil {
+			return err
+		}
+		if final.Final && final.Complete {
+			return fmt.Errorf("legacy SDK retained session lost its original cumulative cost baseline")
+		}
+	}
+	return rows.Err()
 }
 
 // A retained native session needs this exact managed baseline before task
@@ -179,7 +226,7 @@ func managedSDKKnownCostMatches(row UsageObservation, id UsageIdentity, result S
 	expected := NormalizeUsage(update)
 	left, _ := json.Marshal([]any{row.InputTokens, row.CachedInputTokens, row.OutputTokens})
 	right, _ := json.Marshal([]any{expected.InputTokens, expected.CachedInputTokens, expected.OutputTokens})
-	return string(left) == string(right) && row.Final && row.Scope == "invocation" && row.CounterBasis == managedSDKCostBasis && row.ReceiptFingerprint == managedSDKCostReceipt(id, result) && total != nil && row.CostUSD != nil && *row.CostUSD == *total && row.DeltaCostUSD != nil && costValue(*row.DeltaCostUSD) != nil && *row.DeltaCostUSD <= *total && !row.CounterReset
+	return string(left) == string(right) && row.Final && row.Scope == "invocation" && row.CounterBasis == managedSDKResultCostBasis(result) && row.ReceiptFingerprint == managedSDKCostReceipt(id, result) && total != nil && row.CostUSD != nil && *row.CostUSD == *total && row.DeltaCostUSD != nil && costValue(*row.DeltaCostUSD) != nil && *row.DeltaCostUSD <= *total && !row.CounterReset
 }
 
 // RecordManagedSDKTerminalCost preserves a validated native terminal's known
@@ -191,7 +238,7 @@ func RecordManagedSDKTerminalCost(ctx context.Context, run, inv string, result S
 	if err != nil {
 		return err
 	}
-	if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.332" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
+	if result.Status != RunStatusSucceeded || result.ProviderStatus != "success" || result.ProviderVersion != "claude-agent-sdk@0.3.334" || result.SessionID == "" || !NormalizeUsage(usageUpdate(result.Outputs, true)).Complete {
 		return fmt.Errorf("SDK known cost lacks a complete original native terminal")
 	}
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -261,4 +308,44 @@ func RecordManagedSDKTerminalCost(ctx context.Context, run, inv string, result S
 		return err
 	}
 	return tx.Commit()
+}
+
+// Accounting chooses an old namespace only from the actual persisted attempt;
+// provider outputs alone cannot migrate or create a legacy cost baseline.
+func managedSDKOriginalCostBasis(ctx context.Context, tx *sql.Tx, id UsageIdentity, result SessionResult) (string, error) {
+	_, a, err := readManagedSDKAttempt(ctx, tx, id.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The pre-existing flat usage accounting path has no SDK attempt marker.
+		// It cannot introduce a legacy provider result into a new namespace.
+		if result.ProviderVersion != "" && result.ProviderVersion != "claude-agent-sdk@0.3.334" {
+			return "", fmt.Errorf("SDK cost lacks its original attempt")
+		}
+		return managedSDKCostBasis, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if retainedSDKProviderVersion(a.Profile) == "" || a.RunID != id.RunID || a.InvocationID != id.ID || a.Model != id.Model || result.ProviderVersion != retainedSDKProviderVersion(a.Profile) || a.Admission == nil {
+		return "", fmt.Errorf("SDK cost profile differs from original attempt")
+	}
+	if a.Profile == legacySDKProfile {
+		if a.State != "terminal" && a.State != "settled" || a.Terminal == nil || a.TerminalSHA256 == "" || a.Terminal.ProviderVersion != result.ProviderVersion {
+			return "", fmt.Errorf("legacy SDK cost lacks original terminal")
+		}
+		saved, savedErr := managedResultDigest(*a.Terminal)
+		actual, actualErr := managedResultDigest(result)
+		if savedErr != nil || actualErr != nil || saved != a.TerminalSHA256 || actual != saved {
+			return "", fmt.Errorf("legacy SDK cost differs from original terminal")
+		}
+	}
+	return a.Profile + "/cumulative-cost-v1", nil
+}
+func managedSDKResultCostBasis(result SessionResult) string {
+	if result.ProviderVersion == "claude-agent-sdk@0.3.332" {
+		return legacySDKProfile + "/cumulative-cost-v1"
+	}
+	if result.ProviderVersion == "" || result.ProviderVersion == "claude-agent-sdk@0.3.334" {
+		return managedSDKCostBasis
+	}
+	return ""
 }

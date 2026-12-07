@@ -157,6 +157,11 @@ func (s *SQLiteStore) reconcileSkillChildCompletion(ctx context.Context, workerI
 	if worker.Skill == nil || !worker.SkillTurnUncertain || len(worker.Skill.Children) != 1 || len(worker.SkillChildPermits) != 1 || worker.SkillActiveMessageID != worker.SkillChildPermits[0].InvocationID {
 		return nil
 	}
+	// An unresolved old runtime cannot synthesize a terminal or a new cost
+	// namespace through the upgraded child completion writer.
+	if worker.Skill.Profile == "claude-sdk@0.3.332/sonnet46-one-read-child-v1" {
+		return nil
+	}
 	var active int
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE id=? AND status='running'", worker.RunID).Scan(&active); err != nil {
 		return err
@@ -202,13 +207,13 @@ func (s *SQLiteStore) reconcileSkillChildCompletion(ctx context.Context, workerI
 		// established. The continuation guard still rejects this worker.
 		return tx.Commit()
 	}
-	outputs := map[string]any{"text": terminal["result"], "response": terminal["result"], "native_child_result": terminal, "native_parent_usage": terminal["usage"], "native_model_usage": terminal["modelUsage"], "usage": update.Usage, "usage_counter_basis": update.CounterBasis, "cost_usd": update.CostUSD, "provider": update.Provider, "model": update.Model, "session_id": worker.SessionID, "provider_version": "claude-agent-sdk@0.3.332", "provider_status": "success"}
+	outputs := map[string]any{"text": terminal["result"], "response": terminal["result"], "native_child_result": terminal, "native_parent_usage": terminal["usage"], "native_model_usage": terminal["modelUsage"], "usage": update.Usage, "usage_counter_basis": update.CounterBasis, "cost_usd": update.CostUSD, "provider": update.Provider, "model": update.Model, "session_id": worker.SessionID, "provider_version": "claude-agent-sdk@0.3.334", "provider_status": "success"}
 	if structured, ok := terminal["structured_output"]; ok {
 		outputs["structured"] = structured
 		data, _ := json.Marshal(structured)
 		outputs["text"], outputs["response"] = string(data), string(data)
 	}
-	message.Result = SessionResult{SessionID: worker.SessionID, Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.332", Outputs: outputs}
+	message.Result = SessionResult{SessionID: worker.SessionID, Status: RunStatusSucceeded, ProviderStatus: "success", ProviderVersion: "claude-agent-sdk@0.3.334", Outputs: outputs}
 	encoded, _ := json.Marshal(message.Result)
 	if worker.MaxOutput > 0 && len(encoded) > worker.MaxOutput {
 		return errors.Join(fmt.Errorf("original native child recovered output exceeds retained limit"), tx.Commit())
