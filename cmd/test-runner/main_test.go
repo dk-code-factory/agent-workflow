@@ -132,6 +132,21 @@ func TestWorkflowPartitionBalancesExclusiveAndConcurrentPhases(t *testing.T) {
 	}
 }
 
+func TestWorkflowPartitionAccountsForTwoFixtureBatches(t *testing.T) {
+	groups, err := partitionPhases([]string{"TestFixtureA", "TestFixtureB", "TestFixtureC", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB"}, 2, 4, map[string]float64{
+		"TestFixtureA": 300, "TestFixtureB": 200, "TestFixtureC": 180,
+		"TestCheckpointDecoderDifferentialA": 170, "TestCheckpointDecoderDifferentialB": 160,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// B and C share a two-process fixture phase; both decoders then overlap.
+	// Its estimated wall time is 370 seconds, versus A's 300 seconds alone.
+	if !slices.Equal(groups[0], []string{"TestFixtureA"}) || len(groups[1]) != 4 {
+		t.Fatalf("fixture batches were summed instead of overlapped: %v", groups)
+	}
+}
+
 func TestDedicatedWorkflowFixtureIsIsolatedRegardlessOfMeasuredCost(t *testing.T) {
 	names := []string{"TestDedicated", "TestHeavyA", "TestHeavyB", "TestNew"}
 	for _, cost := range []float64{0.01, 10000} {
@@ -413,17 +428,25 @@ func TestReportsStreamAndAccountForEverySelectedTest(t *testing.T) {
 }
 
 func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
-	for _, failure := range []bool{false, true} {
-		t.Run(fmt.Sprintf("failure=%v", failure), func(t *testing.T) {
+	for _, tc := range []struct {
+		pkg     string
+		jobs    int
+		failure bool
+	}{{prfixPackage, 2, false}, {prfixPackage, 2, true}, {workflowPackage, 4, false}, {workflowPackage, 4, true}, {workflowPackage, 64, false}} {
+		t.Run(fmt.Sprintf("%s/jobs=%d/failure=%v", tc.pkg, tc.jobs, tc.failure), func(t *testing.T) {
 			r := fixtureRunner(t)
 			var output bytes.Buffer
 			r.stdout = &lockedWriter{writer: &output}
-			selected := task{prfixPackage, []string{"TestA", "TestB", "TestNew"}}
+			selected := task{tc.pkg, []string{"TestA", "TestB", "TestNew"}}
 			started := make(chan struct{}, 2)
 			release := make(chan struct{})
 			var mu sync.Mutex
 			seen := map[string]int{}
+			batches := 0
 			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
+				mu.Lock()
+				batches++
+				mu.Unlock()
 				if !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") || !slices.Contains(args, "-json") {
 					t.Errorf("lost race checking, fresh execution or timing events: %v", args)
 				}
@@ -443,7 +466,7 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 					seen[name]++
 					mu.Unlock()
 					action := "pass"
-					if failure && name == "TestB" {
+					if tc.failure && name == "TestB" {
 						action, code = "fail", 7
 					}
 					fmt.Fprintf(out, "{\"Action\":%q,\"Test\":%q,\"Elapsed\":2}\n", action, name)
@@ -452,7 +475,7 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "shard.json")
 			done := make(chan int, 1)
-			go func() { done <- r.runShard(t.Context(), selected, 2, false, path) }()
+			go func() { done <- r.runShard(t.Context(), selected, tc.jobs, false, path) }()
 			for range 2 {
 				select {
 				case <-started:
@@ -463,11 +486,14 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 			}
 			close(release)
 			want := 0
-			if failure {
+			if tc.failure {
 				want = 7
 			}
 			if code := <-done; code != want {
 				t.Fatalf("status %d, want %d", code, want)
+			}
+			if batches != 2 {
+				t.Fatalf("recovery fixtures exceeded the two-process budget: %d", batches)
 			}
 			for _, name := range selected.Tests {
 				if seen[name] != 1 {

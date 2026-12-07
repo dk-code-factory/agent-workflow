@@ -61,8 +61,8 @@ runs:
         jobs="$(nproc)"
         # PR-fix already admits two isolated recovery fixtures per Go process.
         if [ "$PACKAGE" = ./pkg/prfix ]; then jobs="$(( (jobs + 1) / 2 ))"; fi
-        # The runner gives workflow fixtures exclusive access and runs the
-        # CPU-only decoder phase in isolated concurrent processes.
+        # The runner caps workflow fixture processes at half this CPU budget
+        # (at most two), then runs a separate CPU-only decoder phase.
         args=(--package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json")
         if [ -n "$DEDICATED_TEST" ]; then args+=(--dedicated-test "$DEDICATED_TEST"); fi
         if [ "$MEMORY_FIXTURES" = true ]; then

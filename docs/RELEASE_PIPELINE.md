@@ -74,7 +74,7 @@ architecture. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
 inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`. Workflow partitioning
-estimates exclusive fixture time plus the longest concurrent decoder batch,
+estimates the longest fixture batch plus the longest concurrent decoder batch,
 using the same `--jobs` value on every shard of a package. Other packages use
 summed test durations. The recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
@@ -98,9 +98,9 @@ Within a selected CI shard, `--jobs` distributes those tests into weighted
 batches that run in separate Go test processes. The shared race action uses
 `nproc` workers, with half that many Go processes for PR-fix because each process
 already admits two isolated recovery fixtures. Workflow fixtures execute
-CPU-intensive guardian/helper children and have short recovery deadlines,
-so they run sequentially with exclusive
-runner access. Their CPU-only checkpoint differential tests run in a separate
+guardian/helper children and have short recovery deadlines, so their process
+pool uses half the CPU budget, capped at two processes. Their CPU-only checkpoint
+differential tests run in a separate
 concurrent phase after the fixtures finish. Both phases execute even if one
 fails, and their results form one complete shard report. PR-fix and CLI runner
 tests use concurrent weighted batches throughout. Each process keeps its own

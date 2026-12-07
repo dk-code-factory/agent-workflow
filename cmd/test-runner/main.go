@@ -163,9 +163,15 @@ func partition(names []string, shards int, durations map[string]float64) ([][]st
 	return partitionPhases(names, shards, 1, durations)
 }
 
-// Workflow shards run exclusive fixtures followed by a concurrent decoder
-// phase. Balance their estimated wall time, rather than summing CPU work that
-// can overlap. A single worker retains ordinary longest-first partitioning.
+func workflowFixtureWorkers(jobs int) int {
+	// Recovery fixtures also launch helpers. Leave half the CPU budget to
+	// those children and admit at most two fixtures at once.
+	return min(2, max(1, jobs/2))
+}
+
+// Workflow shards run bounded fixture batches followed by a decoder phase.
+// Balance the longest batch in each phase, rather than summing overlapping
+// work. A single worker retains ordinary longest-first partitioning.
 func partitionPhases(names []string, shards, workers int, durations map[string]float64) ([][]string, error) {
 	if shards < 1 || shards > len(names) {
 		return nil, errors.New("every shard must contain at least one test")
@@ -191,31 +197,35 @@ func partitionPhases(names []string, shards, workers int, durations map[string]f
 		return strings.Compare(a, b)
 	})
 	groups := make([][]string, shards)
-	totals := make([]float64, shards)
-	decoderLoads := make([][]float64, shards)
-	for i := range decoderLoads {
-		decoderLoads[i] = make([]float64, workers)
+	loads := make([][2][]float64, shards)
+	for i := range loads {
+		loads[i][0] = make([]float64, workflowFixtureWorkers(workers))
+		loads[i][1] = make([]float64, workers)
+	}
+	phase := func(name string) int {
+		if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+			return 1
+		}
+		return 0
 	}
 	estimate := func(i int, name string) (float64, int) {
-		slot := -1
-		if workers > 1 && strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
-			slot = 0
-			for j := 1; j < workers; j++ {
-				if decoderLoads[i][j] < decoderLoads[i][slot] {
-					slot = j
+		selectedPhase := phase(name)
+		slot := 0
+		for j := 1; j < len(loads[i][selectedPhase]); j++ {
+			if loads[i][selectedPhase][j] < loads[i][selectedPhase][slot] {
+				slot = j
+			}
+		}
+		wall := 0.0
+		for p, batches := range loads[i] {
+			peak := 0.0
+			for j, load := range batches {
+				if p == selectedPhase && j == slot {
+					load += cost(name)
 				}
+				peak = max(peak, load)
 			}
-		}
-		peak := 0.0
-		for j, load := range decoderLoads[i] {
-			if j == slot {
-				load += cost(name)
-			}
-			peak = max(peak, load)
-		}
-		wall := totals[i] + peak
-		if slot == -1 {
-			wall += cost(name)
+			wall += peak
 		}
 		return wall, slot
 	}
@@ -233,11 +243,8 @@ func partitionPhases(names []string, shards, workers int, durations map[string]f
 			}
 		}
 		groups[selected] = append(groups[selected], name)
-		if _, slot := estimate(selected, name); slot >= 0 {
-			decoderLoads[selected][slot] += cost(name)
-		} else {
-			totals[selected] += cost(name)
-		}
+		_, slot := estimate(selected, name)
+		loads[selected][phase(name)][slot] += cost(name)
 	}
 	for _, group := range groups {
 		slices.Sort(group)
@@ -552,9 +559,8 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 	if selected.Package == workflowPackage {
 		parallel = nil
 		for _, name := range selected.Tests {
-			// Recovery fixtures have short wall-clock deadlines and launch
-			// their own helpers. Only the CPU-only decoder matrix benefits
-			// from concurrent processes without starving those children.
+			// Recovery fixtures launch helpers and need a smaller process
+			// pool than the CPU-only decoder matrix. Keep the phases apart.
 			if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
 				parallel = append(parallel, name)
 			} else {
@@ -563,20 +569,28 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 		}
 	}
 	var phases [][]task
-	if len(exclusive) != 0 {
-		phases = append(phases, []task{{selected.Package, exclusive}})
-	}
-	if len(parallel) != 0 {
-		groups, err := partition(parallel, min(jobs, len(parallel)), durations)
+	appendPhase := func(names []string, workers int) error {
+		if len(names) == 0 {
+			return nil
+		}
+		groups, err := partition(names, min(workers, len(names)), durations)
 		if err != nil {
-			fmt.Fprintln(r.stderr, err)
-			return 1
+			return err
 		}
 		tasks := make([]task, len(groups))
 		for i, tests := range groups {
 			tasks[i] = task{selected.Package, tests}
 		}
 		phases = append(phases, tasks)
+		return nil
+	}
+	if err := appendPhase(exclusive, workflowFixtureWorkers(jobs)); err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
+	}
+	if err := appendPhase(parallel, jobs); err != nil {
+		fmt.Fprintln(r.stderr, err)
+		return 1
 	}
 	data := timingReport{Package: selected.Package, Platform: runtime.GOOS + "/" + runtime.GOARCH, Selected: selected.Tests, Results: map[string]result{}}
 	var mu sync.Mutex
