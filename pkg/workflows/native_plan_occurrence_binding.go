@@ -33,22 +33,26 @@ func nativePlanOccurrenceBytesRetained(run Run, snap Snapshot, canonical *native
 	snap.NativePlan = nil
 	snap.RequiredSecrets = append([]string(nil), snap.RequiredSecrets...)
 	sort.Strings(snap.RequiredSecrets)
-	var raw []byte
-	var err error
+	var snapshotSHA string
 	if canonical == nil {
-		raw, err = json.Marshal(snap)
+		raw, err := json.Marshal(snap)
+		if err != nil {
+			return nil, err
+		}
+		snapshotSHA = digestBytes(raw)
 	} else {
-		raw, err = snap.marshalNativeJSONRetained(canonical, weight, encoded)
-	}
-	if err != nil {
-		return nil, err
+		wire, err := snap.nativeJSONRetainedWire(canonical, weight, encoded)
+		if err != nil {
+			return nil, err
+		}
+		snapshotSHA = wire.digest()
 	}
 	return json.Marshal(struct {
 		RunID          string `json:"run_id"`
 		OriginID       string `json:"origin_id"`
 		Workflow       string `json:"workflow"`
 		SnapshotSHA256 string `json:"snapshot_sha256"`
-	}{run.ID, run.OriginID, run.WorkflowRef, digestBytes(raw)})
+	}{run.ID, run.OriginID, run.WorkflowRef, snapshotSHA})
 }
 
 func verifyNativePlanOccurrenceWitness(run Run, snap Snapshot) error {
@@ -280,7 +284,13 @@ func (v *NativePlanEnvelopeSnapshotVerifier) verifySourcesRetained(ctx context.C
 	if err != nil {
 		return nativePlanVerificationError(err)
 	}
-	if !family.equal(v.definitions, b) {
+	equal := false
+	if canonical != nil {
+		equal = family.equalProjection(v, b)
+	} else {
+		equal = family.equal(v.definitions, b)
+	}
+	if !equal {
 		return nativePlanInvalid()
 	}
 	hashes, err := nativeSnapshotHashes(snap.Definitions)

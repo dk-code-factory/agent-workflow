@@ -633,15 +633,15 @@ func (d *nativeSnapshotDefinitions) hydrateCanonicalWithin(limit int64) (*native
 	if err != nil {
 		return nil, err
 	}
-	b, err := json.Marshal(canonical)
-	if err != nil || !bytes.Equal(a, b) {
+	equal, err := nativeCanonicalEncodingEqual(a, canonical)
+	if err != nil || !equal {
 		return nil, nativePlanInvalid()
 	}
 	var encoded nativeSnapshotEncoding
-	if len(b) <= maxNativeSnapshotEncodingBytes {
-		// b is the original successful standard encoding, not borrowed input
-		// or a second encoding to populate retained state.
-		encoded = nativeSnapshotEncoding{definitions: canonical, raw: b}
+	if len(a) <= maxNativeSnapshotEncodingBytes {
+		// The first original owning standard encoding is now proved equal to
+		// the independently compacted graph. It never borrows decoder input.
+		encoded = nativeSnapshotEncoding{definitions: canonical, raw: a}
 	}
 	return &nativeSnapshotHydration{workflows: out, canonical: canonical, encoding: encoded}, nil
 }
@@ -670,26 +670,52 @@ func (s Snapshot) marshalNativeJSONWeighted(defs *nativeSnapshotDefinitions, wei
 }
 
 func (s Snapshot) marshalNativeJSONRetained(defs *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit, encoded *nativeSnapshotEncoding) ([]byte, error) {
+	wire, err := s.nativeJSONRetainedWire(defs, weight, encoded)
+	if err != nil {
+		return nil, err
+	}
+	return wire.bytes(), nil
+}
+
+func (s Snapshot) nativeJSONRetainedWire(defs *nativeSnapshotDefinitions, weight *nativeSnapshotWeightDebit, encoded *nativeSnapshotEncoding) (nativeSnapshotWire, error) {
 	alias := snapshotJSON(s)
 	alias.Definitions = nil
 	remaining := int64(maxNativeSnapshotBytes)
 	// Inspect the promoted envelope directly: reflection skips the private
 	// embedded alias, while encoding/json includes its exported fields.
 	if !nativeSnapshotWeight(reflect.ValueOf(alias), &remaining, 0) || !weight.consume(defs, &remaining) {
-		return nil, nativeSnapshotLimit()
+		return nativeSnapshotWire{}, nativeSnapshotLimit()
 	}
 	if encoded.matches(defs) {
+		// The fixed override is the final JSON member. Standard encoding still
+		// observes every fresh envelope value with its original options/errors.
 		wire := struct {
 			snapshotJSON
 			Definitions json.RawMessage `json:"definitions"`
+		}{alias, nil}
+		raw, err := json.Marshal(wire)
+		if err != nil {
+			return nativeSnapshotWire{}, err
+		}
+		const tail = `"definitions":null}`
+		if bytes.HasSuffix(raw, []byte(tail)) {
+			return nativeSnapshotWire{prefix: raw[:len(raw)-5], definitions: encoded.raw, suffix: raw[len(raw)-1:]}, nil
+		}
+		// Preserve the original complete encoder if the fixed shape ever
+		// changes. Never locate an arbitrary data occurrence as a wire slot.
+		original := struct {
+			snapshotJSON
+			Definitions json.RawMessage `json:"definitions"`
 		}{alias, encoded.raw}
-		return json.Marshal(wire)
+		raw, err = json.Marshal(original)
+		return nativeSnapshotWire{prefix: raw}, err
 	}
 	wire := struct {
 		snapshotJSON
 		Definitions *nativeSnapshotDefinitions `json:"definitions"`
 	}{alias, defs}
-	return json.Marshal(wire)
+	raw, err := json.Marshal(wire)
+	return nativeSnapshotWire{prefix: raw}, err
 }
 func (s *Snapshot) UnmarshalJSON(raw []byte) error {
 	_, err := s.unmarshalJSON(raw)

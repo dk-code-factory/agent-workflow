@@ -32,8 +32,9 @@ func (d *nativeSnapshotWeightDebit) consume(defs *nativeSnapshotDefinitions, rem
 // Only owned encoded bytes and an unexposed pure JSON parse survive comparisons;
 // each independent family call starts empty even if its verifier is shared.
 type nativePlanFamilyComparison struct {
-	left   []byte
-	parsed any
+	left       []byte
+	parsed     any
+	projection *NativePlanEnvelopeSnapshotVerifier
 }
 
 const (
@@ -43,7 +44,7 @@ const (
 
 func (c *nativePlanFamilyComparison) clear() {
 	if c != nil {
-		c.left, c.parsed = nil, nil
+		c.left, c.parsed, c.projection = nil, nil, nil
 	}
 }
 
@@ -83,6 +84,32 @@ func (c *nativePlanFamilyComparison) equal(left, right any) bool {
 		return false
 	}
 	return normalizedSchemaValuesEqual(a, b)
+}
+
+// Only the retained reader calls this with its private source projection and
+// an unexposed checkpoint. Generic comparisons still observe every Marshal.
+func (c *nativePlanFamilyComparison) equalProjection(projection *NativePlanEnvelopeSnapshotVerifier, right any) bool {
+	if c == nil {
+		return JSONValuesEqual(projection.definitions, right)
+	}
+	if c.projection != projection || c.left == nil {
+		equal := c.equal(projection.definitions, right)
+		if c.left != nil {
+			c.projection = projection
+		}
+		return equal
+	}
+	// Only the left immutable source graph is shared. Every member still
+	// serializes and semantically decodes its independently normalized graph.
+	raw, err := json.Marshal(right)
+	if err != nil {
+		return false
+	}
+	var actual any
+	if decodeJSONWithNumbers(raw, &actual) != nil {
+		return false
+	}
+	return normalizedSchemaValuesEqual(c.parsed, actual)
 }
 
 // Bound retained map/array overhead as well as encoded bytes. The input is the
