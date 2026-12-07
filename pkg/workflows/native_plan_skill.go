@@ -3,6 +3,7 @@ package workflows
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,46 +45,79 @@ var nativePlanCredential = regexp.MustCompile(`(?i)(sk-(?:ant-)?[a-z0-9_-]{16,}|
 // because the regexp's ant- segment is optional. Non-ASCII (including invalid
 // UTF-8) always defers to the unchanged regexp on the whole string.
 func nativePlanCredentialPossiblePrefix(value string) bool {
-	for i := 0; i < len(value); i++ {
+	// Every high byte preserves the original whole-string regexp path, including
+	// Unicode simple folds and malformed UTF-8. These safe loads inspect all
+	// bytes before applying the ASCII-only necessary conditions below.
+	i := 0
+	for ; len(value)-i >= 8; i += 8 {
+		if binary.LittleEndian.Uint64([]byte(value[i:i+8]))&0x8080808080808080 != 0 {
+			return true
+		}
+	}
+	for ; i < len(value); i++ {
 		if value[i] >= 128 {
 			return true
 		}
-		rest := value[i:]
-		switch value[i] | 0x20 {
-		case 's':
-			if len(rest) >= 19 && strings.EqualFold(rest[:3], "sk-") {
-				n := 3
-				for ; n < 19; n++ {
-					c := rest[n]
+	}
+	for start := 0; start < len(value); {
+		offset := strings.IndexAny(value[start:], "-_bB")
+		if offset < 0 {
+			return false
+		}
+		i := start + offset
+		start = i + 1
+		switch value[i] {
+		case '-':
+			if i >= 2 && value[i-2]|0x20 == 's' && value[i-1]|0x20 == 'k' && len(value)-i-1 >= 16 {
+				n := i + 1
+				for ; n <= i+16; n++ {
+					c := value[n]
 					if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
 						break
 					}
 				}
-				if n == 19 {
+				if n == i+17 {
 					return true
 				}
 			}
-		case 'g':
-			if len(rest) >= 4 && (rest[1]|0x20) == 'h' && rest[3] == '_' {
-				switch rest[2] | 0x20 {
+			if nativePlanCredentialASCIIPrefix(value[i:], "-----begin ") {
+				return true
+			}
+		case '_':
+			if i >= 3 && value[i-3]|0x20 == 'g' && value[i-2]|0x20 == 'h' {
+				switch value[i-1] | 0x20 {
 				case 'p', 'o', 'u', 's', 'r':
 					return true
 				}
 			}
-			if len(rest) >= 11 && strings.EqualFold(rest[:11], "github_pat_") {
+			if i >= 10 && nativePlanCredentialASCIIPrefix(value[i-10:], "github_pat_") {
 				return true
 			}
-		case '-':
-			if len(rest) >= 11 && strings.EqualFold(rest[:11], "-----BEGIN ") {
-				return true
-			}
-		case 'b':
-			if len(rest) >= 6 && strings.EqualFold(rest[:6], "bearer") {
+		case 'b', 'B':
+			if nativePlanCredentialASCIIPrefix(value[i:], "bearer") {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// value is ASCII here; pattern is the fixed lowercase necessary prefix. No
+// Unicode normalization or positive credential decision belongs to this helper.
+func nativePlanCredentialASCIIPrefix(value, pattern string) bool {
+	if len(value) < len(pattern) {
+		return false
+	}
+	for i := range pattern {
+		c := value[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != pattern[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func nativePlanCredentialMaterial(value any) bool {
@@ -96,13 +130,6 @@ func nativePlanCredentialMaterial(value any) bool {
 		case nil, bool, float64, float32, int, int64, int32, uint, uint64, uint32, json.Number:
 			return false
 		case string:
-			// Every ASCII match starts with one of these letters or a dash.
-			// Keep Unicode case folding and invalid UTF-8 on the regexp path.
-			if strings.IndexFunc(value, func(r rune) bool {
-				return r >= 128 || r == 's' || r == 'S' || r == 'g' || r == 'G' || r == '-' || r == 'b' || r == 'B'
-			}) < 0 {
-				return false
-			}
 			return nativePlanCredentialPossiblePrefix(value) && nativePlanCredential.MatchString(value)
 		case []string:
 			for _, item := range value {
