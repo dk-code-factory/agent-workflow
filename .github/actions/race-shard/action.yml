@@ -16,6 +16,9 @@ inputs:
   artifact-prefix:
     description: Timing artifact namespace for this workflow.
     default: race
+  memory-fixtures:
+    description: Use a private bounded tmpfs for disposable PR test fixtures.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -42,11 +45,33 @@ runs:
         PACKAGE: ./pkg/${{ inputs.suite }}
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
+        MEMORY_FIXTURES: ${{ inputs.memory-fixtures }}
       run: |
         jobs="$(nproc)"
+        # PR-fix already admits two isolated recovery fixtures per Go process.
+        if [ "$PACKAGE" = ./pkg/prfix ]; then jobs="$(( (jobs + 1) / 2 ))"; fi
         # The runner gives workflow fixtures exclusive access and runs the
         # CPU-only decoder phase in isolated concurrent processes.
-        go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json"
+        args=(--package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json")
+        if [ "$MEMORY_FIXTURES" = true ]; then
+          fixture_root="$(mktemp -d "$RUNNER_TEMP/fx.XXXXXX")"
+          sudo mount -t tmpfs -o "size=3g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$fixture_root"
+          cleanup_fixtures() {
+            fixture_status=$?
+            if ! sudo umount "$fixture_root"; then exit 1; fi
+            exit "$fixture_status"
+          }
+          trap cleanup_fixtures EXIT
+          wrapper="$(mktemp "$RUNNER_TEMP/test-exec.XXXXXX")"
+          cat > "$wrapper" <<'SH'
+        #!/usr/bin/env bash
+        exec env GOTMPDIR="$RACE_FIXTURE_TMPDIR" TMPDIR="$RACE_FIXTURE_TMPDIR" "$@"
+        SH
+          chmod 0700 "$wrapper"
+          export RACE_FIXTURE_TMPDIR="$fixture_root"
+          args+=(--exec "$wrapper")
+        fi
+        /usr/bin/time -v go run ./cmd/test-runner "${args[@]}"
     - name: Upload race test timings
       if: always()
       # Reports also remain in the job log; telemetry cannot invalidate tests.

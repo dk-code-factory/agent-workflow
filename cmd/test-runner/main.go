@@ -27,7 +27,7 @@ const workflowPackage = "./pkg/workflows"
 const clirunnerPackage = "./pkg/clirunner"
 
 type options struct {
-	pkg, suite, report                                                string
+	pkg, suite, report, testExec                                      string
 	shard, shards, workflowShards, prfixShards, clirunnerShards, jobs int
 	all, list, cache                                                  bool
 }
@@ -48,6 +48,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	f.BoolVar(&o.list, "list", false, "print selections without executing tests")
 	f.BoolVar(&o.cache, "cache", false, "allow successful Go test-result reuse")
 	f.StringVar(&o.report, "report", "", "write top-level timings for one executing shard")
+	f.StringVar(&o.testExec, "exec", "", "test execution wrapper, as accepted by go test -exec")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -217,6 +218,7 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 
 type runner struct {
 	root           string
+	testExec       string
 	stdout, stderr io.Writer
 	// env is nil for execution; discovery alone overrides GORACE.
 	execute func(context.Context, []string, []string, io.Writer) int
@@ -360,7 +362,7 @@ type timingReport struct {
 	Returncode int               `json:"returncode"`
 }
 
-func testArgs(t task, cache bool) []string {
+func (r *runner) testArgs(t task, cache bool) []string {
 	timeout := "90m"
 	if t.Package == workflowPackage {
 		timeout = "120m"
@@ -368,6 +370,9 @@ func testArgs(t task, cache bool) []string {
 		timeout = "60m"
 	}
 	args := []string{"test", "-race", "-timeout", timeout, t.Package}
+	if r.testExec != "" {
+		args = append(args, "-exec", r.testExec)
+	}
 	if t.Package == prfixPackage {
 		// Each parallel recovery fixture owns a separate instrumented process.
 		args = append(args, "-parallel=2")
@@ -387,13 +392,13 @@ func testArgs(t task, cache bool) []string {
 
 func (r *runner) runTask(ctx context.Context, t task, cache bool, report string) int {
 	if report == "" {
-		return r.execute(ctx, testArgs(t, cache), nil, r.stdout)
+		return r.execute(ctx, r.testArgs(t, cache), nil, r.stdout)
 	}
 	return r.writeReport(r.runTimedTask(ctx, t, cache), report)
 }
 
 func (r *runner) runTimedTask(ctx context.Context, t task, cache bool) timingReport {
-	args := append(testArgs(t, cache), "-json")
+	args := append(r.testArgs(t, cache), "-json")
 	reader, writer := io.Pipe()
 	status := make(chan int, 1)
 	go func() { code := r.execute(ctx, args, nil, writer); writer.Close(); status <- code }()
@@ -529,6 +534,7 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 }
 
 func (r *runner) run(ctx context.Context, o options) int {
+	r.testExec = o.testExec
 	tasks, err := r.plan(ctx, o)
 	if err != nil {
 		fmt.Fprintln(r.stderr, err)

@@ -162,6 +162,36 @@ func TestSupportingPackagesStartLongestFirstWithoutChangingCoverage(t *testing.T
 	}
 }
 
+func TestExecutionWrapperDoesNotWrapDiscoveryOrChangeSelection(t *testing.T) {
+	r := fixtureRunner(t)
+	var commands [][]string
+	r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+		commands = append(commands, slices.Clone(args))
+		if slices.Contains(args, "-list") {
+			fmt.Fprintln(out, "TestA\nTestB")
+		}
+		return 0
+	}
+	o, err := parseOptions([]string{"--package", workflowPackage, "--shard", "0", "--shards", "1", "--jobs", "1", "--exec", "fixture-wrapper argument"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run(t.Context(), o); code != 0 {
+		t.Fatal(code)
+	}
+	if len(commands) != 2 || slices.Contains(commands[0], "-exec") {
+		t.Fatal("wrapper affected discovery", commands)
+	}
+	args := commands[1]
+	index := slices.Index(args, "-exec")
+	if index < 0 || args[index+1] != o.testExec || !slices.Contains(args, "-race") || !slices.Contains(args, "-count=1") {
+		t.Fatal("execution lost wrapper, race checking or fresh results", args)
+	}
+	if args[slices.Index(args, "-run")+1] != "^(TestA|TestB)$" {
+		t.Fatal("wrapper changed selected tests", args)
+	}
+}
+
 func TestPackageTimingInventoryRejectsInvalidCosts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timings.json")
 	for _, data := range []string{`{}`, `{"packages":null}`, `{"packages":{"a":0}}`, `{"packages":{"a":-1}}`, `{"packages":{"a":true}}`, `{"packages":{"a":1e999}}`} {

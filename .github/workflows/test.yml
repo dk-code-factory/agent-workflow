@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,8 +57,9 @@ jobs:
         with:
           suite: prfix
           shard: ${{ matrix.shard }}
-          shards: 3
+          shards: 4
           artifact-prefix: ci-race
+          memory-fixtures: 'true'
   workflows-race:
     name: Workflow race ${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -76,6 +77,7 @@ jobs:
           shard: ${{ matrix.shard }}
           shards: 9
           artifact-prefix: ci-race
+          memory-fixtures: 'true'
   clirunner-race:
     name: CLI runner race ${{ matrix.shard }}
     runs-on: ubuntu-24.04
@@ -93,6 +95,7 @@ jobs:
           shard: ${{ matrix.shard }}
           shards: 1
           artifact-prefix: ci-race
+          memory-fixtures: 'true'
   dispatcher-readonly:
     name: Dispatcher private read-only mounts
     runs-on: ubuntu-24.04
