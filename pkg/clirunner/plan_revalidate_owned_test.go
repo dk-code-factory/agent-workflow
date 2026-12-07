@@ -216,7 +216,11 @@ func TestOpaqueRecapturePublicCallerFencesAndInjuries(t *testing.T) {
 				request.Workflow = "workflows/foreign.yml"
 			case "wrong-source":
 				record := source.Record()
-				record.Sources[0].Input.Data = []byte("malformed")
+				for i := range record.Sources {
+					if record.Sources[i].Input.Path == request.Config {
+						record.Sources[i].Input.Data = []byte("malformed")
+					}
+				}
 				var err error
 				source, err = workflows.CaptureNativePlan(ctx, record.Sources, record.Selection)
 				if err != nil {
