@@ -850,11 +850,12 @@ An unrelated write may therefore return an authorized unchanged lifecycle.
 Cancellation or expiry returns an error, never the initial partial status.
 Nothing is cached across requests or grants execution authority.
 
-The private HTTP observation carrier derives the existing context end or HTTP
-client timeout, whichever is earlier, intersected with an already captured
-original end when present. It introduces no new timeout or JSON deadline option.
-A caller without either bound retains the
-historical immediate `workflow_status` behavior. Completed evidence remains
+The private HTTP status-wait carrier derives only an existing context end,
+intersected with an already captured original end when present. A caller without
+a context end retains the historical immediate `workflow_status` behavior.
+On Linux, ordinary typed lookup, status, result and gate reads also carry the
+HTTP client's existing timeout, bounded by any earlier caller end. Neither path
+introduces a new timeout or JSON deadline option. Completed evidence remains
 observable from a fresh bounded observation context after the execution budget
 expires; incomplete execution never receives that fresh observation allowance.
 
