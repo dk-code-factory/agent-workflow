@@ -67,7 +67,7 @@ architectures without provider calls.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
 invoke live conformance. PR/main CI runs `make ci-native-check`,
-with the complete workflow package distributed across nine jobs and PR-fix
+with the complete workflow package distributed across eight jobs and PR-fix
 across four jobs. One CLI runner job covers that complete package. The reusable
 pre-release gate retains six PR-fix, four workflow and two CLI runner shards per
 architecture. The workflow's authored-selection scenarios are separate Go
@@ -79,13 +79,17 @@ using the same `--jobs` value on every shard of a package. Other packages use
 summed test durations. The recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
-The longest workflow shard runs natively on Linux ARM64; native checks and all
+The authored-defaults fixture is reserved alone on workflow shard zero with
+`--dedicated-test TestPortablePRFixAuthoredDefaults`, consistently on every
+shard. Its placement does not depend on its measured runtime on either CPU
+architecture. That shard runs natively on Linux ARM64; native checks and all
 other PR/main shards remain on Linux AMD64. The release gate still runs every
 race shard on both architectures. The longest workflow shard and native checks
-start alongside actionlint. Other
-PR-fix and workflow race shards start after lint passes. Shorter CLI runner,
-dispatcher and UI jobs wait for native checks, giving the long race shards
-earlier access to shared runner capacity without adding a scheduling-only job.
+start alongside actionlint and UI checks. Other PR-fix and workflow race shards
+start after lint passes. Installed dispatcher checks follow UI checks; CLI
+runner and read-only dispatcher checks follow native checks. This reserves
+early capacity for the long tests and gives short checks a released runner
+without adding a scheduling-only job.
 Native fake-gateway checks discover the existing selection in both packages
 and distribute it across three isolated Go processes. Every selected test runs
 once with its complete subtests, fresh execution and the existing ten-minute
@@ -117,8 +121,10 @@ Release shards retain their existing writer.
 PR and pre-release shards upload top-level timing reports, including pass/skip
 status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
-telemetry service failure cannot invalidate successful tests. Use only complete
-successful Linux amd64 reports from one source commit to refresh the timing
+telemetry service failure cannot invalidate successful tests. Reports identify
+their native OS/architecture. Mixed runner measurements retain per-test platform
+overrides in the inventory; unlabeled or unsupported platforms are rejected.
+Use only complete successful Linux reports from one source commit to refresh the timing
 inventory; skipped tests do not provide passing runtime measurements.
 Refresh the inventory with `python3 scripts/refresh_test_timings.py --source-tree
 <full-measured-commit> --run-url <CI-run-url> <downloaded-report-files...>`.

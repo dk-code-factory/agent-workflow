@@ -132,6 +132,41 @@ func TestWorkflowPartitionBalancesExclusiveAndConcurrentPhases(t *testing.T) {
 	}
 }
 
+func TestDedicatedWorkflowFixtureIsIsolatedRegardlessOfMeasuredCost(t *testing.T) {
+	names := []string{"TestDedicated", "TestHeavyA", "TestHeavyB", "TestNew"}
+	for _, cost := range []float64{0.01, 10000} {
+		groups, err := partitionWorkflow(names, 3, 4, map[string]float64{
+			"TestDedicated": cost, "TestHeavyA": 100, "TestHeavyB": 100,
+		}, "TestDedicated")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(groups[0], []string{"TestDedicated"}) {
+			t.Fatalf("dedicated fixture moved with timings: %v", groups)
+		}
+		var selected []string
+		for _, group := range groups {
+			if len(group) == 0 {
+				t.Fatal("empty mandatory shard")
+			}
+			selected = append(selected, group...)
+		}
+		slices.Sort(selected)
+		if !slices.Equal(selected, names) {
+			t.Fatalf("coverage differs: %v", groups)
+		}
+	}
+	for _, test := range []string{"TestMissing", "TestDedicated"} {
+		shards := 3
+		if test == "TestDedicated" {
+			shards = 1
+		}
+		if _, err := partitionWorkflow(names, shards, 4, nil, test); err == nil {
+			t.Fatal("accepted invalid dedicated partition", test, shards)
+		}
+	}
+}
+
 func TestTimingInventoryRejectsInvalidCosts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timings.json")
 	for _, value := range []string{"-1", "0", "1e999", "true", `"1"`, "null", "NaN"} {
@@ -594,7 +629,7 @@ esac
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	r.execute = r.command
-	groups, err := r.discover(t.Context(), prfixPackage, 2, 4)
+	groups, err := r.discover(t.Context(), prfixPackage, 2, 4, "")
 	if err != nil || len(groups) != 2 {
 		t.Fatalf("discovery: %v %v", groups, err)
 	}
@@ -890,7 +925,7 @@ func TestCIKeepsRaceShardsMandatory(t *testing.T) {
 			}
 			partition := append([]int{0}, remaining.Strategy.Matrix.Shards...)
 			slices.Sort(partition)
-			if !slices.Equal(partition, []int{0, 1, 2, 3, 4, 5, 6, 7, 8}) {
+			if !slices.Equal(partition, []int{0, 1, 2, 3, 4, 5, 6, 7}) {
 				t.Fatal("workflow partition has missing or duplicate shards", partition)
 			}
 			for _, check := range []struct {
@@ -898,8 +933,13 @@ func TestCIKeepsRaceShardsMandatory(t *testing.T) {
 				shard string
 			}{{critical, "0"}, {remaining, "${{ matrix.shard }}"}} {
 				runs := ciCommands(t, root, check.job.Steps, nil, 0)
-				if !strings.Contains(runs, "--package ./pkg/workflows") || !strings.Contains(runs, "--shard "+check.shard+" --shards 9") || !strings.Contains(runs, "--report") {
+				if !strings.Contains(runs, "--package ./pkg/workflows") || !strings.Contains(runs, "--shard "+check.shard+" --shards 8") || !strings.Contains(runs, "--report") {
 					t.Fatal("workflow partition execution or evidence omitted", runs)
+				}
+				for _, step := range check.job.Steps {
+					if step.Uses == "./.github/actions/race-shard" && step.With["dedicated-test"] != "TestPortablePRFixAuthoredDefaults" {
+						t.Fatal("inconsistent dedicated workflow fixture", step.With)
+					}
 				}
 			}
 			if name == "pre-release.yml" {

@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ const workflowPackage = "./pkg/workflows"
 const clirunnerPackage = "./pkg/clirunner"
 
 type options struct {
-	pkg, suite, report, testExec                                      string
+	pkg, suite, report, testExec, dedicatedTest                       string
 	shard, shards, workflowShards, prfixShards, clirunnerShards, jobs int
 	all, list, cache                                                  bool
 }
@@ -49,6 +50,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	f.BoolVar(&o.cache, "cache", false, "allow successful Go test-result reuse")
 	f.StringVar(&o.report, "report", "", "write top-level timings for one executing shard")
 	f.StringVar(&o.testExec, "exec", "", "test execution wrapper, as accepted by go test -exec")
+	f.StringVar(&o.dedicatedTest, "dedicated-test", "", "workflow test reserved alone on shard zero; use consistently on every shard")
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
@@ -69,6 +71,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	}
 	if o.report != "" && (o.cache || o.all || o.list) {
 		return o, errors.New("--report requires a fresh executing --shard; omit --cache, --all and --list")
+	}
+	if o.dedicatedTest != "" && (o.suite != "" || o.pkg != workflowPackage || !testName.MatchString(o.dedicatedTest) || o.shards < 2) {
+		return o, errors.New("--dedicated-test requires a workflow package partition with at least two shards and a valid test name")
 	}
 	return o, nil
 }
@@ -248,6 +253,21 @@ func runPattern(names []string) string {
 	return "^(" + strings.Join(escaped, "|") + ")$"
 }
 
+func partitionWorkflow(names []string, shards, workers int, durations map[string]float64, dedicated string) ([][]string, error) {
+	if dedicated == "" {
+		return partitionPhases(names, shards, workers, durations)
+	}
+	if shards < 2 || !slices.Contains(names, dedicated) {
+		return nil, errors.New("dedicated workflow test must exist and leave at least one ordinary shard")
+	}
+	remaining := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == dedicated })
+	groups, err := partitionPhases(remaining, shards-1, workers, durations)
+	if err != nil {
+		return nil, err
+	}
+	return append([][]string{{dedicated}}, groups...), nil
+}
+
 type task struct {
 	Package string   `json:"package"`
 	Tests   []string `json:"tests,omitempty"`
@@ -287,7 +307,7 @@ func (r *runner) command(ctx context.Context, args, env []string, stdout io.Writ
 	return 0
 }
 
-func (r *runner) discover(ctx context.Context, pkg string, shards, workers int) ([][]string, error) {
+func (r *runner) discover(ctx context.Context, pkg string, shards, workers int, dedicated string) ([][]string, error) {
 	var output bytes.Buffer
 	env := []string{}
 	for _, item := range os.Environ() {
@@ -308,7 +328,7 @@ func (r *runner) discover(ctx context.Context, pkg string, shards, workers int) 
 		return nil, err
 	}
 	if pkg == workflowPackage {
-		return partitionPhases(names, shards, workers, durations)
+		return partitionWorkflow(names, shards, workers, durations, dedicated)
 	}
 	return partition(names, shards, durations)
 }
@@ -316,7 +336,7 @@ func (r *runner) discover(ctx context.Context, pkg string, shards, workers int) 
 func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 	tasks := []task{}
 	add := func(pkg string, count int) error {
-		groups, err := r.discover(ctx, pkg, count, o.jobs)
+		groups, err := r.discover(ctx, pkg, count, o.jobs, o.dedicatedTest)
 		if err != nil {
 			return err
 		}
@@ -408,6 +428,7 @@ type result struct {
 }
 type timingReport struct {
 	Package    string            `json:"package"`
+	Platform   string            `json:"platform"`
 	Selected   []string          `json:"selected"`
 	Results    map[string]result `json:"results"`
 	Returncode int               `json:"returncode"`
@@ -495,7 +516,7 @@ func (r *runner) runTimedTask(ctx context.Context, t task, cache bool) timingRep
 			code = 1
 		}
 	}
-	return timingReport{t.Package, t.Tests, results, code}
+	return timingReport{Package: t.Package, Platform: runtime.GOOS + "/" + runtime.GOARCH, Selected: t.Tests, Results: results, Returncode: code}
 }
 
 func (r *runner) writeReport(data timingReport, report string) int {
@@ -557,7 +578,7 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 		}
 		phases = append(phases, tasks)
 	}
-	data := timingReport{Package: selected.Package, Selected: selected.Tests, Results: map[string]result{}}
+	data := timingReport{Package: selected.Package, Platform: runtime.GOOS + "/" + runtime.GOARCH, Selected: selected.Tests, Results: map[string]result{}}
 	var mu sync.Mutex
 	run := func(t task) int {
 		if report == "" {

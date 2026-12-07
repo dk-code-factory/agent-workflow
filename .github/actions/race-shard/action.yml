@@ -22,6 +22,9 @@ inputs:
   cache-writer-shard:
     description: One shard that saves the shared package compiler cache.
     default: '0'
+  dedicated-test:
+    description: Workflow test reserved alone on shard zero of this partition.
+    default: ''
 runs:
   using: composite
   steps:
@@ -49,6 +52,7 @@ runs:
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
         MEMORY_FIXTURES: ${{ inputs.memory-fixtures }}
+        DEDICATED_TEST: ${{ inputs.dedicated-test }}
       run: |
         jobs="$(nproc)"
         # PR-fix already admits two isolated recovery fixtures per Go process.
@@ -56,6 +60,7 @@ runs:
         # The runner gives workflow fixtures exclusive access and runs the
         # CPU-only decoder phase in isolated concurrent processes.
         args=(--package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json")
+        if [ -n "$DEDICATED_TEST" ]; then args+=(--dedicated-test "$DEDICATED_TEST"); fi
         if [ "$MEMORY_FIXTURES" = true ]; then
           fixture_root="$(mktemp -d "$RUNNER_TEMP/fx.XXXXXX")"
           sudo mount -t tmpfs -o "size=3g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$fixture_root"

@@ -74,7 +74,8 @@ jobs:
         with:
           suite: workflows
           shard: 0
-          shards: 9
+          shards: 8
+          dedicated-test: TestPortablePRFixAuthoredDefaults
           platform: linux/arm64
           artifact-prefix: ci-race
           memory-fixtures: 'true'
@@ -85,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,7 +95,8 @@ jobs:
         with:
           suite: workflows
           shard: ${{ matrix.shard }}
-          shards: 9
+          shards: 8
+          dedicated-test: TestPortablePRFixAuthoredDefaults
           cache-writer-shard: '4'
           artifact-prefix: ci-race
           memory-fixtures: 'true'
@@ -147,7 +149,7 @@ jobs:
         timeout-minutes: 5
   dispatcher-installed:
     name: Dispatcher installed controller fixtures
-    needs: [native, workflow-validation]
+    needs: [workflow-ui, workflow-validation]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -186,7 +188,6 @@ jobs:
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=
   workflow-ui:
     name: Workflow UI Chromium
-    needs: [native, workflow-validation]
     runs-on: ubuntu-24.04
     container:
       # Keep this version aligned with @playwright/test in ui/package-lock.json.
