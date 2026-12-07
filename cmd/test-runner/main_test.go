@@ -81,6 +81,57 @@ func TestWeightedShardsAreStableAndIncludeNewTests(t *testing.T) {
 	}
 }
 
+func TestWorkflowPartitionBalancesExclusiveAndConcurrentPhases(t *testing.T) {
+	names := []string{"TestExclusiveA", "TestExclusiveB"}
+	durations := map[string]float64{"TestExclusiveA": 300, "TestExclusiveB": 100}
+	for i := range 4 {
+		name := fmt.Sprintf("TestCheckpointDecoderDifferentialPart%d", i)
+		names = append(names, name)
+		durations[name] = 100
+	}
+	groups, err := partitionPhases(names, 2, 4, durations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Four decoder processes cost one hundred seconds together. Putting any
+	// beside the three-hundred-second exclusive test would extend the gate.
+	if !slices.Equal(groups[0], []string{"TestExclusiveA"}) || len(groups[1]) != 5 {
+		t.Fatalf("ignored phase overlap: %v", groups)
+	}
+	slices.Reverse(names)
+	again, err := partitionPhases(names, 2, 4, durations)
+	if err != nil || !reflect.DeepEqual(groups, again) {
+		t.Fatalf("unstable phase partition: %v %v", again, err)
+	}
+	sequential, err := partitionPhases(names, 2, 1, durations)
+	ordinary, _ := partition(names, 2, durations)
+	if err != nil || !reflect.DeepEqual(sequential, ordinary) {
+		t.Fatalf("single-worker partition changed: %v %v", sequential, err)
+	}
+	for _, workers := range []int{1, 4, 20} {
+		groups, err := partitionPhases(names, len(names), workers, durations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selected []string
+		for _, group := range groups {
+			if len(group) != 1 {
+				t.Fatalf("empty or overlapping mandatory shard: %v", groups)
+			}
+			selected = append(selected, group...)
+		}
+		slices.Sort(selected)
+		sorted := slices.Clone(names)
+		slices.Sort(sorted)
+		if !slices.Equal(selected, sorted) {
+			t.Fatalf("coverage changed: %v", selected)
+		}
+	}
+	if _, err := partitionPhases(names, 2, 0, durations); err == nil {
+		t.Fatal("accepted zero phase workers")
+	}
+}
+
 func TestTimingInventoryRejectsInvalidCosts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timings.json")
 	for _, value := range []string{"-1", "0", "1e999", "true", `"1"`, "null", "NaN"} {
@@ -543,7 +594,7 @@ esac
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	r.execute = r.command
-	groups, err := r.discover(t.Context(), prfixPackage, 2)
+	groups, err := r.discover(t.Context(), prfixPackage, 2, 4)
 	if err != nil || len(groups) != 2 {
 		t.Fatalf("discovery: %v %v", groups, err)
 	}

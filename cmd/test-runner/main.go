@@ -155,9 +155,20 @@ func loadPackageDurations(path string) (map[string]float64, error) {
 }
 
 func partition(names []string, shards int, durations map[string]float64) ([][]string, error) {
+	return partitionPhases(names, shards, 1, durations)
+}
+
+// Workflow shards run exclusive fixtures followed by a concurrent decoder
+// phase. Balance their estimated wall time, rather than summing CPU work that
+// can overlap. A single worker retains ordinary longest-first partitioning.
+func partitionPhases(names []string, shards, workers int, durations map[string]float64) ([][]string, error) {
 	if shards < 1 || shards > len(names) {
 		return nil, errors.New("every shard must contain at least one test")
 	}
+	if workers < 1 {
+		return nil, errors.New("phase workers must be positive")
+	}
+	workers = min(workers, len(names))
 	ordered := slices.Clone(names)
 	cost := func(name string) float64 {
 		if v, ok := durations[name]; ok {
@@ -176,15 +187,52 @@ func partition(names []string, shards int, durations map[string]float64) ([][]st
 	})
 	groups := make([][]string, shards)
 	totals := make([]float64, shards)
-	for _, name := range ordered {
-		selected := 0
-		for i := 1; i < shards; i++ {
-			if totals[i] < totals[selected] {
-				selected = i
+	decoderLoads := make([][]float64, shards)
+	for i := range decoderLoads {
+		decoderLoads[i] = make([]float64, workers)
+	}
+	estimate := func(i int, name string) (float64, int) {
+		slot := -1
+		if workers > 1 && strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+			slot = 0
+			for j := 1; j < workers; j++ {
+				if decoderLoads[i][j] < decoderLoads[i][slot] {
+					slot = j
+				}
+			}
+		}
+		peak := 0.0
+		for j, load := range decoderLoads[i] {
+			if j == slot {
+				load += cost(name)
+			}
+			peak = max(peak, load)
+		}
+		wall := totals[i] + peak
+		if slot == -1 {
+			wall += cost(name)
+		}
+		return wall, slot
+	}
+	for index, name := range ordered {
+		selected := index
+		// Seed every shard before overlapping work can make an occupied
+		// shard tie an empty one. No mandatory shard may be empty.
+		if index >= shards {
+			selected = 0
+			best, _ := estimate(selected, name)
+			for i := 1; i < shards; i++ {
+				if next, _ := estimate(i, name); next < best {
+					selected, best = i, next
+				}
 			}
 		}
 		groups[selected] = append(groups[selected], name)
-		totals[selected] += cost(name)
+		if _, slot := estimate(selected, name); slot >= 0 {
+			decoderLoads[selected][slot] += cost(name)
+		} else {
+			totals[selected] += cost(name)
+		}
 	}
 	for _, group := range groups {
 		slices.Sort(group)
@@ -239,7 +287,7 @@ func (r *runner) command(ctx context.Context, args, env []string, stdout io.Writ
 	return 0
 }
 
-func (r *runner) discover(ctx context.Context, pkg string, shards int) ([][]string, error) {
+func (r *runner) discover(ctx context.Context, pkg string, shards, workers int) ([][]string, error) {
 	var output bytes.Buffer
 	env := []string{}
 	for _, item := range os.Environ() {
@@ -259,13 +307,16 @@ func (r *runner) discover(ctx context.Context, pkg string, shards int) ([][]stri
 	if err != nil {
 		return nil, err
 	}
+	if pkg == workflowPackage {
+		return partitionPhases(names, shards, workers, durations)
+	}
 	return partition(names, shards, durations)
 }
 
 func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 	tasks := []task{}
 	add := func(pkg string, count int) error {
-		groups, err := r.discover(ctx, pkg, count)
+		groups, err := r.discover(ctx, pkg, count, o.jobs)
 		if err != nil {
 			return err
 		}
