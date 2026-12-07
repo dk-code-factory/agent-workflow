@@ -712,11 +712,11 @@ func TestCIKeepsCLIRunnerShardsMandatory(t *testing.T) {
 			if !ok || !slices.Contains(workflow.Jobs["required"].Needs, key) {
 				t.Fatal("CLI runner coverage is not mandatory", key)
 			}
-			if !slices.Equal(selected.Strategy.Matrix.Shards, []int{0, 1}) {
+			if !slices.Equal(selected.Strategy.Matrix.Shards, []int{0}) {
 				t.Fatal("incomplete CLI runner partition")
 			}
 			runs := ciCommands(t, root, selected.Steps, nil, 0)
-			if !strings.Contains(runs, "--package ./pkg/clirunner") || !strings.Contains(runs, "--shard ${{ matrix.shard }} --shards 2") || !strings.Contains(runs, "--report") {
+			if !strings.Contains(runs, "--package ./pkg/clirunner") || !strings.Contains(runs, "--shard ${{ matrix.shard }} --shards 1") || !strings.Contains(runs, "--report") {
 				t.Fatal("CLI runner partition or fresh report omitted", runs)
 			}
 			native := ciCommands(t, root, workflow.Jobs["native"].Steps, nil, 0)

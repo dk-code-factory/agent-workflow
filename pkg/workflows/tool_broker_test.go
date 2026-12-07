@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -218,7 +219,17 @@ func (*nestedToolRunner) RunTurn(ctx context.Context, req SessionRequest, _ func
 
 func TestWorkflowToChildToGrandchildAtCapacityOne(t *testing.T) {
 	runner := &nestedToolRunner{}
-	e, store := durableExecutor(t, "jobs: {x: {steps: [{uses: agent/run, with: {prompt: root, agent: parent.yaml}}]}}\n", runner)
+	// Configure the custom manager before starting a worker service. The
+	// durableExecutor helper already starts one, which could claim this test's
+	// work without the tool binding installed on the replacement manager.
+	root := t.TempDir()
+	writeWorkflow(t, root, "main.yml", "jobs: {x: {steps: [{uses: agent/run, with: {prompt: root, agent: parent.yaml}}]}}\n")
+	store, err := OpenSQLite(filepath.Join(root, ".agent-workflow"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	e := &Executor{WorkspaceDir: root, Agents: runner, Store: store}
 	pool := &Capacity{Slots: make(chan struct{}, 1)}
 	e.Slots = pool.Slots
 	e.Capacity = pool

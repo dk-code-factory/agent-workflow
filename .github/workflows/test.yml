@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +57,7 @@ jobs:
         with:
           suite: prfix
           shard: ${{ matrix.shard }}
-          shards: 6
+          shards: 4
           artifact-prefix: ci-race
   workflows-race:
     name: Workflow race ${{ matrix.shard }}
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +74,7 @@ jobs:
         with:
           suite: workflows
           shard: ${{ matrix.shard }}
-          shards: 4
+          shards: 6
           artifact-prefix: ci-race
   clirunner-race:
     name: CLI runner race ${{ matrix.shard }}
@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +91,7 @@ jobs:
         with:
           suite: clirunner
           shard: ${{ matrix.shard }}
-          shards: 2
+          shards: 1
           artifact-prefix: ci-race
   dispatcher-readonly:
     name: Dispatcher private read-only mounts

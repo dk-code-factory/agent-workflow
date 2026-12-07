@@ -67,8 +67,10 @@ architectures without provider calls.
 
 `test.yml` and standalone `pre-release.yml` remain credential-free and do not
 invoke live conformance. PR/main CI runs `make ci-native-check`,
-with the complete workflow package distributed across four jobs and PR-fix
-across six jobs. The workflow's authored-selection scenarios are separate Go
+with the complete workflow package distributed across six jobs and PR-fix
+across four jobs. One CLI runner job covers that complete package. The reusable
+pre-release gate retains six PR-fix, four workflow and two CLI runner shards per
+architecture. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
 inputs to `Required`. Shards use longest-first scheduling with measured race
 test durations in `scripts/race-test-durations.json`; the recorded commands and
@@ -76,8 +78,10 @@ source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
 Within a selected CI shard, `--jobs` distributes those tests into weighted
 batches that run in separate Go test processes. The shared race action uses
-`nproc` workers to use the runner's CPUs without adding GitHub jobs. Each
-process keeps its own environment and test fixtures; failures from any batch
+`nproc` workers for PR-fix and CLI runner tests. Workflow fixtures also execute
+CPU-intensive guardian/helper children, so their process pool uses half that
+count, rounded up. Each process keeps its own environment and test fixtures;
+failures from any batch
 fail the shard. `--jobs 1` retains sequential execution. The large legacy
 checkpoint decoder matrix has independent top-level parts so one test cannot
 hold an entire batch. All existing shape and mutation cases still execute.

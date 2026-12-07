@@ -42,7 +42,12 @@ runs:
         PACKAGE: ./pkg/${{ inputs.suite }}
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
-      run: go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$(nproc)" --report "$RUNNER_TEMP/race-timings.json"
+      run: |
+        jobs="$(nproc)"
+        # Workflow fixtures also run CPU-intensive guardian/helper processes.
+        # Leave capacity for those children instead of oversubscribing the host.
+        if [ "$PACKAGE" = ./pkg/workflows ]; then jobs="$(( (jobs + 1) / 2 ))"; fi
+        go run ./cmd/test-runner --package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json"
     - name: Upload race test timings
       if: always()
       # Reports also remain in the job log; telemetry cannot invalidate tests.
