@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -165,51 +166,155 @@ func TestHelperNativeContinuationCapturedEdgeAndFrameBounds(t *testing.T) {
 // runs the original admitted interpreter with its own unchanged 15s context;
 // one slow setup cannot consume the other proof's remaining caller allowance.
 func TestHelperNativeContinuationJournalFrameBounds(t *testing.T) {
+	var stages []string
+	var began, originalEnd time.Time
+	mark := func(label string) {
+		if len(stages) < 32 {
+			stages = append(stages, fmt.Sprintf("%s elapsed=%s remaining=%s", label, time.Since(began), time.Until(originalEnd)))
+		}
+	}
 	checked := false
 	e, _, _, req := nativeContinuationFixture(t, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
 		if checked {
 			return nil
 		}
 		checked = true
+		mark("callback-entry")
+		defer func() { mark("callback-return") }()
+		mark("view-begin")
 		view, err := s.nativeContinuationView(ctx, &helperInvocation{helperCoordinate(ac), "execute"})
 		if err != nil {
 			return err
 		}
+		mark("view-end")
 		if _, err = selectNativeContinuation(ctx, view); err != nil {
 			return err
 		}
+		mark("selection-end")
 		// Actual durable row overflow is refused rather than partially projecting
 		// a matching subset. These disposable rows never enter native execution.
 		tx, err := s.store.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
+		mark("transaction-begin")
+		statement, err := tx.PrepareContext(ctx, "INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?)")
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		mark("statement-prepared")
+		inserted := 0
 		for index := 0; index < MaxHelperFiles; index++ {
 			id := fmt.Sprintf("continuation-overflow-%d", index)
 			a := Attempt{ID: id, RunID: ac.RunID, JobID: "overflow", StepID: "overflow", Iteration: 1, Number: index + 1, Status: RunStatusFailed}
 			raw, _ := json.Marshal(a)
-			if _, err = tx.ExecContext(ctx, "INSERT INTO attempts VALUES(?,?,?,?,?,?,?,?)", id, ac.RunID, a.JobID, a.StepID, 1, index+1, a.Status, raw); err != nil {
+			if _, err = statement.ExecContext(ctx, id, ac.RunID, a.JobID, a.StepID, 1, index+1, a.Status, raw); err != nil {
+				_ = statement.Close()
 				tx.Rollback()
 				return err
 			}
+			inserted++
+		}
+		mark(fmt.Sprintf("population-end inserted=%d", inserted))
+		if err = statement.Close(); err != nil {
+			tx.Rollback()
+			return err
 		}
 		if err = tx.Commit(); err != nil {
 			return err
 		}
-		_, readErr := continuationRPC(ctx, s, ac)
+		mark("commit-end")
+		mark("overflow-rpc-begin")
+		code, body, readErr := continuationJournalOverflowRPC(ctx, s, ac)
+		mark(fmt.Sprintf("overflow-rpc-end code=%d body=%.512q err=%.512s ctx=%v", code, body, fmt.Sprint(readErr), ctx.Err()))
 		_, err = s.store.db.ExecContext(context.WithoutCancel(ctx), "DELETE FROM attempts WHERE job_id='overflow' AND run_id=?", ac.RunID)
 		if err != nil {
 			return err
 		}
-		if readErr == nil {
-			return fmt.Errorf("accepted unbounded journal frame")
+		mark("cleanup-delete-end")
+		if readErr != nil {
+			return readErr
 		}
 		return nil
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	began = time.Now()
+	originalEnd, _ = ctx.Deadline()
+	defer func() { t.Logf("AW383 candidate stages: %v", stages) }()
+	mark("run-begin")
 	run, err := e.Run(ctx, req)
+	mark(fmt.Sprintf("run-end err=%.512s", fmt.Sprint(err)))
 	if err != nil || run == nil || run.Status != RunStatusSucceeded || !checked {
 		t.Fatal("actual journal frame bound", err, checked)
+	}
+}
+
+// This oracle distinguishes the intended real SQL frame rejection from expiry,
+// transport, policy or identity refusal. It does not grant execution authority.
+func requireContinuationJournalOverflow(ctx context.Context, code int, raw []byte, transport error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if transport != nil {
+		return transport
+	}
+	var fields map[string]json.RawMessage
+	var response struct {
+		Error string `json:"error"`
+	}
+	if code != http.StatusConflict || nativePlanStrictJSON(raw, &response) != nil || json.Unmarshal(raw, &fields) != nil || len(fields) != 1 || fields["error"] == nil || response.Error != "native continuation journal exceeds bounds" {
+		return fmt.Errorf("expected exact journal frame bound: HTTP %d %.512s", code, raw)
+	}
+	return ctx.Err()
+}
+
+func continuationJournalOverflowRPC(ctx context.Context, s *taskStateService, ac ActionContext) (int, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	capability, revoke, err := s.capability(ctx, "execute", ac)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer revoke()
+	code, raw, err := nativeDependencyRPC(ctx, s, capability.Token, nativeContinuationQuery)
+	return code, raw, requireContinuationJournalOverflow(ctx, code, raw, err)
+}
+
+func TestContinuationJournalFrameOverflowOracle(t *testing.T) {
+	valid := []byte(`{"error":"native continuation journal exceeds bounds"}`)
+	if err := requireContinuationJournalOverflow(t.Context(), http.StatusConflict, valid, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, injury := range []string{"success", "other-reason", "malformed", "additional", "duplicate", "case", "transport", "canceled"} {
+		t.Run(injury, func(t *testing.T) {
+			ctx, code, raw := t.Context(), http.StatusConflict, valid
+			var transport error
+			switch injury {
+			case "success":
+				code = http.StatusOK
+			case "other-reason":
+				raw = []byte(`{"error":"native continuation ownership or source changed"}`)
+			case "malformed":
+				raw = []byte(`{"error":`)
+			case "additional":
+				raw = []byte(`{"error":"native continuation journal exceeds bounds","other":true}`)
+			case "duplicate":
+				raw = []byte(`{"error":"native continuation journal exceeds bounds","error":"native continuation journal exceeds bounds"}`)
+			case "case":
+				raw = []byte(`{"Error":"native continuation journal exceeds bounds"}`)
+			case "transport":
+				transport = fmt.Errorf("actual transport error")
+			case "canceled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			if err := requireContinuationJournalOverflow(ctx, code, raw, transport); err == nil {
+				t.Fatal("accepted foreign overflow error", injury)
+			}
+		})
 	}
 }
