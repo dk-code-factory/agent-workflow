@@ -64,8 +64,8 @@ jobs:
   workflows-critical-race:
     # Admit the longest weighted shard before the short-job fan-out competes
     # for organization runner capacity. Keep the same complete partition.
-    name: Workflow race 0
-    runs-on: ubuntu-24.04
+    name: Workflow race 0 (ARM64)
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +75,7 @@ jobs:
           suite: workflows
           shard: 0
           shards: 9
-          cache-writer-shard: '4'
+          platform: linux/arm64
           artifact-prefix: ci-race
           memory-fixtures: 'true'
   workflows-race:

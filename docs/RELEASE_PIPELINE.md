@@ -79,7 +79,10 @@ using the same `--jobs` value on every shard of a package. Other packages use
 summed test durations. The recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
-The longest workflow shard and native checks start alongside actionlint. Other
+The longest workflow shard runs natively on Linux ARM64; native checks and all
+other PR/main shards remain on Linux AMD64. The release gate still runs every
+race shard on both architectures. The longest workflow shard and native checks
+start alongside actionlint. Other
 PR-fix and workflow race shards start after lint passes. Shorter CLI runner,
 dispatcher and UI jobs wait for native checks, giving the long race shards
 earlier access to shared runner capacity without adding a scheduling-only job.
@@ -109,8 +112,8 @@ Native filesystem checks and release gates retain their existing storage.
 The race action logs wall time, CPU time and peak memory for further tuning.
 Compiler-cache paths are retained in the job environment so nested composite
 post-actions can save them after successful checks. Workflow shard 4 writes the
-shared PR/main compiler cache, keeping cache compression off the longest
-single-fixture shard. Release shards retain their existing writer.
+AMD64 PR/main compiler cache; shard 0 writes the separate ARM64 cache.
+Release shards retain their existing writer.
 PR and pre-release shards upload top-level timing reports, including pass/skip
 status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a
