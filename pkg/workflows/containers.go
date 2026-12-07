@@ -200,7 +200,11 @@ func validateJobContainer(w *Workflow, id string, j Job) error {
 	return nil
 }
 func (e *Executor) pinContainers(ctx context.Context, all map[string]*Workflow) error {
+	observations := &containerPinObservations{}
 	pin := func(image string, retained *ContainerImplementation) (*ContainerImplementation, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if invocationStore(e.Store) == nil {
 			return nil, fmt.Errorf("%s requires durable invocation ownership", GitHubContainersV1)
 		}
@@ -208,19 +212,14 @@ func (e *Executor) pinContainers(ctx context.Context, all map[string]*Workflow) 
 			if _, err := e.guardianForImplementation(retained); err != nil {
 				return nil, err
 			}
-			r, err := containerapi.Open(retained.Selection)
+			i, err := observations.retained(ctx, retained.Selection, retained.Image.ID)
 			if err != nil {
 				return nil, err
 			}
-			defer r.Close()
-			if err = containerapi.CheckSelection(ctx, r, retained.Selection); err != nil {
-				return nil, err
-			}
-			i, err := r.ResolveImage(ctx, retained.Image.ID)
-			if err != nil || i.ID != retained.Image.ID || i.OS != retained.Image.OS || i.Architecture != retained.Image.Architecture {
+			if i.ID != retained.Image.ID || i.OS != retained.Image.OS || i.Architecture != retained.Image.Architecture {
 				return nil, fmt.Errorf("retained image unavailable or changed")
 			}
-			return retained, nil
+			return cloneContainerPin(retained), nil
 		}
 		policy := e.CommandExecution
 		if image == "" {
@@ -237,16 +236,7 @@ func (e *Executor) pinContainers(ctx context.Context, all map[string]*Workflow) 
 		if policy.NetworkRuntime != "" {
 			return nil, fmt.Errorf("GitHub-style containers do not yet support network-runtime")
 		}
-		s, err := containerapi.Resolve(ctx, policy.Runtime, "")
-		if err != nil {
-			return nil, err
-		}
-		r, err := containerapi.Open(s)
-		if err != nil {
-			return nil, err
-		}
-		defer r.Close()
-		i, err := r.ResolveImage(ctx, image)
+		s, i, err := observations.resolve(ctx, policy.Runtime, image)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +266,7 @@ func (e *Executor) pinContainers(ctx context.Context, all map[string]*Workflow) 
 			}
 			p, err := pin(image, retained)
 			if err == nil {
-				p.PersistentState = mounts
+				p.PersistentState = slices.Clone(mounts)
 			}
 			return p, err
 		}
@@ -308,7 +298,7 @@ func (e *Executor) pinContainers(ctx context.Context, all map[string]*Workflow) 
 			w.Jobs[id] = j
 		}
 	}
-	return nil
+	return observations.check(ctx)
 }
 
 type jobContainerKey struct{}

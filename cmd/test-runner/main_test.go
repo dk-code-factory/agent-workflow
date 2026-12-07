@@ -132,7 +132,7 @@ func TestWorkflowPartitionBalancesExclusiveAndConcurrentPhases(t *testing.T) {
 	}
 }
 
-func TestWorkflowPartitionAccountsForTwoFixtureBatches(t *testing.T) {
+func TestWorkflowPartitionAccountsForOneFixtureBatch(t *testing.T) {
 	groups, err := partitionPhases([]string{"TestFixtureA", "TestFixtureB", "TestFixtureC", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB"}, 2, 4, map[string]float64{
 		"TestFixtureA": 300, "TestFixtureB": 200, "TestFixtureC": 180,
 		"TestCheckpointDecoderDifferentialA": 170, "TestCheckpointDecoderDifferentialB": 160,
@@ -140,10 +140,11 @@ func TestWorkflowPartitionAccountsForTwoFixtureBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// B and C share a two-process fixture phase; both decoders then overlap.
-	// Its estimated wall time is 370 seconds, versus A's 300 seconds alone.
-	if !slices.Equal(groups[0], []string{"TestFixtureA"}) || len(groups[1]) != 4 {
-		t.Fatalf("fixture batches were summed instead of overlapped: %v", groups)
+	// B and C run sequentially for 380 seconds. A and both concurrent decoders
+	// cost 470 seconds, so the planner must not assume overlapping fixtures.
+	want := [][]string{{"TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB", "TestFixtureA"}, {"TestFixtureB", "TestFixtureC"}}
+	if !reflect.DeepEqual(groups, want) {
+		t.Fatalf("fixture work was overlapped in the phase estimate: %v", groups)
 	}
 }
 
@@ -476,12 +477,16 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "shard.json")
 			done := make(chan int, 1)
 			go func() { done <- r.runShard(t.Context(), selected, tc.jobs, false, path) }()
-			for range 2 {
+			wantBatches := 2
+			if tc.pkg == workflowPackage {
+				wantBatches = 1
+			}
+			for range wantBatches {
 				select {
 				case <-started:
 				case <-time.After(5 * time.Second):
 					close(release)
-					t.Fatal("selected shard did not start two concurrent test processes")
+					t.Fatalf("selected shard did not start %d test processes", wantBatches)
 				}
 			}
 			close(release)
@@ -492,8 +497,8 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 			if code := <-done; code != want {
 				t.Fatalf("status %d, want %d", code, want)
 			}
-			if batches != 2 {
-				t.Fatalf("recovery fixtures exceeded the two-process budget: %d", batches)
+			if batches != wantBatches {
+				t.Fatalf("selected shard exceeded its fixture process budget: %d, want %d", batches, wantBatches)
 			}
 			for _, name := range selected.Tests {
 				if seen[name] != 1 {
@@ -524,16 +529,18 @@ func TestWorkflowFixturesFinishBeforeParallelDecoderProcesses(t *testing.T) {
 			r := fixtureRunner(t)
 			var output bytes.Buffer
 			r.stdout = &lockedWriter{writer: &output}
-			selected := task{workflowPackage, []string{"TestFixture", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB"}}
-			started := make(chan struct{}, 2)
+			selected := task{workflowPackage, []string{"TestFixture", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB", "TestCheckpointDecoderDifferentialC", "TestCheckpointDecoderDifferentialD"}}
+			started := make(chan struct{}, 4)
 			release := make(chan struct{})
 			var mu sync.Mutex
 			exclusiveDone := false
 			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
 				pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
 				if pattern.MatchString("TestFixture") {
-					if pattern.MatchString(selected.Tests[1]) || pattern.MatchString(selected.Tests[2]) {
-						t.Error("deadline-bound fixture shares a decoder batch")
+					for _, name := range selected.Tests[1:] {
+						if pattern.MatchString(name) {
+							t.Error("deadline-bound fixture shares a decoder batch")
+						}
 					}
 					mu.Lock()
 					exclusiveDone = true
@@ -565,8 +572,8 @@ func TestWorkflowFixturesFinishBeforeParallelDecoderProcesses(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "shard.json")
 			done := make(chan int, 1)
-			go func() { done <- r.runShard(t.Context(), selected, 2, false, path) }()
-			for range 2 {
+			go func() { done <- r.runShard(t.Context(), selected, 4, false, path) }()
+			for range 4 {
 				select {
 				case <-started:
 				case <-time.After(5 * time.Second):
