@@ -193,8 +193,9 @@ func TestWorkflowPublicLookupAcceptsFreshProofAfterReusableChildAdmission(t *tes
 }
 
 func TestWorkflowPublicClaimStatusResultAndNoDeadline(t *testing.T) {
-	for _, method := range []string{"status", "result", "no-deadline"} {
+	for _, method := range []string{"status", "result", "no-deadline", "status-progress", "result-progress", "no-deadline-progress"} {
 		t.Run(method, func(t *testing.T) {
+			baseMethod := strings.TrimSuffix(method, "-progress")
 			store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
 			e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
 			expected := workflowReadExpected(t, e, store, run, p)
@@ -205,7 +206,7 @@ func TestWorkflowPublicClaimStatusResultAndNoDeadline(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			writerCtx := ctx
-			if method == "no-deadline" {
+			if baseMethod == "no-deadline" {
 				ctx = context.WithoutCancel(ctx)
 			}
 			done := make(chan error, 1)
@@ -220,12 +221,18 @@ func TestWorkflowPublicClaimStatusResultAndNoDeadline(t *testing.T) {
 				claimed := *run
 				claimed.Status = RunStatusRunning
 				err := store.Claim(writerCtx, &claimed, RunStatusQueued)
+				// A scheduler can publish its first job checkpoint after Claim
+				// before this reader reaches its final row fence.
+				if err == nil && strings.HasSuffix(method, "-progress") {
+					claimed.Jobs = map[string]JobExecution{"work": {Status: RunStatusRunning}}
+					err = store.Save(fenceContext(writerCtx, &claimed), &claimed)
+				}
 				v.joined <- err
 				done <- err
 			}()
 			var err error
 			present := false
-			switch method {
+			switch baseMethod {
 			case "status":
 				r, x := e.ReadDispatcherWorkflowStatus(ctx, run.ID, expected)
 				err = x
@@ -242,7 +249,7 @@ func TestWorkflowPublicClaimStatusResultAndNoDeadline(t *testing.T) {
 			if w := <-done; w != nil {
 				t.Fatal(w)
 			}
-			if method == "no-deadline" {
+			if baseMethod == "no-deadline" {
 				if present || !errors.Is(err, errDispatcherWorkflowLifecycleAdvanced) || v.calls.Load() != 2 {
 					t.Fatal("unbounded read retried or returned partial view", present, err, v.calls.Load())
 				}
@@ -256,7 +263,7 @@ func TestWorkflowPublicClaimStatusResultAndNoDeadline(t *testing.T) {
 }
 
 func TestWorkflowPublicClaimDoesNotRetryChangedAuthority(t *testing.T) {
-	for _, injury := range []string{"source-link", "snapshot", "admission", "policy", "cancel", "owner-replacement", "generation"} {
+	for _, injury := range []string{"source-link", "snapshot", "admission", "policy", "cancel", "owner-replacement", "generation", "started-at", "workflow-ref"} {
 		t.Run(injury, func(t *testing.T) {
 			store, run, p := workflowResultStore(t, "complete: {value: '${{ false }}'}")
 			e := store.currentNativePlanVerifier().(executorPlanVerifier).executor
@@ -311,6 +318,14 @@ func TestWorkflowPublicClaimDoesNotRetryChangedAuthority(t *testing.T) {
 						if err == nil {
 							_, err = store.db.ExecContext(ctx, "UPDATE runs SET owner=?,record=? WHERE id=?", claimed.Owner, raw, run.ID)
 						}
+					case "started-at", "workflow-ref":
+						claimed.Jobs = map[string]JobExecution{"work": {Status: RunStatusRunning}}
+						if injury == "started-at" {
+							claimed.StartedAt = claimed.StartedAt.Add(time.Second)
+						} else {
+							claimed.WorkflowRef = "workflows/other.yml"
+						}
+						err = store.Save(fenceContext(ctx, &claimed), &claimed)
 					case "generation":
 						claimed.Generation++
 						raw, x := marshalRunRecord(&claimed)

@@ -109,6 +109,62 @@ func TestDispatcherWorkflowReadUnixExistingDeadlineAndNoEnd(t *testing.T) {
 	}
 }
 
+// Ordinary dispatcher callers have no explicit context deadline, but the HTTP
+// client already limits the request. The server needs that same end to discard
+// an advancing family and repeat the complete proof while the call is alive.
+func TestDispatcherWorkflowReadUnixUsesExistingHTTPTimeout(t *testing.T) {
+	scope := dispatcherHTTPIntent(t, t.TempDir()).Scope
+	type observation struct {
+		end     int64
+		bounded bool
+	}
+	seen := make(chan observation, 1)
+	client := workflowReadUnixClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel, err := originalCallerContext(r, scope)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer cancel()
+		var control callerDeadlineTransport
+		if err := json.Unmarshal([]byte(r.Header.Get(callerDeadlineHeader)), &control); err != nil {
+			t.Error(err)
+		}
+		_, bounded := ctx.Deadline()
+		var end int64
+		if control.Deadline != nil {
+			end = control.Deadline.EndNS
+		}
+		seen <- observation{end, bounded}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	client.HTTP.Timeout = time.Second
+	for _, endpoint := range []string{"/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result", "/dispatcher/read-workflow-gates"} {
+		for _, shorter := range []bool{false, true} {
+			ctx := context.Background()
+			ceiling := callerEnd(t, client.HTTP.Timeout)
+			cancel := func() {}
+			if shorter {
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				ceiling = callerEnd(t, 100*time.Millisecond)
+			}
+			err := client.callDispatcherWorkflowRead(ctx, endpoint, nil, nil, scope)
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := <-seen
+			if !shorter {
+				ceiling = callerEnd(t, client.HTTP.Timeout)
+			}
+			if !got.bounded || got.end <= 0 || got.end > ceiling {
+				t.Fatal("existing transport bound missing or extended", endpoint, shorter, got, ceiling)
+			}
+		}
+	}
+}
+
 func TestDispatcherWorkflowReadUnixCancellationAndExpiry(t *testing.T) {
 	scope := dispatcherHTTPIntent(t, t.TempDir()).Scope
 	entered := make(chan struct{}, 1)

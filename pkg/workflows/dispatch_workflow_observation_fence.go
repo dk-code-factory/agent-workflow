@@ -116,18 +116,19 @@ func publicWorkflowOriginalOwnerTransition(id string, prior nativePlanFamilyChec
 	if err != nil || before.ID != id {
 		return false
 	}
-	if prior.owner == "" && owner != "" && before.Status == RunStatusQueued {
-		before.Status = RunStatusRunning
-		before.Owner = owner
-		expected, err := marshalRunRecord(before)
-		return err == nil && bytes.Equal(expected, record)
-	}
-	if prior.owner == "" || owner != "" || before.Status != RunStatusRunning {
+	claimed := prior.owner == "" && owner != "" && before.Status == RunStatusQueued
+	if !claimed && (prior.owner == "" || owner != "" || before.Status != RunStatusRunning) {
 		return false
 	}
 	after, _, err := decodeNativePlanCheckpoint(record, snapshot, generation, owner, true)
 	if err != nil || after.ID != before.ID || after.OriginID != before.OriginID || after.WorkflowRef != before.WorkflowRef || after.NativePlanSHA != before.NativePlanSHA || after.Version != before.Version || !after.StartedAt.Equal(before.StartedAt) {
 		return false
+	}
+	if claimed {
+		// Claim and the first fenced job checkpoint may both finish during
+		// this proof. Discard their combined advancement, then verify the
+		// complete current family again before exposing any runtime fields.
+		return after.Status == RunStatusRunning
 	}
 	// Jobs, attempts, outputs and outcome fields legitimately advance at normal
 	// completion. They are discarded here and decoded again only from the next
