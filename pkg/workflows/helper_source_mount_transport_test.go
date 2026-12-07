@@ -124,14 +124,19 @@ func sourceMountAPIFixture(t *testing.T) *sourceMountAPI {
 
 type sourceMountBoundary struct {
 	*nativeDependencyBoundary
-	api *sourceMountAPI
+	api    *sourceMountAPI
+	policy *runtimeexec.Policy
 }
 
 func (b *sourceMountBoundary) CheckDefinitions(all map[string]*Workflow) error {
 	for _, w := range all {
 		for id, job := range w.Jobs {
 			if job.Container != nil {
-				job.Container.Implementation = &ContainerImplementation{ContractVersion: 1, Selection: b.api.selection, Image: b.api.image, Guardian: b.api.guardian, Policy: runtimeexec.Policy{Mode: "container", Image: "fixture"}}
+				policy := runtimeexec.Policy{Mode: "container", Image: "fixture"}
+				if b.policy != nil {
+					policy = *b.policy
+				}
+				job.Container.Implementation = &ContainerImplementation{ContractVersion: 1, Selection: b.api.selection, Image: b.api.image, Guardian: b.api.guardian, Policy: policy}
 				w.Jobs[id] = job
 			}
 		}
@@ -153,7 +158,11 @@ type sourceMountFixture struct {
 
 func sourceMountEndpoint(t *testing.T, nested ...bool) *sourceMountFixture {
 	t.Helper()
-	api := sourceMountAPIFixture(t)
+	return sourceMountEndpointWithPolicy(t, sourceMountAPIFixture(t), nil, nested...)
+}
+
+func sourceMountEndpointWithPolicy(t *testing.T, api *sourceMountAPI, policy *runtimeexec.Policy, nested ...bool) *sourceMountFixture {
+	t.Helper()
 	source := `jobs:
   accept:
     container: {files: [helpers/]}
@@ -197,7 +206,7 @@ func sourceMountEndpoint(t *testing.T, nested ...bool) *sourceMountFixture {
 		actual = append(actual, received)
 		return nil
 	})
-	e.Boundary = &sourceMountBoundary{boundary, api}
+	e.Boundary = &sourceMountBoundary{nativeDependencyBoundary: boundary, api: api, policy: policy}
 	req.runID = randomID()
 	e.bundleOrigin, e.nativePlan = req.runID, req.NativePlan
 	run, err := e.Run(t.Context(), req)
