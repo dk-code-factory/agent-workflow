@@ -163,10 +163,10 @@ func partition(names []string, shards int, durations map[string]float64) ([][]st
 	return partitionPhases(names, shards, 1, durations)
 }
 
-func workflowFixtureWorkers(jobs int) int {
-	// Recovery fixtures also launch helpers. Leave half the CPU budget to
-	// those children and admit at most two fixtures at once.
-	return min(2, max(1, jobs/2))
+func workflowFixtureWorkers(int) int {
+	// Fixtures may build a stock CLI or launch helpers within their original
+	// deadlines. Give one fixture batch the runner; decoders use a separate pool.
+	return 1
 }
 
 // Workflow shards run bounded fixture batches followed by a decoder phase.

@@ -14,7 +14,15 @@ func TestHelperNativeContinuationOriginalAliasAndClosedRecovery(t *testing.T) {
 		t.Run(fmt.Sprintf("source-retained-session-%t", retained), func(t *testing.T) {
 			var observed *HelperNativeContinuationEvidence
 			refused := false
+			rpcCalls := 0
 			e, store, _, req := nativeContinuationFixture(t, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+				// This case proves the original alias once. Later native execution
+				// remains real; repeated fresh observations and decreasing budgets
+				// belong to TestHelperNativeContinuationActualRepeatCurrentBudget.
+				if observed != nil {
+					return nil
+				}
+				rpcCalls++
 				out, err := continuationRPC(ctx, s, ac)
 				if err != nil {
 					refused = true
@@ -54,6 +62,9 @@ func TestHelperNativeContinuationOriginalAliasAndClosedRecovery(t *testing.T) {
 			}
 			if err != nil || resumed == nil || resumed.Status != RunStatusSucceeded || observed == nil {
 				t.Fatal("actual original alias recovery", err, observed)
+			}
+			if rpcCalls != 1 {
+				t.Fatal("alias proof must use its first successful original observation", rpcCalls)
 			}
 			if observed.Original.SelectedAttemptID == observed.Original.MessageOwnerAttemptID || observed.Original.Generation >= observed.CurrentRun.RuntimeOwner.Generation || observed.Worker.RemainingTurns != 4 {
 				t.Fatal("historical original alias/budget rewritten", observed)
