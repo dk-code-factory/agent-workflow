@@ -9,6 +9,20 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
+// Only the requested file escapes as an owning copy. A captured directory
+// preserves the original source-loop's empty-byte parse/refusal behavior.
+func capturedPlanSource(capture *capturedPlan, ref string) ([]byte, bool) {
+	if data, ok := capture.sources.ReadFile(ref); ok {
+		return data, true
+	}
+	for _, entry := range capture.sources.SourceManifest().Entries {
+		if entry.Path == ref {
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
 // InspectComponentControls admits only effective controls of one captured
 // component. It deliberately provides no legacy plan/execution identity and
 // does not validate the task's message, payload, claim or workflow readiness.
@@ -48,11 +62,8 @@ func (r *Runner) inspectNativePlanComponentControls(ctx context.Context, source 
 	}
 	// The baseline channel accepts no selected-skill source authority. Reject
 	// authored skill selectors even when the current selection would be absent.
-	for _, source := range capture.request.Sources {
-		if source.Input.Path != selected.Workflow {
-			continue
-		}
-		workflow, parseErr := workflows.Parse(source.Input.Data)
+	if data, ok := capturedPlanSource(capture, selected.Workflow); ok {
+		workflow, parseErr := workflows.Parse(data)
 		if parseErr != nil {
 			return nil, parseErr
 		}
@@ -66,20 +77,9 @@ func (r *Runner) inspectNativePlanComponentControls(ctx context.Context, source 
 		// Resolve the captured root's original defaults, then require the component
 		// query to carry exactly those original skill references. Directory strings
 		// in helper inputs cannot remap an already captured source prefix.
-		var original, requested map[string]any
-		for _, entry := range capture.request.Sources {
-			if entry.Input.Path == capture.request.Workflow {
-				original, err = workflows.ResolveNativeComponentInputs(ctx, entry.Input.Data, capture.request.InputsClassification, capture.request.Inputs)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if entry.Input.Path == selected.Workflow {
-				requested, err = workflows.ResolveNativeComponentInputs(ctx, entry.Input.Data, selected.Classification, selected.Inputs)
-				if err != nil {
-					return nil, err
-				}
-			}
+		original, requested, resolveErr := resolveCapturedComponentInputs(ctx, capture, selected)
+		if resolveErr != nil {
+			return nil, resolveErr
 		}
 		if len(capture.request.Skills) == 0 || original == nil || requested == nil {
 			return nil, fmt.Errorf("helper_selected_component_sources_unavailable")
@@ -93,7 +93,11 @@ func (r *Runner) inspectNativePlanComponentControls(ctx context.Context, source 
 		}
 		component.Skills = append([]workflows.NativePlanSkill{}, capture.request.Skills...)
 	}
-	report := InspectComponentControls(ctx, capture.request, component)
+	inspection, _ := inspectPlanCapture(ctx, capture.sources, capture.request.Config, capture.request.Workflow, buildinfo.Metadata(), &component)
+	report := inspection.report
+	report.Identity = ""
+	report.Kind = "native-component-controls-v1"
+	report.SelectionBinding = "captured-component-controls-only"
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -137,4 +141,26 @@ func (r *Runner) inspectNativePlanComponentControls(ctx context.Context, source 
 		result.Reason = o.ReuseEvidence.Reason
 	}
 	return result, nil
+}
+
+// Resolve in the original source order, including root==selected, to preserve
+// input refusal and cancellation precedence without exporting all source bytes.
+func resolveCapturedComponentInputs(ctx context.Context, capture *capturedPlan, selected workflows.HelperComponentSelection) (original, requested map[string]any, err error) {
+	for _, ref := range capture.sources.SourcePaths() {
+		if ref == capture.request.Workflow {
+			data, _ := capturedPlanSource(capture, ref)
+			original, err = workflows.ResolveNativeComponentInputs(ctx, data, capture.request.InputsClassification, capture.request.Inputs)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		if ref == selected.Workflow {
+			data, _ := capturedPlanSource(capture, ref)
+			requested, err = workflows.ResolveNativeComponentInputs(ctx, data, selected.Classification, selected.Inputs)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return original, requested, nil
 }

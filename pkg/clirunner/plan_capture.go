@@ -135,6 +135,40 @@ func capturePlan(ctx context.Context, request PlanAdmissionRequest) (*capturedPl
 	return capture, nil
 }
 
+// capturePlanOwned is entered only by actual-engine recapture of an opaque
+// source. No submitted request/report can select this ownership route. Every
+// admission still runs; only whole-source Record exports are deferred until an
+// actual durable/public record is requested.
+func capturePlanOwned(ctx context.Context, source *workflows.NativePlanCapture, config, entry string) (*capturedPlan, error) {
+	inspection, request := inspectPlanCapture(ctx, source, config, entry, buildinfo.Metadata(), nil)
+	report := inspection.report
+	if !report.Bound {
+		if report.interruption != nil {
+			return nil, report.interruption
+		}
+		return nil, fmt.Errorf("plan_unadmitted")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sources := inspection.capture
+	if sources == nil || !reflect.DeepEqual(report.Build, buildinfo.Metadata()) || sources.Identity() != source.Identity() {
+		return nil, fmt.Errorf("invalid_plan_capture")
+	}
+	selection := sources.Selection()
+	if selection.Classification != request.InputsClassification || selection.Workspace != request.Workspace || selection.NativeRole != request.NativeRole || !reflect.DeepEqual(selection.Inputs, request.Inputs) || !reflect.DeepEqual(selection.Skills, request.Skills) || !reflect.DeepEqual(selection.Envelope, request.Envelope) {
+		return nil, fmt.Errorf("invalid_plan_capture")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	capture := &capturedPlan{request: request, sources: sources, identity: report.Identity, build: maps.Clone(report.Build)}
+	if _, err := capture.executionConfig(); err != nil {
+		return nil, err
+	}
+	return capture, nil
+}
+
 func (c *capturedPlan) record() planCaptureRecord {
 	if c == nil {
 		return planCaptureRecord{}

@@ -182,6 +182,26 @@ func inspectPlanOwned(ctx context.Context, request PlanAdmissionRequest, build m
 }
 
 func inspectPlanSelectionInto(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool, component *workflows.NativeComponentSelection, owned **workflows.NativePlanCapture) PlanAdmissionReport {
+	return inspectPlanSelectionUsing(ctx, request, build, runtimeOnly, component, owned, nil)
+}
+
+// inspectPlanCapture accepts no caller source mapping or supplied success. The
+// opaque capture revalidates its owned bytes; the ordinary admission body below
+// still derives fresh controls, policy and materialization on every call.
+func inspectPlanCapture(ctx context.Context, source *workflows.NativePlanCapture, config, workflow string, build map[string]string, component *workflows.NativeComponentSelection) (ownedPlanInspection, PlanAdmissionRequest) {
+	selection := source.Selection()
+	request := PlanAdmissionRequest{
+		SchemaVersion: 1, Config: config, Workflow: workflow,
+		WorkspaceClassification: "nonsecret", Workspace: selection.Workspace,
+		InputsClassification: selection.Classification, Inputs: selection.Inputs,
+		Skills: selection.Skills, Envelope: selection.Envelope, NativeRole: selection.NativeRole,
+	}
+	var capture *workflows.NativePlanCapture
+	report := inspectPlanSelectionUsing(ctx, request, build, false, component, &capture, source)
+	return ownedPlanInspection{report: report, capture: capture}, request
+}
+
+func inspectPlanSelectionUsing(ctx context.Context, request PlanAdmissionRequest, build map[string]string, runtimeOnly bool, component *workflows.NativeComponentSelection, owned **workflows.NativePlanCapture, source *workflows.NativePlanCapture) PlanAdmissionReport {
 	report := PlanAdmissionReport{SchemaVersion: 1, Kind: "native-plan-admission", PolicyRevision: planPolicyRevision, EngineIdentity: "unverified", Build: build, ExecutionAuthority: "none", LocalRuntime: "not_checked", WorkerPolicy: "standard-engine-defaults", LiveConformance: "not_checked"}
 	if managedHex(build["commit"], 40) && managedHex(build["source_fingerprint"], 64) && build["dirty"] == "false" {
 		report.EngineIdentity = "verified_from_build_metadata"
@@ -235,7 +255,13 @@ func inspectPlanSelectionInto(ctx context.Context, request PlanAdmissionRequest,
 		}
 		total += int64(len(source.Input.Data))
 	}
-	capture, err := workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
+	var capture *workflows.NativePlanCapture
+	var err error
+	if source == nil {
+		capture, err = workflows.CaptureNativePlan(ctx, request.Sources, workflows.NativePlanSelection{Classification: request.InputsClassification, Inputs: request.Inputs, Skills: request.Skills, Workspace: request.Workspace, Envelope: request.Envelope, NativeRole: request.NativeRole})
+	} else {
+		capture, err = source.RevalidateOwned(ctx)
+	}
 	if err != nil {
 		return failError(err)
 	}

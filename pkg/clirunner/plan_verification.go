@@ -83,14 +83,7 @@ func recapturePlanVerification(ctx context.Context, sources *workflows.NativePla
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	record := sources.Record()
-	request := PlanAdmissionRequest{
-		SchemaVersion: 1, Config: config, Workflow: entry,
-		WorkspaceClassification: "nonsecret", Workspace: record.Selection.Workspace,
-		Sources: record.Sources, InputsClassification: record.Selection.Classification,
-		Inputs: record.Selection.Inputs, Skills: record.Selection.Skills, Envelope: record.Selection.Envelope, NativeRole: record.Selection.NativeRole,
-	}
-	capture, err := capturePlan(ctx, request)
+	capture, err := capturePlanOwned(ctx, sources, config, entry)
 	if err != nil {
 		return nil, planVerificationError(err)
 	}
