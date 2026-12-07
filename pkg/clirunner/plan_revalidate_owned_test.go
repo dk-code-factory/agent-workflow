@@ -98,7 +98,7 @@ type opaqueComponentContext struct {
 
 func (c *opaqueComponentContext) Err() error {
 	c.calls++
-	if c.stop > 0 && c.calls == c.stop {
+	if c.stop > 0 && c.calls >= c.stop {
 		return context.Canceled
 	}
 	return c.Context.Err()
