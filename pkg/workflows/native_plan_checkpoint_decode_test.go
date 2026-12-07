@@ -96,35 +96,67 @@ func TestCheckpointDecoderDifferentialV1Small(t *testing.T) {
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Part0(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64", 0, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 0, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Part1(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64", 1, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 1, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Part2(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64", 2, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 2, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Part3(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64", 3, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 3, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Part4(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 4, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Part5(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 5, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Part6(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 6, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Part7(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64", 7, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart0(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 0, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 0, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart1(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 1, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 1, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart2(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 2, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 2, 8)
 }
 
 func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart3(t *testing.T) {
-	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 3, 4)
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 3, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart4(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 4, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart5(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 5, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart6(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 6, 8)
+}
+
+func TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart7(t *testing.T) {
+	testCheckpointDecoderDifferential(t, 1, "repeated64_output256KiB", 7, 8)
 }
 
 func TestCheckpointDecoderDifferentialV2Small(t *testing.T) {

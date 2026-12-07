@@ -92,7 +92,8 @@ tests use concurrent weighted batches throughout. Each process keeps its own
 environment and fixtures; failures from any batch fail the shard.
 `--jobs 1` retains sequential execution. The large legacy
 checkpoint decoder matrix has independent top-level parts so one test cannot
-hold an entire batch. All existing shape and mutation cases still execute.
+hold an entire batch. Twenty top-level tests retain all 204 shape and mutation
+cases, allowing individual shards to use more CPUs in their decoder phase.
 PR/main race jobs place disposable fixtures in a private 3 GiB tmpfs that is
 unmounted on exit. A Go `--exec` wrapper redirects only test execution to that
 filesystem; initial compilation and compiler caches use the runner's disk.
