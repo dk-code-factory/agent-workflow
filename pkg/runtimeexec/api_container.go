@@ -23,15 +23,19 @@ import (
 // ContainerSession owns an inert-create/attach/start/wait/remove lifecycle. It is
 // also used by resident job containers. Close verifies absence before returning.
 type ContainerSession struct {
-	Runtime        containerapi.Runtime
-	Invocation     *Invocation
-	Owner          containerapi.Owner
-	stopGuardian   func() error
-	once           sync.Once
-	closeErr       error
-	capturedSource *CapturedSource
-	capturedOwner  []byte
-	sourceClosed   atomic.Bool
+	Runtime               containerapi.Runtime
+	Invocation            *Invocation
+	Owner                 containerapi.Owner
+	stopGuardian          func() error
+	once                  sync.Once
+	closeErr              error
+	capturedSource        *CapturedSource
+	capturedOwner         []byte
+	sourceClosed          atomic.Bool
+	sourceMappingMu       sync.Mutex
+	sourceMapping         *capturedSourceMappingCandidate
+	sourceMappingOverride bool
+	sourceMappingActive   bool
 }
 type LaunchOptions struct {
 	Policy                 Policy
@@ -298,6 +302,7 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 		_ = i.Save(context.WithoutCancel(ctx), "cleaned")
 		return nil, err
 	}
+	mappingCandidate := prepareCapturedSourceMapping(ctx, o, q)
 	ids := strings.Split(q.User, ":")
 	uid, _ := strconv.Atoi(ids[0])
 	gid, _ := strconv.Atoi(ids[1])
@@ -317,7 +322,7 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 			}
 		}
 	}
-	session = &ContainerSession{Runtime: r, Invocation: i, Owner: owner, capturedSource: o.CapturedSource}
+	session = &ContainerSession{Runtime: r, Invocation: i, Owner: owner, capturedSource: o.CapturedSource, sourceMapping: mappingCandidate}
 	defer func() {
 		if returned != nil {
 			returned = errors.Join(returned, session.Close())
@@ -462,7 +467,9 @@ func (s *ContainerSession) Run(ctx context.Context, streams containerapi.Streams
 }
 func (s *ContainerSession) Close() error {
 	s.once.Do(func() {
+		s.sourceMappingMu.Lock()
 		s.sourceClosed.Store(true)
+		s.sourceMappingMu.Unlock()
 		s.Invocation.StopHeartbeat()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

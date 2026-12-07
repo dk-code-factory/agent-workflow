@@ -16,6 +16,9 @@ import (
 // A per-command heartbeat is mounted below the parent's lifetime directory, so
 // cancellation can stop descendants without ending the parent's lifetime.
 func (s *ContainerSession) Exec(ctx context.Context, q containerapi.ExecRequest, streams containerapi.Streams) (code int, returned error) {
+	if err := s.enterMappingExec(q.User); err != nil {
+		return -1, err
+	}
 	if s.capturedSource != nil {
 		if s.sourceClosed.Load() {
 			return -1, fmt.Errorf("captured source session is closed")

@@ -197,6 +197,12 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		request.Operation = operation.Operation
+	} else if operation.Operation == "get_current_source_mount_v2" {
+		if err := decodeHelperSourceMountOwner(document); err != nil {
+			http.Error(w, "invalid source mount v2 request", http.StatusBadRequest)
+			return
+		}
+		request.Operation = operation.Operation
 	} else if operation.Operation == "get_current_source_mount_v1" {
 		if err := decodeHelperSourceMount(document); err != nil {
 			http.Error(w, "invalid source mount request", http.StatusBadRequest)
@@ -261,7 +267,7 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	declaredReconcile := request.Operation == "finalize_current_native_handles_v1" && c.invocation != nil && c.invocation.phase == "reconcile"
-	if c.readOnly && !declaredReconcile && request.Operation != "get_current_native_handles_v1" && request.Operation != "get_current_prior_finalizer_v1" && request.Operation != "get_current_run" && request.Operation != "get_current_source_closure_v1" && request.Operation != "get_current_source_mount_v1" && request.Operation != "get_current_original_root_source_v1" && request.Operation != "inspect_component_controls_v1" && request.Operation != "inspect_selected_component_controls_v1" && request.Operation != "get_current_native_dependency_v1" && request.Operation != "get_current_native_dependency_v2" && request.Operation != "get_current_native_continuation_v1" && request.Operation != "get_current_selected_native_dependency_v1" && !TaskStateReadOnly(request.Operation) {
+	if c.readOnly && !declaredReconcile && request.Operation != "get_current_native_handles_v1" && request.Operation != "get_current_prior_finalizer_v1" && request.Operation != "get_current_run" && request.Operation != "get_current_source_closure_v1" && request.Operation != "get_current_source_mount_v1" && request.Operation != "get_current_source_mount_v2" && request.Operation != "get_current_original_root_source_v1" && request.Operation != "inspect_component_controls_v1" && request.Operation != "inspect_selected_component_controls_v1" && request.Operation != "get_current_native_dependency_v1" && request.Operation != "get_current_native_dependency_v2" && request.Operation != "get_current_native_continuation_v1" && request.Operation != "get_current_selected_native_dependency_v1" && !TaskStateReadOnly(request.Operation) {
 		http.Error(w, "task-state writes require the execute phase", http.StatusForbidden)
 		return
 	}
@@ -277,6 +283,8 @@ func (s *taskStateService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err = s.nativeHandles(ctx, c.invocation, request.Operation == "finalize_current_native_handles_v1")
 	} else if request.Operation == "get_current_original_root_source_v1" {
 		result, err = s.readHelperOriginalRootSource(ctx, c.invocation)
+	} else if request.Operation == "get_current_source_mount_v2" {
+		result, err = s.readHelperSourceMountOwner(ctx, c)
 	} else if request.Operation == "get_current_source_mount_v1" {
 		result, err = s.readHelperSourceMount(ctx, c)
 	} else if request.Operation == "get_current_source_closure_v1" {
