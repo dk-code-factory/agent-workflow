@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const selectedCodexProfile = "codex-app-server@0.172.0/local-skill-no-delegation-v1"
+const selectedCodexProfile = "codex-app-server@0.173.0/local-skill-no-delegation-v1"
 const selectedChildProfile = "claude-sdk@0.3.334/sonnet46-one-read-child-v1"
 
 func runSelectedDependencyCase(t *testing.T, profile string, inspect func(context.Context, *taskStateService, ActionContext) error) {

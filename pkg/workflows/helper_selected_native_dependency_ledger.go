@@ -24,7 +24,7 @@ func selectedNativeLedger(worker Worker, message WorkerMessage, frame nativeCont
 		return fail()
 	}
 	switch plan.Profile {
-	case "codex-app-server@0.172.0/local-skill-no-delegation-v1":
+	case "codex-app-server@0.172.0/local-skill-no-delegation-v1", "codex-app-server@0.173.0/local-skill-no-delegation-v1":
 		if plan.Arguments != "" || len(plan.Children) != 0 || len(plan.EffectiveTools) != 0 || plan.ResolvedEffort != "" || !plan.ContinuationRequiresEvidence {
 			return fail()
 		}

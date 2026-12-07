@@ -24,7 +24,7 @@ func codexSkillRetryArgs() []string {
 		`model_providers.` + codexSkillProvider + `.stream_max_retries=0`,
 		`model_providers.` + codexSkillProvider + `.supports_websockets=false`,
 		`model_providers.` + codexSkillProvider + `.supports_standalone_web_search=true`,
-		`model_providers.` + codexSkillProvider + `.http_headers.version="0.172.0"`,
+		`model_providers.` + codexSkillProvider + `.http_headers.version="0.173.0"`,
 		`model_providers.` + codexSkillProvider + `.env_http_headers.OpenAI-Organization="OPENAI_ORGANIZATION"`,
 		`model_providers.` + codexSkillProvider + `.env_http_headers.OpenAI-Project="OPENAI_PROJECT"`,
 	}
@@ -91,7 +91,7 @@ func verifyCodexSkillRetryConfig(raw json.RawMessage, explicitCommand bool) erro
 	}
 	headers, _ := provider["http_headers"].(map[string]any)
 	envHeaders, _ := provider["env_http_headers"].(map[string]any)
-	if len(headers) != 1 || headers["version"] != "0.172.0" || len(envHeaders) != 2 || envHeaders["OpenAI-Organization"] != "OPENAI_ORGANIZATION" || envHeaders["OpenAI-Project"] != "OPENAI_PROJECT" {
+	if len(headers) != 1 || headers["version"] != "0.173.0" || len(envHeaders) != 2 || envHeaders["OpenAI-Organization"] != "OPENAI_ORGANIZATION" || envHeaders["OpenAI-Project"] != "OPENAI_PROJECT" {
 		return fmt.Errorf("selected-skill provider routing headers changed")
 	}
 	for _, k := range []string{"unbounded_connection_retries", "responses_websockets", "responses_websockets_v2"} {

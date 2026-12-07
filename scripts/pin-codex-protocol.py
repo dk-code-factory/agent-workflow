@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Generate pinned upstream protocol fixtures. This never starts a model turn."""
+"""Generate a new exact upstream schema tree without starting a model turn.
+
+This emits request/schema provenance only. Official response-source tag/commit
+files must be fetched and independently pinned before target tests qualify it.
+Never relabel or overwrite an existing historical version tree.
+"""
 import argparse
 import hashlib
 import json
@@ -21,6 +26,8 @@ root = Path(__file__).resolve().parents[1]
 temporary = root / ".agent-workflow" / "protocol-fixtures"
 temporary.mkdir(parents=True, exist_ok=True, mode=0o700)
 destination = root / "pkg" / "clirunner" / "testdata" / "codex" / args.version
+if destination.exists():
+    parser.error("existing pinned protocol tree must remain immutable")
 sources = [
     "v1/InitializeParams.json", "v2/ThreadStartParams.json",
     "v2/ThreadResumeParams.json", "v2/TurnInterruptParams.json",

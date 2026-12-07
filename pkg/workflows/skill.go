@@ -998,7 +998,7 @@ func (e *Executor) validateRetainedSkill(ctx context.Context, plan *SkillInvocat
 	}
 	// Only the actual engine's data-only retained validator may compare an old
 	// profile without invoking current execution admission or native preflight.
-	if plan.Profile == "claude-sdk@0.3.332/local-skill-v1" || plan.Profile == "claude-sdk@0.3.332/sonnet46-one-read-child-v1" {
+	if plan.Profile == "claude-sdk@0.3.332/local-skill-v1" || plan.Profile == "claude-sdk@0.3.332/sonnet46-one-read-child-v1" || plan.Profile == "codex-app-server@0.172.0/local-skill-no-delegation-v1" {
 		if reader, ok := e.Agents.(interface{ ValidateRetainedSkillTask(*SkillInvocation) error }); ok {
 			return reader.ValidateRetainedSkillTask(plan)
 		}
