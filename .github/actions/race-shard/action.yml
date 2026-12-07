@@ -19,6 +19,9 @@ inputs:
   memory-fixtures:
     description: Use a private bounded tmpfs for disposable PR test fixtures.
     default: 'false'
+  cache-writer-shard:
+    description: One shard that saves the shared package compiler cache.
+    default: '0'
 runs:
   using: composite
   steps:
@@ -29,7 +32,7 @@ runs:
     - uses: ./.github/actions/go-cache
       with:
         workload: ${{ inputs.suite }}-race
-        save-build: ${{ inputs.shard == '0' }}
+        save-build: ${{ inputs.shard == inputs.cache-writer-shard }}
     - name: Check expected native platform
       if: inputs.platform != ''
       shell: bash

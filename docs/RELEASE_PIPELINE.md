@@ -73,7 +73,10 @@ pre-release gate retains six PR-fix, four workflow and two CLI runner shards per
 architecture. The workflow's authored-selection scenarios are separate Go
 tests so those scenarios can run on different runners. All shards are mandatory
 inputs to `Required`. Shards use longest-first scheduling with measured race
-test durations in `scripts/race-test-durations.json`; the recorded commands and
+test durations in `scripts/race-test-durations.json`. Workflow partitioning
+estimates exclusive fixture time plus the longest concurrent decoder batch,
+using the same `--jobs` value on every shard of a package. Other packages use
+summed test durations. The recorded commands and
 source trees describe those measurements. Discovery determines coverage, and
 new tests always run with a one-second fallback weight until timings are updated.
 The longest workflow shard and native checks start alongside actionlint. Other
@@ -105,7 +108,9 @@ filesystem; initial compilation and compiler caches use the runner's disk.
 Native filesystem checks and release gates retain their existing storage.
 The race action logs wall time, CPU time and peak memory for further tuning.
 Compiler-cache paths are retained in the job environment so nested composite
-post-actions can save them after successful checks.
+post-actions can save them after successful checks. Workflow shard 4 writes the
+shared PR/main compiler cache, keeping cache compression off the longest
+single-fixture shard. Release shards retain their existing writer.
 PR and pre-release shards upload top-level timing reports, including pass/skip
 status and the exact selected names, aggregated across their batches. Each report is also printed after
 `RACE_TIMING_REPORT=` in the job log. Artifact upload is best effort, so a

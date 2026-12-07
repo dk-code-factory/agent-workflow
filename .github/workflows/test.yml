@@ -75,6 +75,7 @@ jobs:
           suite: workflows
           shard: 0
           shards: 9
+          cache-writer-shard: '4'
           artifact-prefix: ci-race
           memory-fixtures: 'true'
   workflows-race:
@@ -94,6 +95,7 @@ jobs:
           suite: workflows
           shard: ${{ matrix.shard }}
           shards: 9
+          cache-writer-shard: '4'
           artifact-prefix: ci-race
           memory-fixtures: 'true'
   clirunner-race:
