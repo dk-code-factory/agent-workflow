@@ -40,7 +40,7 @@ RUN xargs apk add --no-cache --upgrade < /tmp/runtime-packages.txt && \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg
 LABEL agent-workflow.guardian-protocol="1" \
       agent-workflow.bridge-protocol="2" \
-      agent-workflow.claude-sdk="0.3.332" \
+      agent-workflow.claude-sdk="0.3.334" \
       agent-workflow.codex-cli="0.172.0"
 COPY --from=guardian /guardian /usr/local/bin/agent-workflow-guardian
 COPY --from=go-runtime /usr/local/go /usr/local/go

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const ClaudeSDKVersion = "0.3.332"
+const ClaudeSDKVersion = "0.3.334"
 const CodexProtocolVersion = "0.172.0"
 
 // The source-patched managed artifact has its own immutable upstream identity.

@@ -10,7 +10,7 @@ import (
 )
 
 const selectedCodexProfile = "codex-app-server@0.172.0/local-skill-no-delegation-v1"
-const selectedChildProfile = "claude-sdk@0.3.332/sonnet46-one-read-child-v1"
+const selectedChildProfile = "claude-sdk@0.3.334/sonnet46-one-read-child-v1"
 
 func runSelectedDependencyCase(t *testing.T, profile string, inspect func(context.Context, *taskStateService, ActionContext) error) {
 	t.Helper()
@@ -330,7 +330,7 @@ func TestSelectedNativeDependencySiblingsRemainUnselected(t *testing.T) {
 }
 
 func TestSelectedNativeDependencyAdmittedRuntimeAlias(t *testing.T) {
-	for _, profile := range []string{selectedCodexProfile, "claude-sdk@0.3.332/local-skill-v1"} {
+	for _, profile := range []string{selectedCodexProfile, "claude-sdk@0.3.334/local-skill-v1"} {
 		t.Run(profile, func(t *testing.T) {
 			e, _, engine, req := selectedDependencyFixture(t, profile, func(ctx context.Context, s *taskStateService, ac ActionContext) error {
 				got, err := selectedDependencyRead(ctx, s, ac)

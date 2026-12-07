@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-// Pinned Claude Code 2.1.332 builtins. Unknown additions are rejected using the
+// Pinned Claude Code 2.1.334 builtins. Unknown additions are rejected using the
 // actual system/init plugin set, rather than trusting this list alone.
 export const isolatedSettings = {
   autoMemoryEnabled: false,
@@ -10,7 +10,7 @@ export const isolatedSettings = {
   idleCompaction: false,
   enabledPlugins: Object.fromEntries([
     'cc-plugin-agents-md', 'cc-plugin-telemetry', 'cc-plugin-privacy',
-    'cc-plugin-plugin-authoring', 'cc-plugin-easel', 'cc-plugin-sec-default', 'sec-default',
+    'cc-plugin-plugin-authoring', 'cc-plugin-easel', 'cc-plugin-sec-default', 'sec-default', 'cc-plugin-verbs',
   ].map(name => [name + '@builtin', false])),
 };
 
@@ -27,7 +27,7 @@ export function assertIsolatedInitialization(message) {
 
 export function assertNativeTaskPolicy(policy, tools) {
   if (!policy || policy.mode !== 'read-only' || policy.provider !== 'claude-sdk' ||
-      policy.profile !== 'claude-sdk@0.3.332/native-task-read-only-v1' ||
+      policy.profile !== 'claude-sdk@0.3.334/native-task-read-only-v1' ||
       !Array.isArray(policy.native_tools) || !Array.isArray(tools) ||
       policy.native_tools.some(name => !['Read', 'Glob', 'Grep'].includes(name)) ||
       new Set(policy.native_tools).size !== policy.native_tools.length ||
@@ -37,7 +37,7 @@ export function assertNativeTaskPolicy(policy, tools) {
 }
 
 export function assertNativeTaskAcknowledgement(initialization) {
-  if (initialization.claude_code_version !== '2.1.332' || initialization.hooks_applied !== true ||
+  if (initialization.claude_code_version !== '2.1.334' || initialization.hooks_applied !== true ||
       initialization.hook_on_failure_supported !== true) {
     throw new Error('Provider did not initialize the native task read-only controls');
   }
@@ -55,7 +55,7 @@ export function assertNativeTaskInitialization(message, policy, formattingTool) 
 // Initialization acknowledgement alone is insufficient: the pinned CLI also
 // returns plugins_applied:true for missing/corrupt local plugin manifests.
 export function assertSkillAcknowledgement(initialization, qualified) {
-  if (initialization.claude_code_version !== '2.1.332' || initialization.plugins_applied !== true ||
+  if (initialization.claude_code_version !== '2.1.334' || initialization.plugins_applied !== true ||
       initialization.hooks_applied !== true || initialization.hook_on_failure_supported !== true ||
       !Array.isArray(initialization.commands) || !initialization.commands.some(command => command.name === qualified)) {
     throw new Error('Provider did not initialize the admitted skill before prompt release');
@@ -78,7 +78,7 @@ export function assertSelectedInitialization(message, skill, formattingTool = fa
   }
 }
 
-// Native 2.1.332 checks this ceiling before automatic, idle, precomputed,
+// Native 2.1.334 checks this ceiling before automatic, idle, precomputed,
 // manual and plugin compaction. Settings alone are not the execution ceiling.
 export const isolatedEnvironment = {
   DISABLE_COMPACT: '1',

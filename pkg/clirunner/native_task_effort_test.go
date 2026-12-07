@@ -260,7 +260,7 @@ func TestNativeHighKnownCostSurvivesMissingStopReceipt(t *testing.T) {
 func TestNativeHighRunTurnBindsReceiptAndRejectsChangedRequest(t *testing.T) {
 	const sdk = `export const tool=()=>{};export const createSdkMcpServer=()=>{};
  export function query({prompt,options}){return {
- initializationResult:async()=>({claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
+ initializationResult:async()=>({claude_code_version:'2.1.334',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
  getSettings:async()=>({applied:{model:'claude-sonnet-4-6',effort:'high'}}),close(){},interrupt:async()=>{},
  async *[Symbol.asyncIterator](){
   if(options.effort!=='high'||JSON.stringify(options.tools)!=='["Read"]')throw Error('changed authority');
@@ -323,7 +323,7 @@ export const tool=()=>{};export const createSdkMcpServer=()=>{};
 export function query({prompt,options}) {
  if(VARIANT==='second-spawn'){const owned=options.spawnClaudeCodeProcess({command:process.execPath,args:['-e','setInterval(()=>{},1000)'],env:{PATH:process.env.PATH}});owned.once('exit',(code,signal)=>writeFileSync('second-spawn-original-exit',JSON.stringify({code,signal})));}
  return {
- initializationResult:async()=>({claude_code_version:'2.1.332',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
+ initializationResult:async()=>({claude_code_version:'2.1.334',hooks_applied:true,hook_on_failure_supported:true,models:[{value:'claude-sonnet-4-6',resolvedModel:'claude-sonnet-4-6',supportsEffort:true,supportedEffortLevels:['high']}]}),
  getSettings:async()=>({applied:{model:'claude-sonnet-4-6',effort:EFFORT}}),close(){},interrupt:async()=>{},
  async *[Symbol.asyncIterator](){
   const row=await prompt[Symbol.asyncIterator]().next();if(row.done)return;

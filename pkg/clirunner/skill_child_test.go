@@ -17,7 +17,7 @@ func TestSkillChildCapabilityPinsExistingRoleAuthorityAndResolvedEffort(t *testi
 	if err := os.MkdirAll(filepath.Dir(metadata), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(metadata, []byte(`{"version":"0.3.332"}`), 0600); err != nil {
+	if err := os.WriteFile(metadata, []byte(`{"version":"0.3.334"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, variant := range []string{"supported", "no-Read", "Bash-role", "MCP-role", "parent-model", "declared-effort", "resolved-effort", "child-model", "child-effort", "child-tools", "child-type", "background", "turns", "calls", "resource", "retained-ceiling", "retained-effort", "retained-profile"} {
@@ -91,7 +91,7 @@ func TestSkillChildUnsupportedAuthorityRejectsBeforeRunAdmission(t *testing.T) {
 		t.Run(variant, func(t *testing.T) {
 			root := t.TempDir()
 			for name, text := range map[string]string{
-				"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.332"}`,
+				"bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json": `{"version":"0.3.334"}`,
 				"skill/SKILL.md":          "---\nname: probe\ndescription: Admitted fixture.\n---\nBODY\n",
 				"skill/reference.txt":     "REFERENCE\n",
 				"workflows/reviewer.yaml": "name: reviewer\ndescription: Review retained resource.\ninstructions: Review.\nmodel: claude-sonnet-4-6\n",

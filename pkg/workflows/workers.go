@@ -914,15 +914,23 @@ func (m *WorkerManager) turn(ctx context.Context, w Worker, lease *CapacityLease
 	// owner even for legacy workers without a native definition.
 	ctx = fenceContext(ctx, origin)
 	admissionStatus := w.Status
-	w.FailureAcknowledgement = nil
 	runner, _, secrets, err := m.Factory(ctx, w.RunID, w.Role, w.Tools)
 	secrets = m.taskRedactions(w.RunID, secrets)
 	if err == nil && w.Access.Workspace != "" {
 		runner, err = scopeWorker(runner, w.Role, w.Access.Workspace)
 	}
 	if err == nil {
-		err = validateWorkerNativePolicy(w, runner)
+		// Only a freshly joined saved terminal may validate its original SDK
+		// controls without admitting another turn through the current runtime.
+		var retained bool
+		if recovering {
+			retained, err = m.validateRetainedSDKRecovery(ctx, w, msg, resume.sdk, runner)
+		}
+		if err == nil && !retained {
+			err = validateWorkerNativePolicy(w, runner)
+		}
 	}
+	w.FailureAcknowledgement = nil
 	if err != nil {
 		w.Status = RunStatusNeedsAttention
 		w.Error = Redact(err.Error(), secrets)

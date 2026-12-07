@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 const expected = { profile: nativeHighProfile, model: nativeHighModel, requested: 'high' };
-const initialization = () => ({ claude_code_version: '2.1.332', hooks_applied: true, hook_on_failure_supported: true, models: [{ value: nativeHighModel, resolvedModel: nativeHighModel, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'] }] });
+const initialization = () => ({ claude_code_version: '2.1.334', hooks_applied: true, hook_on_failure_supported: true, models: [{ value: nativeHighModel, resolvedModel: nativeHighModel, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'] }] });
 const query = () => ({ initializationResult: async () => initialization(), getSettings: async () => ({ applied: { model: nativeHighModel, effort: 'high' } }) });
 const ack = { version: 2, type: 'native_effort_bound', profile: nativeHighProfile, model: nativeHighModel, applied: 'high' };
 const hook = { session_id: 'original', effort: { level: 'high' } };

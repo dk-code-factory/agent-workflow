@@ -85,7 +85,7 @@ func TestDispatcherInstalledScopedNativeRoles(t *testing.T) {
 		if e != nil || json.Unmarshal(raw, &p) != nil || p.Bound != tc.bound || p.SelectedRole != tc.selected {
 			t.Fatal("cold pure role evidence", string(raw), e)
 		}
-		if tc.bound && tc.role == "configuration" && (len(p.Occurrences) != 1 || p.Occurrences[0].EffectiveControls == nil || len(p.Occurrences[0].EffectiveControls.NativeTools) != 0 || p.SelectedRuntime != "claude-sdk@0.3.332") {
+		if tc.bound && tc.role == "configuration" && (len(p.Occurrences) != 1 || p.Occurrences[0].EffectiveControls == nil || len(p.Occurrences[0].EffectiveControls.NativeTools) != 0 || p.SelectedRuntime != "claude-sdk@0.3.334") {
 			t.Fatal("nonempty or borrowed policy", string(raw))
 		}
 	}

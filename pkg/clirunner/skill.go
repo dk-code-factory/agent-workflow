@@ -11,8 +11,8 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/workflows"
 )
 
-const claudeSkillProfile = "claude-sdk@0.3.332/local-skill-v1"
-const claudeSkillChildProfile = "claude-sdk@0.3.332/sonnet46-one-read-child-v1"
+const claudeSkillProfile = "claude-sdk@0.3.334/local-skill-v1"
+const claudeSkillChildProfile = "claude-sdk@0.3.334/sonnet46-one-read-child-v1"
 const codexSkillProfile = "codex-app-server@0.172.0/local-skill-no-delegation-v1"
 
 // AdmitSkillTask advertises only capabilities established for the pinned
@@ -60,7 +60,15 @@ func validateSkillTaskControls(role Agent, plan *workflows.SkillInvocation) erro
 
 // admitSkillTaskControls pins the selected role's exact profile without reading
 // runtime files or starting native control preflight.
+type skillControlProfiles struct{ local, child, codex string }
+
+func currentSkillControlProfiles() skillControlProfiles {
+	return skillControlProfiles{claudeSkillProfile, claudeSkillChildProfile, codexSkillProfile}
+}
 func admitSkillTaskControls(role Agent, plan *workflows.SkillInvocation) (*workflows.SkillInvocation, error) {
+	return admitSkillTaskControlsForProfile(role, plan, currentSkillControlProfiles())
+}
+func admitSkillTaskControlsForProfile(role Agent, plan *workflows.SkillInvocation, profiles skillControlProfiles) (*workflows.SkillInvocation, error) {
 	if err := validateSkillTaskControls(role, plan); err != nil {
 		return nil, err
 	}
@@ -76,15 +84,15 @@ func admitSkillTaskControls(role Agent, plan *workflows.SkillInvocation) (*workf
 			}
 		}
 		if len(plan.Children) != 0 {
-			return pinSkillChildProfile(plan, role)
+			return pinSkillChildProfileForProfile(plan, role, profiles.child)
 		}
 		if plan.ResolvedEffort != "" || len(plan.EffectiveTools) != 0 {
 			return nil, fmt.Errorf("unsupported retained skill resolved controls")
 		}
-		if copy.Profile != "" && copy.Profile != claudeSkillProfile || copy.ContinuationRequiresEvidence {
+		if copy.Profile != "" && copy.Profile != profiles.local || copy.ContinuationRequiresEvidence {
 			return nil, fmt.Errorf("unsupported retained skill capability profile")
 		}
-		copy.Profile = claudeSkillProfile
+		copy.Profile = profiles.local
 	case "codex-app-server":
 		if len(plan.Children) != 0 || plan.ResolvedEffort != "" || len(plan.EffectiveTools) != 0 || role.Sandbox != "" && role.Sandbox != "read-only" {
 			return nil, fmt.Errorf("unsupported Codex selected skill child/permission profile")
@@ -92,10 +100,10 @@ func admitSkillTaskControls(role Agent, plan *workflows.SkillInvocation) (*workf
 		if plan.Arguments != "" {
 			return nil, fmt.Errorf("Codex typed skill arguments are not certified")
 		}
-		if copy.Profile != "" && (copy.Profile != codexSkillProfile || !copy.ContinuationRequiresEvidence) {
+		if copy.Profile != "" && (copy.Profile != profiles.codex || !copy.ContinuationRequiresEvidence) {
 			return nil, fmt.Errorf("unsupported retained skill capability profile")
 		}
-		copy.Profile = codexSkillProfile
+		copy.Profile = profiles.codex
 		copy.ContinuationRequiresEvidence = true
 	default:
 		return nil, fmt.Errorf("unsupported supplied-skill provider")
@@ -133,6 +141,9 @@ func skillBridgeInput(req workflows.SessionRequest) (map[string]any, error) {
 // Exact native controls established with the locked SDK and a local gateway.
 // The profile never expands the workspace role grant.
 func pinSkillChildProfile(plan *workflows.SkillInvocation, role Agent) (*workflows.SkillInvocation, error) {
+	return pinSkillChildProfileForProfile(plan, role, claudeSkillChildProfile)
+}
+func pinSkillChildProfileForProfile(plan *workflows.SkillInvocation, role Agent, profile string) (*workflows.SkillInvocation, error) {
 	if plan.Model != "claude-sonnet-4-6" || plan.Effort != "" || plan.ResolvedEffort != "" && plan.ResolvedEffort != "high" || len(plan.Children) != 1 || len(role.MCPGrants) != 0 || !slices.Contains(role.Tools, "Read") {
 		return nil, fmt.Errorf("unsupported native skill child authority/model/effort")
 	}
@@ -152,7 +163,7 @@ func pinSkillChildProfile(plan *workflows.SkillInvocation, role Agent) (*workflo
 			return nil, fmt.Errorf("invalid retained child resource path")
 		}
 	}
-	copy.Profile = claudeSkillChildProfile
+	copy.Profile = profile
 	copy.ContinuationRequiresEvidence = true
 	copy.ResolvedEffort = "high"
 	copy.EffectiveTools = append([]string(nil), role.Tools...)
@@ -166,4 +177,36 @@ func pinSkillChildProfile(plan *workflows.SkillInvocation, role Agent) (*workflo
 		return nil, fmt.Errorf("retained native child capability controls changed")
 	}
 	return &copy, nil
+}
+
+// ValidateRetainedSkillTask compares only the original captured controls. It
+// neither checks a runtime binary nor returns a new admission/dispatch grant.
+// Fresh Run/Resume turns still enter AdmitSkillTask and current-only preflight.
+func (r *Runner) ValidateRetainedSkillTask(plan *workflows.SkillInvocation) error {
+	role, err := r.nativeTaskRuntime()
+	if err != nil {
+		return err
+	}
+	if plan == nil {
+		return fmt.Errorf("missing retained skill")
+	}
+	profiles := currentSkillControlProfiles()
+	switch plan.Profile {
+	case "claude-sdk@0.3.332/local-skill-v1", "claude-sdk@0.3.332/sonnet46-one-read-child-v1":
+		if role.Provider != "claude-sdk" {
+			return fmt.Errorf("retained skill provider changed")
+		}
+		profiles.local, profiles.child = "claude-sdk@0.3.332/local-skill-v1", "claude-sdk@0.3.332/sonnet46-one-read-child-v1"
+	case claudeSkillProfile, claudeSkillChildProfile, codexSkillProfile:
+	default:
+		return fmt.Errorf("unsupported original skill profile")
+	}
+	compared, err := admitSkillTaskControlsForProfile(role, plan, profiles)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(compared, plan) {
+		return fmt.Errorf("retained skill controls changed")
+	}
+	return nil
 }

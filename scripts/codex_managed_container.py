@@ -25,7 +25,7 @@ def build(args):
         raise ValueError('container fixture requires a new owned output directory')
     if re.fullmatch(r'sha256:[0-9a-f]{64}', args.base_image) is None:
         raise ValueError('container fixture base requires a full local image ID')
-    labels = {'agent-workflow.guardian-protocol':'1','agent-workflow.bridge-protocol':'2','agent-workflow.claude-sdk':'0.3.332','agent-workflow.codex-cli':'0.172.0'}
+    labels = {'agent-workflow.guardian-protocol':'1','agent-workflow.bridge-protocol':'2','agent-workflow.claude-sdk':'0.3.334','agent-workflow.codex-cli':'0.172.0'}
     manifest = None
     if args.manifest is not None:
         # This fixture executes the independently source-pinned managed build.
@@ -59,7 +59,7 @@ def build(args):
     if not (context / 'bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json').is_file():
         raise ValueError('locked native SDK dependencies must be installed first')
     sdk = json.loads((context / 'bridge/node_modules/@anthropic-ai/claude-agent-sdk/package.json').read_text())
-    if sdk['version'] != '0.3.332':
+    if sdk['version'] != '0.3.334':
         raise ValueError('installed SDK differs from locked native version')
     original_bridge_sha = digest(context / 'bridge/bridge.mjs')
     (context / 'bridge/bridge.mjs').rename(context / 'bridge/production-bridge.mjs')

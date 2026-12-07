@@ -996,6 +996,13 @@ func (e *Executor) validateRetainedSkill(ctx context.Context, plan *SkillInvocat
 	if plan.ID == "" || plan.ID != skillPlanID(plan) || plan.Binding.Assets == nil {
 		return fmt.Errorf("retained skill invocation identity changed")
 	}
+	// Only the actual engine's data-only retained validator may compare an old
+	// profile without invoking current execution admission or native preflight.
+	if plan.Profile == "claude-sdk@0.3.332/local-skill-v1" || plan.Profile == "claude-sdk@0.3.332/sonnet46-one-read-child-v1" {
+		if reader, ok := e.Agents.(interface{ ValidateRetainedSkillTask(*SkillInvocation) error }); ok {
+			return reader.ValidateRetainedSkillTask(plan)
+		}
+	}
 	runner, ok := e.Agents.(SkillTaskRunner)
 	if !ok {
 		return fmt.Errorf("runtime does not support retained skills")
