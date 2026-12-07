@@ -9,8 +9,8 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
 )
 
-// Carry only an existing observation end so a remote typed reader has the
-// same bounded retry context as a local reader. Never invent a read allowance.
+// Carry the existing context or HTTP timeout so a remote typed reader can
+// discard an advancing observation within the same request allowance.
 func (c *Client) callDispatcherWorkflowRead(ctx context.Context, endpoint string, input, output any, scope plugins.DispatchScope) error {
 	switch endpoint {
 	case "/dispatcher/lookup-workflow", "/dispatcher/workflow-status", "/dispatcher/read-workflow-result", "/dispatcher/read-workflow-gates":
@@ -22,6 +22,15 @@ func (c *Client) callDispatcherWorkflowRead(ctx context.Context, endpoint string
 	// explicit execution deadline opt-in remains independently unsupported.
 	if runtime.GOOS != "linux" {
 		return c.Call(ctx, "POST", endpoint, input, output)
+	}
+	// http.Client applies its timeout inside Do, where it is invisible to the
+	// controller's request context. Start that same bound before capturing the
+	// carrier; an earlier caller deadline still wins. A client without either
+	// bound retains its original single-read behavior.
+	if c.HTTP.Timeout > 0 {
+		bounded, cancel := context.WithTimeout(ctx, c.HTTP.Timeout)
+		defer cancel()
+		ctx = bounded
 	}
 	deadline, err := plugins.CaptureDispatcherStatusWaitDeadline(ctx, scope)
 	if err != nil {
