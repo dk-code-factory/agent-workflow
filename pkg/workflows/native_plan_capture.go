@@ -1,8 +1,10 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/dk-code-factory/agent-workflow/internal/contextfailure"
 )
@@ -10,10 +12,11 @@ import (
 // NativePlanCapture owns classified immutable bytes and JSON inputs. It carries
 // no execution authority, source reader, store, provider or engine attestation.
 type NativePlanCapture struct {
-	sources   []NativePlanSource
-	selection NativePlanSelection
-	bundle    *AssetBundle
-	files     map[string][]byte
+	sources       []NativePlanSource
+	selection     NativePlanSelection
+	bundle        *AssetBundle
+	files         map[string][]byte
+	ownedIdentity string
 }
 
 // NativePlanRecord is a private-storage payload, not an admission assertion.
@@ -55,11 +58,88 @@ func CaptureNativePlan(ctx context.Context, sources []NativePlanSource, options 
 		inputs[i].Data = append([]byte(nil), source.Input.Data...)
 		sources[i].Input = inputs[i]
 	}
-	bundle, files, _, err := describeAssetSource(ctx, inputs)
+	bundle, files, _, err := describeOwnedNativePlanSource(ctx, inputs)
 	if err != nil {
 		return nil, nativePlanCaptureError(err)
 	}
-	return &NativePlanCapture{sources: sources, selection: selection, bundle: bundle, files: files}, nil
+	return &NativePlanCapture{sources: sources, selection: selection, bundle: bundle, files: files, ownedIdentity: actionHash([]any{bundle.ID, selection})}, nil
+}
+
+// RevalidateOwned reconstructs a fresh opaque capture from constructor-owned
+// immutable bytes. Every classification, credential, metadata and byte-digest
+// check runs again; no successful verification or execution authority is kept.
+// Only internal immutable buffers are shared. Public records and file reads
+// remain detached, and physical currentness belongs to the caller's fresh gate.
+func (c *NativePlanCapture) RevalidateOwned(ctx context.Context) (*NativePlanCapture, error) {
+	if c == nil || c.bundle == nil || c.files == nil || c.ownedIdentity == "" {
+		return nil, fmt.Errorf("invalid_capture_record")
+	}
+	// The private clirunner route retains the original public inspector's source
+	// preflight precedence before selection materialization. This is repeated,
+	// not inferred from a prior successful capture.
+	if len(c.sources) > MaxHelperFiles {
+		return nil, fmt.Errorf("source_limit")
+	}
+	var preflightTotal int64
+	for _, source := range c.sources {
+		if source.Classification != "nonsecret" {
+			return nil, fmt.Errorf("source_identity_unverified")
+		}
+		if int64(len(source.Input.Data)) > MaxHelperBytes-preflightTotal {
+			return nil, fmt.Errorf("source_limit")
+		}
+		preflightTotal += int64(len(source.Input.Data))
+	}
+	selection, err := nativePlanSelection([]NativePlanSelection{c.selection})
+	if err != nil {
+		return nil, err
+	}
+	if len(c.sources) > MaxHelperFiles {
+		return nil, fmt.Errorf("invalid_sources")
+	}
+	sources := append([]NativePlanSource(nil), c.sources...)
+	inputs := make([]AssetInput, len(sources))
+	var total int64
+	for i, source := range sources {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if int64(len(source.Input.Data)) > MaxHelperBytes-total {
+			return nil, fmt.Errorf("invalid_sources")
+		}
+		total += int64(len(source.Input.Data))
+		if source.Classification != "nonsecret" || nativePlanCredentialMaterial([]string{source.Input.Path, string(source.Input.Data)}) {
+			return nil, fmt.Errorf("source_identity_unverified")
+		}
+		inputs[i] = source.Input
+	}
+	bundle, files, _, err := describeOwnedNativePlanSource(ctx, inputs)
+	if err != nil {
+		return nil, nativePlanCaptureError(err)
+	}
+	if !reflect.DeepEqual(bundle, c.bundle) || len(files) != len(c.files) || c.ownedIdentity != actionHash([]any{bundle.ID, selection}) {
+		return nil, fmt.Errorf("capture_identity_changed")
+	}
+	for name, data := range files {
+		original, ok := c.files[name]
+		if !ok || !bytes.Equal(data, original) {
+			return nil, fmt.Errorf("capture_identity_changed")
+		}
+	}
+	return &NativePlanCapture{sources: sources, selection: selection, bundle: bundle, files: files, ownedIdentity: c.ownedIdentity}, nil
+}
+
+// SourcePaths returns only detached scalar paths in original capture order.
+// A nil or zero capture has no paths. No buffer, map or authority is exposed.
+func (c *NativePlanCapture) SourcePaths() []string {
+	if c == nil || len(c.sources) == 0 {
+		return nil
+	}
+	paths := make([]string, len(c.sources))
+	for i, source := range c.sources {
+		paths[i] = source.Input.Path
+	}
+	return paths
 }
 
 func (c *NativePlanCapture) Record() NativePlanRecord {
