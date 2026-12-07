@@ -30,53 +30,10 @@ type SkillEvidence struct {
 }
 
 func (e *SkillEvidence) Observe(plan *SkillInvocation, observation SkillObservation) error {
-	if plan == nil || plan.ID == "" || e.PlanID != "" && e.PlanID != plan.ID {
-		return fmt.Errorf("skill evidence plan changed")
+	candidate, added, err := e.observationCandidate(plan, observation)
+	if err != nil || !added {
+		return err
 	}
-	if observation.Key == "" || len(observation.Key) > 512 || observation.SessionID == "" || observation.Name != plan.Binding.Name || observation.Arguments != plan.Arguments || len(observation.Raw) == 0 || !json.Valid(observation.Raw) {
-		return fmt.Errorf("skill evidence identity is incomplete or mismatched")
-	}
-	switch observation.Kind {
-	case "invocation", "result":
-		if observation.CallID == "" {
-			return fmt.Errorf("skill invocation/result omitted original call identity")
-		}
-	case "consumption":
-		matched := false
-		if plan.Binding.Assets != nil {
-			entries, err := plan.Binding.Assets.ManifestEntries()
-			if err != nil {
-				return err
-			}
-			for _, entry := range entries {
-				if entry.Path == plan.Binding.Entry && entry.SHA256 != "" && entry.SHA256 == observation.BodySHA256 {
-					matched = true
-				}
-			}
-		}
-		if observation.TurnID == "" || !matched {
-			return fmt.Errorf("skill consumption omitted original turn or differs from admitted bytes")
-		}
-	default:
-		return fmt.Errorf("unsupported skill evidence kind %q", observation.Kind)
-	}
-	for _, old := range e.Observations {
-		if old.SessionID != observation.SessionID {
-			return fmt.Errorf("skill evidence changed original session")
-		}
-		if old.Key == observation.Key {
-			if actionHash(old) != actionHash(observation) {
-				return fmt.Errorf("conflicting repeated skill evidence")
-			}
-			return nil
-		}
-	}
-	if len(e.Observations)+len(e.Children)+len(e.UncertainAttempts) >= MaxSkillObservations {
-		return fmt.Errorf("skill evidence observation limit")
-	}
-	candidate := *e
-	candidate.PlanID = plan.ID
-	candidate.Observations = append(append([]SkillObservation(nil), e.Observations...), observation)
 	data, err := json.Marshal(candidate)
 	if err != nil {
 		return err
@@ -86,6 +43,59 @@ func (e *SkillEvidence) Observe(plan *SkillInvocation, observation SkillObservat
 	}
 	*e = candidate
 	return nil
+}
+
+// observationCandidate shares the exact item checks with the private selected
+// reader. Callers must enforce the encoded retention bound before publishing.
+func (e *SkillEvidence) observationCandidate(plan *SkillInvocation, observation SkillObservation) (SkillEvidence, bool, error) {
+	if plan == nil || plan.ID == "" || e.PlanID != "" && e.PlanID != plan.ID {
+		return SkillEvidence{}, false, fmt.Errorf("skill evidence plan changed")
+	}
+	if observation.Key == "" || len(observation.Key) > 512 || observation.SessionID == "" || observation.Name != plan.Binding.Name || observation.Arguments != plan.Arguments || len(observation.Raw) == 0 || !json.Valid(observation.Raw) {
+		return SkillEvidence{}, false, fmt.Errorf("skill evidence identity is incomplete or mismatched")
+	}
+	switch observation.Kind {
+	case "invocation", "result":
+		if observation.CallID == "" {
+			return SkillEvidence{}, false, fmt.Errorf("skill invocation/result omitted original call identity")
+		}
+	case "consumption":
+		matched := false
+		if plan.Binding.Assets != nil {
+			entries, err := plan.Binding.Assets.ManifestEntries()
+			if err != nil {
+				return SkillEvidence{}, false, err
+			}
+			for _, entry := range entries {
+				if entry.Path == plan.Binding.Entry && entry.SHA256 != "" && entry.SHA256 == observation.BodySHA256 {
+					matched = true
+				}
+			}
+		}
+		if observation.TurnID == "" || !matched {
+			return SkillEvidence{}, false, fmt.Errorf("skill consumption omitted original turn or differs from admitted bytes")
+		}
+	default:
+		return SkillEvidence{}, false, fmt.Errorf("unsupported skill evidence kind %q", observation.Kind)
+	}
+	for _, old := range e.Observations {
+		if old.SessionID != observation.SessionID {
+			return SkillEvidence{}, false, fmt.Errorf("skill evidence changed original session")
+		}
+		if old.Key == observation.Key {
+			if actionHash(old) != actionHash(observation) {
+				return SkillEvidence{}, false, fmt.Errorf("conflicting repeated skill evidence")
+			}
+			return *e, false, nil
+		}
+	}
+	if len(e.Observations)+len(e.Children)+len(e.UncertainAttempts) >= MaxSkillObservations {
+		return SkillEvidence{}, false, fmt.Errorf("skill evidence observation limit")
+	}
+	candidate := *e
+	candidate.PlanID = plan.ID
+	candidate.Observations = append(append([]SkillObservation(nil), e.Observations...), observation)
+	return candidate, true, nil
 }
 
 func (e *SkillEvidence) Complete(plan *SkillInvocation) error {
