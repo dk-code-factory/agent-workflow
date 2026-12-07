@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "engine_version": "0.2.20",
-  "codex_versions": ["0.172.0"],
+  "codex_versions": ["0.173.0"],
   "python_minimum": "3.11",
   "repository": "dk-code-factory/agent-workflow",
   "release_workflow": "dk-code-factory/agent-workflow/.github/workflows/release.yml"

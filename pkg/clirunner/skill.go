@@ -13,7 +13,7 @@ import (
 
 const claudeSkillProfile = "claude-sdk@0.3.334/local-skill-v1"
 const claudeSkillChildProfile = "claude-sdk@0.3.334/sonnet46-one-read-child-v1"
-const codexSkillProfile = "codex-app-server@0.172.0/local-skill-no-delegation-v1"
+const codexSkillProfile = "codex-app-server@0.173.0/local-skill-no-delegation-v1"
 
 // AdmitSkillTask advertises only capabilities established for the pinned
 // adapter. Initial admission, occurrence binding and retained-profile
@@ -197,7 +197,12 @@ func (r *Runner) ValidateRetainedSkillTask(plan *workflows.SkillInvocation) erro
 			return fmt.Errorf("retained skill provider changed")
 		}
 		profiles.local, profiles.child = "claude-sdk@0.3.332/local-skill-v1", "claude-sdk@0.3.332/sonnet46-one-read-child-v1"
-	case claudeSkillProfile, claudeSkillChildProfile, codexSkillProfile:
+	case "codex-app-server@0.172.0/local-skill-no-delegation-v1":
+		if role.Provider != "codex-app-server" {
+			return fmt.Errorf("retained skill provider changed")
+		}
+		profiles.codex = "codex-app-server@0.172.0/local-skill-no-delegation-v1"
+	case claudeSkillProfile, claudeSkillChildProfile:
 	default:
 		return fmt.Errorf("unsupported original skill profile")
 	}

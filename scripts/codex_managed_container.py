@@ -25,7 +25,7 @@ def build(args):
         raise ValueError('container fixture requires a new owned output directory')
     if re.fullmatch(r'sha256:[0-9a-f]{64}', args.base_image) is None:
         raise ValueError('container fixture base requires a full local image ID')
-    labels = {'agent-workflow.guardian-protocol':'1','agent-workflow.bridge-protocol':'2','agent-workflow.claude-sdk':'0.3.334','agent-workflow.codex-cli':'0.172.0'}
+    labels = {'agent-workflow.guardian-protocol':'1','agent-workflow.bridge-protocol':'2','agent-workflow.claude-sdk':'0.3.334','agent-workflow.codex-cli':'0.173.0'}
     manifest = None
     if args.manifest is not None:
         # This fixture executes the independently source-pinned managed build.

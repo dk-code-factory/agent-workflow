@@ -41,7 +41,7 @@ RUN xargs apk add --no-cache --upgrade < /tmp/runtime-packages.txt && \
 LABEL agent-workflow.guardian-protocol="1" \
       agent-workflow.bridge-protocol="2" \
       agent-workflow.claude-sdk="0.3.334" \
-      agent-workflow.codex-cli="0.172.0"
+      agent-workflow.codex-cli="0.173.0"
 COPY --from=guardian /guardian /usr/local/bin/agent-workflow-guardian
 COPY --from=go-runtime /usr/local/go /usr/local/go
 COPY --from=dependencies /bridge /opt/agent-workflow/bridge

@@ -89,7 +89,7 @@ func TestCodexSessionFakeAppServer(t *testing.T) {
 			}
 			switch frame.Method {
 			case "initialize":
-				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"userAgent": "codex_cli_rs/0.172.0 (fixture)"}})
+				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"userAgent": "codex_cli_rs/0.173.0 (fixture)"}})
 			case "account/login/start":
 				_ = encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{}})
 			case "skills/list":
@@ -510,7 +510,7 @@ func TestCodexProviderModelObservation(t *testing.T) {
 				if i == 1 {
 					source, turn = "thread/resume.model", "turn-2"
 				}
-				assertProviderModelObservation(t, result.Outputs["provider_model_observation"], map[string]any{"version": 1, "provider": "codex-app-server", "scope": "thread_configuration", "source": source, "model": "resolved-provider-model", "provider_version": "codex_cli_rs/0.172.0 (fixture)", "session_id": "thread-1", "turn_id": turn})
+				assertProviderModelObservation(t, result.Outputs["provider_model_observation"], map[string]any{"version": 1, "provider": "codex-app-server", "scope": "thread_configuration", "source": source, "model": "resolved-provider-model", "provider_version": "codex_cli_rs/0.173.0 (fixture)", "session_id": "thread-1", "turn_id": turn})
 			}
 		})
 	}

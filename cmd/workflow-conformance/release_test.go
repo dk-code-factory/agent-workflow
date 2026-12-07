@@ -51,7 +51,7 @@ func TestDirectSmokeRoutesCLIProvidersWithoutNativeTasks(t *testing.T) {
 			version := "2.1.323"
 			if provider == "codex-cli" {
 				payload = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"CONFORMANCE_OK\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}"
-				version = "codex-cli 0.172.0"
+				version = "codex-cli 0.173.0"
 			}
 			script := "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '%s\\n' '" + version + "';exit;fi\ncat >/dev/null\nprintf '%s\\n' '" + payload + "'\n"
 			if err := os.WriteFile(command, []byte(script), 0700); err != nil {

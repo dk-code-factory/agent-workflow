@@ -30,9 +30,9 @@ func TestCodexSkillRetryNotificationCancelsBeforeLaterSuccess(t *testing.T) {
 			result := map[string]any{}
 			switch f.Method {
 			case "initialize":
-				result["userAgent"] = "codex_cli_rs/0.172.0 (fixture)"
+				result["userAgent"] = "codex_cli_rs/0.173.0 (fixture)"
 			case "config/read":
-				result["config"] = map[string]any{"model_provider": codexSkillProvider, "model_providers": map[string]any{codexSkillProvider: map[string]any{"name": "OpenAI", "supports_standalone_web_search": true, "http_headers": map[string]any{"version": "0.172.0"}, "env_http_headers": map[string]any{"OpenAI-Organization": "OPENAI_ORGANIZATION", "OpenAI-Project": "OPENAI_PROJECT"}, "request_max_retries": 0, "stream_max_retries": 0, "supports_websockets": false, "wire_api": "responses", "requires_openai_auth": true}}, "features": map[string]any{"unbounded_connection_retries": false, "responses_websockets": false, "responses_websockets_v2": false}}
+				result["config"] = map[string]any{"model_provider": codexSkillProvider, "model_providers": map[string]any{codexSkillProvider: map[string]any{"name": "OpenAI", "supports_standalone_web_search": true, "http_headers": map[string]any{"version": "0.173.0"}, "env_http_headers": map[string]any{"OpenAI-Organization": "OPENAI_ORGANIZATION", "OpenAI-Project": "OPENAI_PROJECT"}, "request_max_retries": 0, "stream_max_retries": 0, "supports_websockets": false, "wire_api": "responses", "requires_openai_auth": true}}, "features": map[string]any{"unbounded_connection_retries": false, "responses_websockets": false, "responses_websockets_v2": false}}
 			case "skills/list":
 				result["data"] = []any{map[string]any{"cwd": f.Params["cwds"].([]any)[0], "skills": []any{map[string]any{"path": filepath.Join(os.Getenv("AW_SKILL_ROOT"), "skills/probe/SKILL.md"), "enabled": true}}, "errors": []any{}}}
 			case "thread/start":
@@ -107,7 +107,7 @@ func TestCodexSkillRetryNotificationCancelsBeforeLaterSuccess(t *testing.T) {
 func TestCodexSkillEndpointRequiresWinningSessionFlagProvenance(t *testing.T) {
 	for _, variant := range []string{"stock", "explicit-cli", "implicit-cli", "project", "user", "missing-origin", "missing-layer", "changed-layer", "disabled-layer", "credential", "changed-name", "extra-header", "object-endpoint", "array-endpoint", "number-endpoint"} {
 		t.Run(variant, func(t *testing.T) {
-			p := map[string]any{"name": "OpenAI", "wire_api": "responses", "requires_openai_auth": true, "supports_standalone_web_search": true, "supports_websockets": false, "request_max_retries": 0, "stream_max_retries": 0, "http_headers": map[string]any{"version": "0.172.0"}, "env_http_headers": map[string]any{"OpenAI-Organization": "OPENAI_ORGANIZATION", "OpenAI-Project": "OPENAI_PROJECT"}, "auth": nil}
+			p := map[string]any{"name": "OpenAI", "wire_api": "responses", "requires_openai_auth": true, "supports_standalone_web_search": true, "supports_websockets": false, "request_max_retries": 0, "stream_max_retries": 0, "http_headers": map[string]any{"version": "0.173.0"}, "env_http_headers": map[string]any{"OpenAI-Organization": "OPENAI_ORGANIZATION", "OpenAI-Project": "OPENAI_PROJECT"}, "auth": nil}
 			endpoint := "http://127.0.0.1:1"
 			origin := map[string]any{"name": map[string]any{"type": "sessionFlags"}, "version": "original"}
 			layer := map[string]any{"name": map[string]any{"type": "sessionFlags"}, "version": "original", "config": map[string]any{"model_providers": map[string]any{codexSkillProvider: map[string]any{"base_url": endpoint}}}}

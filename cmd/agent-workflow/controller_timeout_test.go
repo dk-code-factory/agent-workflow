@@ -42,11 +42,11 @@ func TestControllerDeadlineOverridePreservesRoleIdentity(t *testing.T) {
 		"agents.yml":             "controller: {run-timeout: 30m}\nagents:\n  codex:\n    provider: codex-app-server\n    command: " + filepath.Join(root, "fake-codex") + "\n    authentication: {mode: api-key, credential-env: WORKFLOW_DEADLINE_FIXTURE_KEY}\n",
 		"fake-codex": `#!/usr/bin/env python3
 import json,sys,time
-if '--version' in sys.argv: print('codex-cli 0.172.0'); sys.exit(0)
+if '--version' in sys.argv: print('codex-cli 0.173.0'); sys.exit(0)
 for line in sys.stdin:
     f=json.loads(line); method=f.get('method'); i=f.get('id')
     def send(x): print(json.dumps(x),flush=True)
-    if method=='initialize': send({'id':i,'result':{'userAgent':'codex_cli_rs/0.172.0 (fixture)'}})
+    if method=='initialize': send({'id':i,'result':{'userAgent':'codex_cli_rs/0.173.0 (fixture)'}})
     elif method=='account/login/start': send({'id':i,'result':{}})
     elif method=='skills/list': send({'id':i,'result':{'data':[{'cwd':f['params']['cwds'][0],'skills':[],'errors':[]}]}})
     elif method in ('thread/start','thread/resume'): send({'id':i,'result':{'thread':{'id':'fixture-thread'}}})
