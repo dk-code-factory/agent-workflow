@@ -921,3 +921,40 @@ for-each parent jobs acquire no helper authority. The existing full source-v1
 operation keeps its direct-step selection, response bytes, size limit and
 refusals. No consumer, selected-skill acceptance or physical source transport
 qualification is implied by the source-only scripted API tests.
+
+### Fixed owner mapping in source mount v2
+
+`get_current_source_mount_v2` accepts exactly its operation name and retains the
+same eight top-level fields. Its version is `2`, kind is
+`helper-source-mount-v2`, and authority is `none`. The source mount version is
+`2` and adds exactly `owner_mapping: {version: 1, kind:
+"local-podman-keepid-engine-owner-v1", uid: <integer>, gid: <integer>}`. The IDs
+are positive and below `2^32-1`; no path, owner selector, source bytes or new
+allowance is accepted. The complete response retains the 1 MiB ceiling.
+
+The first supported subset requires an actual local Podman session, empty
+retained endpoint, real/effective nonroot engine UID/GID matching its pinned
+policy, and its genuine create request's `User` and `KeepID`. The actual held
+source tree must have those same owners. The candidate is private to the
+created session; exported runtime-owner fields cannot construct it. Docker,
+remote/root/foreign policy or source owners and absent candidates refuse v2.
+They do not change old v1 behavior or permit fallback in a strict v2 consumer.
+
+Every resident user-override entry is privately remembered. A first
+fully authenticated v2 read activates the owner restriction only if no
+nonempty override ever entered, including one still in flight or subsequently
+failed. Prior empty-user work is allowed. Activation is irreversible; later
+nonempty user overrides are refused before execution. Before activation,
+legacy override behavior remains unchanged, but its history prevents v2.
+Short state transitions and Close share a mutex; no runtime/SQL/filesystem I/O
+or whole workload is serialized under that mutex.
+
+Every v2 response still requires independent fresh initial/final full
+installed/current policy, source, required-family, admission, actual capability,
+created session, current owner, row/effect and caller-end checks. Numeric
+mapping alone proves neither source contents nor kernel read-only flags. The
+helper must independently match its real/effective UID/GID and held source
+owners; the unchanged source-aware guardian verifies the fixed kernel mount.
+Scripted API/unit qualification does not establish physical KeepID support or
+whole workflow success. A real supported kernel/container positive remains a
+separate requirement under the original 2-second reader/15-second helper end.
