@@ -21,6 +21,10 @@ REQUIRED = (
     'TestDispatcherPureInspectionLeavesRetainedQueueCold',
     'TestDispatcherPureBindingRejectsDriftAtBothAdmissionStages',
     'TestDispatcherPureSameProviderRolesBindIndependentControlsAndGrants',
+    'TestWorkflowWaitStockNilBoundaryTerminalNotStarvedByLocalInvocationTelemetry',
+    'TestWorkflowWaitCustomBoundaryTerminalNotStarvedByLocalInvocationTelemetry',
+    'TestWorkflowWaitRunnerWrapperTerminalNotStarvedByLocalInvocationTelemetry',
+    'TestDispatcherWorkflowWaitHTTPWriteDeadlinePreservesOriginalCaller',
 )
 # Discovery makes these mandatory as soon as their implementation is present.
 RELATED = (
