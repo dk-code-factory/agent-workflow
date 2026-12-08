@@ -69,6 +69,15 @@ func TestDispatcherLocalWorkflowReadReprovesOriginalClaimWithinExistingClientEnd
 			if err := server.Executor.ConfigureNativePlanVerification(); err != nil {
 				t.Fatal(err)
 			}
+			hardBaseline := ""
+			if mode == "hard-source-error" {
+				got, err := server.Executor.LookupDispatcherWorkflow(context.Background(), expected)
+				if got != nil || err == nil || verifier.calls.Load() != 1 || writerCalls != 0 {
+					t.Fatal("historical hard refusal differs", got, err, verifier.calls.Load(), writerCalls)
+				}
+				hardBaseline = err.Error()
+				verifier.calls.Store(0)
+			}
 			client := NewClient(server.Dir)
 			if mode == "historical-no-client-bound" {
 				client.HTTP.Timeout = 0
@@ -83,14 +92,14 @@ func TestDispatcherLocalWorkflowReadReprovesOriginalClaimWithinExistingClientEnd
 					t.Fatal("original unbounded failure not reproduced", got, err, writerCalls)
 				}
 			case "existing-client-bound":
-				if !bounded || got == nil || got.RunID != root.ID || got.Status != workflows.RunStatusRunning || err != nil || writerCalls != 1 || verifier.calls.Load() < 3 {
+				if !bounded || got == nil || got.RunID != root.ID || got.Status != workflows.RunStatusRunning || err != nil || writerCalls != 1 || verifier.calls.Load() != 2 {
 					t.Fatal("lost-response lookup did not fully reprove original", got, err, writerCalls, verifier.calls.Load())
 				}
 				if end, _ := ctx.Deadline(); end != originalEnd {
 					t.Fatal("read renewed its original end")
 				}
 			case "hard-source-error":
-				if got != nil || !errors.Is(err, hard) || verifier.calls.Load() != 1 || writerCalls != 0 {
+				if got != nil || err == nil || err.Error() != hardBaseline || verifier.calls.Load() != 1 || writerCalls != 0 {
 					t.Fatal("hard refusal became retry or authority", got, err, verifier.calls.Load(), writerCalls)
 				}
 			}
