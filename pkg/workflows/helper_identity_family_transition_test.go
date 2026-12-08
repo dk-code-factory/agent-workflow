@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -11,7 +12,7 @@ import (
 // This is a mechanism diagnostic, not attribution of the stopped I4 failure.
 // SQL, Claim, Admit, installed verification and the capability are real. The
 // action coordinate is test data; no helper/native/command is executed here.
-func TestHelperIdentityFamilyLegitimateChildGrowthDiagnostic(t *testing.T) {
+func TestHelperIdentityBoundedReadReprovesLegitimateChildGrowth(t *testing.T) {
 	e, store, root, _, child, snap := workflowPublicChildFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -45,6 +46,7 @@ func TestHelperIdentityFamilyLegitimateChildGrowthDiagnostic(t *testing.T) {
 	store.nativePlanEngine = v
 	store.nativePlanMu.Unlock()
 	joined := make(chan error, 1)
+	var callsAtAdmission atomic.Int32
 	go func() {
 		select {
 		case <-v.ready:
@@ -54,6 +56,7 @@ func TestHelperIdentityFamilyLegitimateChildGrowthDiagnostic(t *testing.T) {
 			return
 		}
 		err := store.Admit(ctx, child, snap)
+		callsAtAdmission.Store(v.calls.Load())
 		v.joined <- err
 		joined <- err
 	}()
@@ -64,9 +67,12 @@ func TestHelperIdentityFamilyLegitimateChildGrowthDiagnostic(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("diagnostic exhausted the original end", ctx.Err())
 	}
-	var refusal map[string]string
-	if code != http.StatusConflict || json.Unmarshal(body, &refusal) != nil || refusal["error"] != "helper family changed during identity observation" {
-		t.Fatalf("original strict family-growth refusal: HTTP=%d body=%s", code, body)
+	var got HelperCurrentRun
+	if code != http.StatusOK || json.Unmarshal(body, &got) != nil || got.RootRunID != root.ID || got.RuntimeOwner.RunID != root.ID || got.RuntimeOwner.Generation != root.Generation || got.OriginalAction.AttemptID != ac.AttemptID {
+		t.Fatalf("same original bounded request must discard then fully reprove: HTTP=%d body=%s", code, body)
+	}
+	if v.calls.Load()-callsAtAdmission.Load() != 2 {
+		t.Fatal("retry did not verify both physical rows", callsAtAdmission.Load(), v.calls.Load())
 	}
 	var generation int64
 	var owner string
@@ -85,5 +91,5 @@ func TestHelperIdentityFamilyLegitimateChildGrowthDiagnostic(t *testing.T) {
 	if v.calls.Load()-beforeFresh != 2 {
 		t.Fatal("fresh proof did not verify both physical rows", beforeFresh, v.calls.Load())
 	}
-	t.Logf("mechanism only: original bounded identity HTTP409 after actual child Admit; separate fresh whole-family HTTP200, verified rows=%d, active owner/generation unchanged, original end unchanged", v.calls.Load()-beforeFresh)
+	t.Logf("same bounded request HTTP200 only after fresh proof of both physical rows; next request verifies both again; owner/generation/end unchanged")
 }

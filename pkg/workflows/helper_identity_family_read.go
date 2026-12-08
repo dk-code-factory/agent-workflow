@@ -14,6 +14,11 @@ import (
 // anew. Owner, membership, admission and verification errors never use this tag.
 var errHelperObservationAdvanced = errors.New("helper family changed during identity observation")
 
+// A captured child was admitted during this private observation. This tag only
+// permits a bounded caller to discard the entire view and verify it afresh.
+// Every prior physical row and the active execution fences must still agree.
+var errHelperFamilyExtended = errors.New("helper family extended during identity observation")
+
 // These observations belong to one identity request. They contain no mutable
 // workflow/input graph and are never installed on the store or a verifier.
 // The caller receives them only after the complete family pass succeeds.
@@ -62,6 +67,8 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	count := 0
 	advanced := false
 	seen := map[string]bool{}
+	added := map[string]nativePlanFamilyCheckpoint{}
+	total := v.bytes
 	for rows.Next() {
 		var id, owner, origin string
 		var record, snapshot []byte
@@ -70,10 +77,15 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 			return err
 		}
 		prior, ok := v.rows[id]
-		if !ok || prior.generation != generation || prior.owner != owner || prior.origin != origin {
+		if !ok {
+			if len(v.rows)+len(added) >= MaxHelperFiles || len(record) > maxNativePlanFamilyCheckpointBytes-total || len(snapshot) > maxNativePlanFamilyCheckpointBytes-total-len(record) {
+				return nativePlanInvalid()
+			}
+			total += len(record) + len(snapshot)
+			added[id] = nativePlanFamilyCheckpoint{record: bytes.Clone(record), snapshot: bytes.Clone(snapshot), generation: generation, owner: owner, origin: origin}
+		} else if prior.generation != generation || prior.owner != owner || prior.origin != origin {
 			return fmt.Errorf("helper family changed during identity observation")
-		}
-		if !bytes.Equal(prior.record, record) || !bytes.Equal(prior.snapshot, snapshot) {
+		} else if !bytes.Equal(prior.record, record) || !bytes.Equal(prior.snapshot, snapshot) {
 			advanced = true
 		}
 		count++
@@ -85,7 +97,7 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if count != len(v.rows) {
+	if count != len(v.rows)+len(added) {
 		return fmt.Errorf("helper family membership changed during identity observation")
 	}
 	if err := rows.Close(); err != nil {
@@ -93,6 +105,36 @@ func (v *helperIdentityFamilyRead) checkRows(ctx context.Context, tx *sql.Tx) er
 	}
 	if err := v.required.checkFinal(ctx, tx, seen); err != nil {
 		return err
+	}
+	if len(added) > 0 {
+		// A new member is never itself evidence for this read. Validate only its
+		// captured ancestry before discarding, then repeat the complete installed
+		// proof. Replacements and missing/changed prior physical rows stay hard.
+		valid, err := publicWorkflowNewChildRows(ctx, tx, v, added)
+		if err != nil {
+			return err
+		}
+		if !valid {
+			return nativePlanInvalid()
+		}
+		f, owned := ctx.Value(fenceKey{}).(executionFence)
+		if !owned || f.owner == "" {
+			return fmt.Errorf("current-run identity requires execution ownership")
+		}
+		if err := checkFence(ctx, tx); err != nil {
+			return err
+		}
+		var finalizing bool
+		if err := tx.QueryRowContext(ctx, "SELECT finalizing FROM executions WHERE run_id=? AND generation=?", f.id, f.generation).Scan(&finalizing); err != nil {
+			return err
+		}
+		if finalizing {
+			return fmt.Errorf("current-run identity owner is finalizing")
+		}
+		if err := checkEffectAdmission(ctx, tx, f.id); err != nil {
+			return err
+		}
+		return errHelperFamilyExtended
 	}
 	if advanced {
 		return errHelperObservationAdvanced
