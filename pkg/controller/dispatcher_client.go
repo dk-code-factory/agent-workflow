@@ -85,6 +85,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 		return &result, err
 	}
 	lookup := func(ctx context.Context, i plugins.DispatchSessionIntent) (*workflows.DispatchProjection, error) {
+		if i.Purpose == "workflow" {
+			bounded, cancel := client.dispatcherWorkflowReadContext(ctx)
+			defer cancel()
+			ctx = bounded
+		}
 		s, close, err := open(ctx, i)
 		if errors.Is(err, errDispatcherBoundaryController) {
 			if ensure == nil {
@@ -222,6 +227,8 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			if _, err := read.Session.WorkflowIntent(); err != nil {
 				return nil, err
 			}
+			ctx, cancel := client.dispatcherWorkflowReadContext(ctx)
+			defer cancel()
 			s, close, err := open(ctx, read.Session)
 			if errors.Is(err, errDispatcherBoundaryController) {
 				if ensure == nil {
@@ -285,6 +292,8 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			if _, err := read.Session.WorkflowIntent(); err != nil {
 				return nil, err
 			}
+			ctx, cancel := client.dispatcherWorkflowReadContext(ctx)
+			defer cancel()
 			s, close, err := open(ctx, read.Session)
 			if errors.Is(err, errDispatcherBoundaryController) {
 				if ensure == nil {
@@ -312,6 +321,11 @@ func DispatcherSessionOperations(dir, workspace string, ensure func(context.Cont
 			return s.Executor.ReadDispatcherWorkflowResult(ctx, read.RunID, expected)
 		},
 		ReadGates: func(ctx context.Context, read plugins.DispatchSessionRead) (*workflows.DispatchGateProjection, error) {
+			if read.Session.Purpose == "workflow" {
+				bounded, cancel := client.dispatcherWorkflowReadContext(ctx)
+				defer cancel()
+				ctx = bounded
+			}
 			s, close, err := open(ctx, read.Session)
 			if errors.Is(err, errDispatcherBoundaryController) {
 				if ensure == nil {

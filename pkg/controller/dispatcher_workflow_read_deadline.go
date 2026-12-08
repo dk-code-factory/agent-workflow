@@ -9,6 +9,16 @@ import (
 	"github.com/dk-code-factory/agent-workflow/pkg/plugins"
 )
 
+// Local retained reads have the same observation allowance as their HTTP
+// fallback. Start it before opening either path; an earlier caller end wins.
+// This context is used only for reads, never workflow start or execution.
+func (c *Client) dispatcherWorkflowReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.HTTP.Timeout > 0 {
+		return context.WithTimeout(ctx, c.HTTP.Timeout)
+	}
+	return context.WithCancel(ctx)
+}
+
 // Carry the existing context or HTTP timeout so a remote typed reader can
 // discard an advancing observation within the same request allowance.
 func (c *Client) callDispatcherWorkflowRead(ctx context.Context, endpoint string, input, output any, scope plugins.DispatchScope) error {
@@ -27,11 +37,8 @@ func (c *Client) callDispatcherWorkflowRead(ctx context.Context, endpoint string
 	// controller's request context. Start that same bound before capturing the
 	// carrier; an earlier caller deadline still wins. A client without either
 	// bound retains its original single-read behavior.
-	if c.HTTP.Timeout > 0 {
-		bounded, cancel := context.WithTimeout(ctx, c.HTTP.Timeout)
-		defer cancel()
-		ctx = bounded
-	}
+	ctx, cancel := c.dispatcherWorkflowReadContext(ctx)
+	defer cancel()
 	deadline, err := plugins.CaptureDispatcherStatusWaitDeadline(ctx, scope)
 	if err != nil {
 		return err
