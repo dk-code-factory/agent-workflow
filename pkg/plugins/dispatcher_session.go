@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -193,6 +194,10 @@ func captureDispatchPlanSource(ctx context.Context, i DispatchSessionIntent, sou
 	if ctx.Err() != nil {
 		return request, nil, ctx.Err()
 	}
+	request.Skills, err = capturedWorkflowSkillSources(ctx, source, i.Intent.DerivedRoot, request.Workflow, request.InputsClassification, request.Inputs)
+	if err != nil {
+		return request, nil, err
+	}
 	// Result reads never accept arbitrary coordinates outside this captured graph.
 	// Inspection/admission validates the workflow closure; matching native tasks
 	// are checked again when the durable result is read.
@@ -201,6 +206,66 @@ func captureDispatchPlanSource(ctx context.Context, i DispatchSessionIntent, sou
 		return request, nil, fmt.Errorf("dispatcher plan exceeds capture limit")
 	}
 	return request, source, nil
+}
+
+// Discover only declared entry skill inputs whose directories are already in
+// this captured package. The full evaluator still owns input diagnostics and
+// selected versus unused paths; an uncaptured reference can never bind a task.
+func capturedWorkflowSkillSources(ctx context.Context, source *workflows.PackageSource, root, ref, classification string, inputs map[string]any) ([]workflows.NativePlanSkill, error) {
+	var raw []byte
+	for _, entry := range source.Entries {
+		if entry.Path == ref {
+			raw = entry.Data
+			break
+		}
+	}
+	w, err := workflows.Parse(raw)
+	if err != nil || w.On.WorkflowCall == nil {
+		return nil, nil
+	}
+	var names []string
+	for name, input := range w.On.WorkflowCall.Inputs {
+		if input.Type == "skill" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	resolved, err := workflows.ResolveNativeComponentInputs(ctx, raw, classification, inputs)
+	if err != nil {
+		return nil, ctx.Err() // Preserve the full evaluator's original diagnostics.
+	}
+	sort.Strings(names)
+	var out []workflows.NativePlanSkill
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var selected workflows.SkillReference
+		encoded, err := json.Marshal(resolved[name])
+		if err != nil || json.Unmarshal(encoded, &selected) != nil || selected.Directory == "" || selected.Package != nil || !filepath.IsAbs(selected.Directory) || filepath.Clean(selected.Directory) != selected.Directory {
+			continue
+		}
+		prefix, err := filepath.Rel(root, selected.Directory)
+		prefix = filepath.ToSlash(prefix)
+		if err != nil || prefix == "." || prefix == ".." || strings.HasPrefix(prefix, "../") || strings.Contains(prefix, "\\") {
+			continue
+		}
+		found, valid := false, true
+		for _, entry := range source.Entries {
+			if entry.Path == prefix+"/SKILL.md" {
+				_, err := workflows.ParseSkillMetadata(entry.Data)
+				found = err == nil
+			} else if strings.HasPrefix(entry.Path, prefix+"/") && path.Base(entry.Path) == "SKILL.md" {
+				valid = false
+			}
+		}
+		if found && valid {
+			out = append(out, workflows.NativePlanSkill{Input: name, Prefix: prefix})
+		}
+	}
+	return out, nil
 }
 
 type DispatchSessionRead struct {
