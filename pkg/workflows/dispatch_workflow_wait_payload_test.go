@@ -2,8 +2,10 @@ package workflows
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sync/atomic"
@@ -11,6 +13,69 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+func TestWorkflowStatusWaitUnrelatedWritesDoNotDiscardTerminalProof(t *testing.T) {
+	for _, external := range []bool{false, true} {
+		t.Run(fmt.Sprint("external-", external), func(t *testing.T) {
+			s, store, root, p, current, _ := workflowWaitFixture(t)
+			if _, err := store.db.Exec("UPDATE runs SET status='succeeded',record=json_set(CAST(record AS TEXT),'$.status','succeeded'),updated='terminal' WHERE id=?", root.ID); err != nil {
+				t.Fatal(err)
+			}
+			expected := workflowReadExpected(t, s.executor, store, root, p)
+			writer := store.db
+			if external {
+				var err error
+				writer, err = sql.Open("sqlite", filepath.Join(store.Dir, "state.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Close()
+			}
+			if _, err := writer.Exec("INSERT INTO invocations(id,run_id,generation,state,record,updated) VALUES('wait-noise',?,1,'running','{}',0)", root.ID); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			calls := 0
+			value, err := store.waitDispatcherWorkflowStatus(ctx, root.ID, func() (*DispatchWorkflowStatus, error) {
+				value, err := s.executor.ReadDispatcherWorkflowStatus(ctx, root.ID, expected)
+				if err != nil {
+					return nil, err
+				}
+				calls++
+				// Every completed real proof is followed by unrelated invocation
+				// bookkeeping, deterministically reproducing the old starvation.
+				_, err = writer.ExecContext(ctx, "UPDATE invocations SET updated=updated+1 WHERE id='wait-noise'")
+				return value, err
+			})
+			if err != nil || value == nil || !value.Terminal || !value.Succeeded || calls != 1 || current.calls.Load() != 2 {
+				t.Fatal("unrelated writes discarded valid terminal proof", value, err, calls, current.calls.Load())
+			}
+		})
+	}
+}
+
+func TestWorkflowStatusWaitConcurrentCountersStillWakeFreshProof(t *testing.T) {
+	s, store, root, p, current, _ := workflowWaitFixture(t)
+	expected := workflowReadExpected(t, s.executor, store, root, p)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	calls := 0
+	value, err := store.waitDispatcherWorkflowStatus(ctx, root.ID, func() (*DispatchWorkflowStatus, error) {
+		calls++
+		value, err := s.executor.ReadDispatcherWorkflowStatus(ctx, root.ID, expected)
+		if err == nil {
+			// A non-scalar dependency changes after the exact proof fence.
+			// Keeping the later counter as baseline would hide this change.
+			_, err = store.db.ExecContext(ctx, "DELETE FROM admission_requests WHERE request_id=?", p.AdmissionRequestID())
+			current.deny.Store(true)
+		}
+		return value, err
+	})
+	if value != nil || err == nil || errors.Is(err, context.DeadlineExceeded) || calls != 2 {
+		t.Fatal("concurrent counters concealed a dependency change", value, err, calls)
+	}
+}
 
 func TestWorkflowStatusWaitStableCheckpointChangesKeepWaiting(t *testing.T) {
 	// The real SQLite fixture has goroutines outside this test's ownership.
