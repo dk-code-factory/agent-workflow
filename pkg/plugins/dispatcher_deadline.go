@@ -10,6 +10,11 @@ import (
 
 type dispatcherCallerEndKey struct{}
 
+type dispatcherCallerEnd struct {
+	endNS    int64
+	deadline time.Time
+}
+
 type dispatcherCallerDeadline struct {
 	Version int           `json:"version"`
 	Clock   string        `json:"clock"`
@@ -33,16 +38,17 @@ func WithDispatcherCallerEnd(ctx context.Context, value string) (context.Context
 	if end <= tick {
 		return nil, nil, context.DeadlineExceeded
 	}
-	owned, cancel := context.WithDeadline(ctx, now.Add(time.Duration(end-tick)))
+	deadline := now.Add(time.Duration(end - tick))
+	owned, cancel := context.WithDeadline(ctx, deadline)
 	if err := owned.Err(); err != nil {
 		cancel()
 		return nil, nil, err
 	}
-	return context.WithValue(owned, dispatcherCallerEndKey{}, end), cancel, nil
+	return context.WithValue(owned, dispatcherCallerEndKey{}, dispatcherCallerEnd{endNS: end, deadline: deadline}), cancel, nil
 }
 
 func dispatcherDeadline(ctx context.Context, scopes []DispatchScope) (*dispatcherCallerDeadline, error) {
-	end, present := ctx.Value(dispatcherCallerEndKey{}).(int64)
+	original, present := ctx.Value(dispatcherCallerEndKey{}).(dispatcherCallerEnd)
 	if !present {
 		return nil, nil
 	} // Default dispatch envelope stays byte-exact.
@@ -59,7 +65,10 @@ func dispatcherDeadline(ctx context.Context, scopes []DispatchScope) (*dispatche
 	if !ok {
 		return nil, fmt.Errorf("caller deadline requires physical context deadline")
 	}
-	// A shorter enclosing context wins. Raw clock is sampled before Go remaining.
+	end := original.endNS
+	// Keep the explicit absolute end when this is our own converted Go bound.
+	// Reconstructing it from time.Until would shorten its identity on every
+	// capture. A genuinely earlier enclosing context must still win.
 	tick, err := dispatcherMonotonicNS()
 	if err != nil {
 		return nil, err
@@ -68,7 +77,7 @@ func dispatcherDeadline(ctx context.Context, scopes []DispatchScope) (*dispatche
 	if remaining <= 0 || end <= tick {
 		return nil, context.DeadlineExceeded
 	}
-	if remaining < time.Duration(end-tick) {
+	if limit.Before(original.deadline) && remaining < time.Duration(end-tick) {
 		end = tick + int64(remaining)
 	}
 	return &dispatcherCallerDeadline{Version: 1, Clock: "linux-clock-monotonic-v1", EndNS: end, Scope: scopes[0]}, nil
