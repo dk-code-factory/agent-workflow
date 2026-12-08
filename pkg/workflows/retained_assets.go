@@ -250,6 +250,17 @@ func (s *SQLiteStore) CaptureAssetBundle(ctx context.Context, origin string, inp
 	if err = s.checkAssetAncestors(filepath.Join(s.Dir, "assets", "staging")); err != nil {
 		return nil, err
 	}
+	// A prior capture already durably published this exact owned identity.
+	// Recheck its complete current tree instead of writing and syncing a
+	// throwaway duplicate stage. Description above still hashes every input.
+	if _, err = os.Lstat(destination); err == nil {
+		if err = verifyAssetBundleDirectoryRead(ctx, destination, bundle, nil); err != nil {
+			return nil, err
+		}
+		return bundle, nil
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	stageID := newID()
 	stage := filepath.Join(s.Dir, "assets", "staging", stageID)
 	if err = os.MkdirAll(filepath.Dir(stage), 0700); err != nil {
