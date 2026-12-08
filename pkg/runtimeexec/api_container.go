@@ -278,28 +278,33 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 		r.Close()
 		return nil, fmt.Errorf("container execution requires durable invocation ownership")
 	}
+	// No physical create is attempted during preparation. Once admission succeeds,
+	// every preparation failure must retire its intent even if the caller cancels.
+	preparing := true
+	defer func() {
+		if preparing {
+			finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			returned = errors.Join(returned, i.Save(finish, "cleaned"), r.Close())
+		}
+	}()
 	root, err := filepath.Abs(o.Root)
 	if err != nil {
-		r.Close()
 		return nil, err
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		r.Close()
 		return nil, err
 	}
 	hash := sha256.Sum256([]byte(root))
 	owner := containerapi.Owner{Selection: &o.Selection, Name: "agent-workflow-" + i.Record.ID, Labels: map[string]string{"agent-workflow.managed": "true", "agent-workflow.run": i.Record.RunID, "agent-workflow.generation": strconv.FormatInt(i.Record.Generation, 10), "agent-workflow.invocation": i.Record.ID, "agent-workflow.workspace": hex.EncodeToString(hash[:]), "agent-workflow.token": i.Record.Token}}
 	i.Record.Container = &owner
 	if err = i.Save(ctx, "intent"); err != nil {
-		r.Close()
 		return nil, err
 	}
 	o.EngineState = i.binding.Dir
 	q, err := BuildRequest(o, owner, i.Directory())
 	if err != nil {
-		r.Close()
-		_ = i.Save(context.WithoutCancel(ctx), "cleaned")
 		return nil, err
 	}
 	mappingCandidate := prepareCapturedSourceMapping(ctx, o, q)
@@ -307,7 +312,6 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 	uid, _ := strconv.Atoi(ids[0])
 	gid, _ := strconv.Atoi(ids[1])
 	if err = i.setLifetimeOwner(uid, gid); err != nil {
-		r.Close()
 		return nil, err
 	}
 	if os.Getuid() == 0 {
@@ -317,11 +321,11 @@ func LaunchContainer(ctx context.Context, o LaunchOptions) (session *ContainerSe
 		}
 		for _, path := range owned {
 			if err = os.Chown(path, uid, gid); err != nil {
-				r.Close()
 				return nil, err
 			}
 		}
 	}
+	preparing = false
 	session = &ContainerSession{Runtime: r, Invocation: i, Owner: owner, capturedSource: o.CapturedSource, sourceMapping: mappingCandidate}
 	defer func() {
 		if returned != nil {
