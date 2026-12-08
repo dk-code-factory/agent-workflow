@@ -318,7 +318,7 @@ func TestCheckpointDecoderPreparedAndCorruptCompactTables(t *testing.T) {
 	compareCheckpointDecoders(t, c, true)
 	// Exercise corrupt references and canonical-table minimality against the old
 	// decoder as well as the independently asserted existing snapshot controls.
-	c = checkpointDecoderCases(t)[3]
+	c = checkpointDecoderFixture(t, 2, "repeated64")
 	for _, variant := range []string{"missing-text", "wrong-text", "missing-agent", "changed-agent-control", "unknown-reference", "unused-text", "null-workflow"} {
 		t.Run(variant, func(t *testing.T) {
 			v := c
@@ -396,7 +396,7 @@ func TestCheckpointDecoderPreparedAndCorruptCompactTables(t *testing.T) {
 // Verify provenance survives that real outer framing operation, and only binds
 // the complete owned input rather than a whitespace-trimmed callback fragment.
 func TestCheckpointDecoderProvenanceSurvivesFraming(t *testing.T) {
-	c := checkpointDecoderCases(t)[3]
+	c := checkpointDecoderFixture(t, 2, "repeated64")
 	for _, whitespace := range []string{"", " ", "\n"} {
 		t.Run(fmt.Sprintf("space-%q", whitespace), func(t *testing.T) {
 			p := append([]byte(whitespace), c.snapshot...)

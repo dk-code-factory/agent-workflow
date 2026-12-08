@@ -55,16 +55,7 @@ func TestNativePlanStrictWideNames(t *testing.T) {
 }
 
 func TestCheckpointWideOutputsKeepStrictCanonicalChecks(t *testing.T) {
-	var fixture checkpointDecoderCase
-	for _, c := range checkpointDecoderCases(t) {
-		if c.name == "v2_small" {
-			fixture = c
-			break
-		}
-	}
-	if fixture.name == "" {
-		t.Fatal("missing fixture")
-	}
+	fixture := checkpointDecoderFixture(t, 2, "small")
 	run := Run{Generation: fixture.generation, Owner: fixture.owner}
 	if err := decodeRunRecord(fixture.record, &run); err != nil {
 		t.Fatal(err)
