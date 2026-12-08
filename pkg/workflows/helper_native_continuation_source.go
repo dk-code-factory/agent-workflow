@@ -19,6 +19,8 @@ type nativeContinuationSelection struct {
 	workflow   *Workflow
 	step       Step
 	definition *AgentDefinition
+	selected   bool
+	accepted   bool
 }
 
 // Consume only private bytes owned by the fully verified family pass. Decoding
@@ -44,6 +46,10 @@ func continuationExpression(value any, expected string) bool {
 }
 
 func selectNativeContinuation(ctx context.Context, view *helperNativeContinuationView) (*nativeContinuationSelection, error) {
+	return selectNativeContinuationKind(ctx, view, false)
+}
+
+func selectNativeContinuationKind(ctx context.Context, view *helperNativeContinuationView, selected bool) (*nativeContinuationSelection, error) {
 	fail := func() (*nativeContinuationSelection, error) {
 		return nil, fmt.Errorf("native continuation has no unique original captured producer edge")
 	}
@@ -109,14 +115,61 @@ func selectNativeContinuation(ctx context.Context, view *helperNativeContinuatio
 	if inputs["mode"] != "checklist" || inputs["agent"] == "" || inputs["agent"] != committed.Outputs["agent"] || !continuationExpression(call.With["round"], "iteration.number") || call.With["mode"] != "checklist" {
 		return fail()
 	}
+	helperJob := a.JobID
+	accepted := false
+	if selected {
+		actual, exists := w.Jobs[a.JobID]
+		if !exists || actual.Uses != "" || actual.ForEach != nil || actual.Repeat != nil || len(actual.Steps) != 1 {
+			return fail()
+		}
+		hs := actual.Steps[0]
+		if stepID(hs, 0) != a.StepID || hs.Protocol != ContainerActionV1 || len(hs.Argv) == 0 {
+			return fail()
+		}
+		if hs.Argv[len(hs.Argv)-1] == "native_accept" {
+			accepted = true
+			if len(hs.Input) != 6 {
+				return fail()
+			}
+			for _, name := range []string{"plan", "claim", "mode", "round", "publication"} {
+				if !continuationExpression(hs.Input[name], "inputs."+name) {
+					return fail()
+				}
+			}
+			results, ok := hs.Input["results"].(map[string]any)
+			if !ok || len(results) != len(actual.Needs) {
+				return fail()
+			}
+			for _, name := range actual.Needs {
+				value, ok := results[name].(map[string]any)
+				if !ok || len(value) != 2 || !continuationExpression(value["status"], "needs."+name+".status") || !continuationExpression(value["output"], "needs."+name+".outputs") {
+					return fail()
+				}
+			}
+			helperJob = ""
+			for name, job := range w.Jobs {
+				if len(job.Steps) == 1 && len(job.Steps[0].Argv) > 0 && job.Steps[0].Argv[len(job.Steps[0].Argv)-1] == "check_prepare" {
+					if helperJob != "" {
+						return fail()
+					}
+					helperJob = name
+				}
+			}
+			if helperJob == "" {
+				return fail()
+			}
+		} else if hs.Argv[len(hs.Argv)-1] != "check_prepare" {
+			return fail()
+		}
+	}
 	// The actual action's captured flat input has no worker selector beyond the
 	// original workflow input. Application plan/claim/publication stay opaque.
-	helper, ok := w.Jobs[a.JobID]
+	helper, ok := w.Jobs[helperJob]
 	if !ok || helper.Uses != "" || helper.ForEach != nil || helper.Repeat != nil || len(helper.Needs) != 0 || len(helper.Steps) != 1 {
 		return fail()
 	}
 	hs := helper.Steps[0]
-	if stepID(hs, 0) != a.StepID || hs.Protocol != ContainerActionV1 || len(hs.Argv) == 0 || hs.Argv[len(hs.Argv)-1] != "check_prepare" || len(hs.Input) != 5 {
+	if !accepted && stepID(hs, 0) != a.StepID || hs.Protocol != ContainerActionV1 || len(hs.Argv) == 0 || hs.Argv[len(hs.Argv)-1] != "check_prepare" || len(hs.Input) != 5 {
 		return fail()
 	}
 	for _, name := range []string{"plan", "claim", "agent", "round", "publication"} {
@@ -124,9 +177,9 @@ func selectNativeContinuation(ctx context.Context, view *helperNativeContinuatio
 			return fail()
 		}
 	}
-	selection := &nativeContinuationSelection{helper: a, parent: HelperNativeContinuationParent{parent.WorkflowRef, parent.ID, edge.JobID, edge.Iteration}, inputs: inputs, workflow: w}
+	selection := &nativeContinuationSelection{helper: a, parent: HelperNativeContinuationParent{parent.WorkflowRef, parent.ID, edge.JobID, edge.Iteration}, inputs: inputs, workflow: w, selected: selected, accepted: accepted}
 	for name, job := range w.Jobs {
-		if !containsString(job.Needs, a.JobID) {
+		if !containsString(job.Needs, helperJob) {
 			continue
 		}
 		if selection.next.RunID != "" || job.Uses != "" || job.ForEach != nil || job.Repeat != nil || len(job.Steps) != 1 || job.Steps[0].Uses != "agent/run" {
@@ -204,6 +257,12 @@ func selectNativeContinuation(ctx context.Context, view *helperNativeContinuatio
 			return fail()
 		}
 		selection.history = append(selection.history, HelperNativeContinuationCoordinate{prior.WorkflowRef, id, selection.next.JobID, selection.next.StepID, 1})
+	}
+	if accepted {
+		if !containsString(w.Jobs[a.JobID].Needs, selection.next.JobID) {
+			return fail()
+		}
+		selection.history = append(selection.history, selection.next)
 	}
 	return selection, nil
 }
