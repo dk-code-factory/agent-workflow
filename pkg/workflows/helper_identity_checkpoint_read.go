@@ -8,8 +8,9 @@ import (
 
 // These two original helper reads may race a legitimate checkpoint publication.
 // Discard the whole observation and repeat every proof only for the typed
-// checkpoint-only error, under this same already-bounded capability/request ctx.
-// Physical ownership, membership, source and native lifecycle errors stay hard.
+// checkpoint-only or validated new-child error, under this same already-bounded
+// capability/request ctx. The prior view is never returned or reused.
+// Prior physical ownership/membership, source and native lifecycle errors stay hard.
 func (s *taskStateService) readHelperIdentityCheckpoint(ctx context.Context, invocation *helperInvocation, operation string) (any, error) {
 	_, bounded := ctx.Deadline()
 	for {
@@ -32,7 +33,7 @@ func (s *taskStateService) readHelperIdentityCheckpoint(ctx context.Context, inv
 		if err == nil {
 			return value, nil
 		}
-		if !bounded || !errors.Is(err, errHelperObservationAdvanced) {
+		if !bounded || !(errors.Is(err, errHelperObservationAdvanced) || errors.Is(err, errHelperFamilyExtended)) {
 			return nil, err
 		}
 	}

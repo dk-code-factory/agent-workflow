@@ -93,6 +93,32 @@ func repositoryRoot(dir string) (string, error) {
 
 var testName = regexp.MustCompile(`^(Test|Example|Fuzz)\w*$`)
 
+// Only the twenty decoder matrix parts and the marker checkpoint matrix omit
+// the race detector. These comparisons are serial and own their inputs.
+// Concurrent decoder/cache tests and full engine fixtures retain it.
+// New names, including new differential tests, default to race instrumentation.
+var checkpointDecoderUnitName = regexp.MustCompile(`^TestCheckpointDecoderDifferential(V[12]Small|V2Repeated64(Output256KiB)?|V1Repeated64(Output256KiB)?Part[0-7])$`)
+
+func serialCheckpointUnit(name string) bool {
+	return name == "TestRunMarkerCarryCheckpoint10dd" || checkpointDecoderUnitName.MatchString(name)
+}
+
+func workflowDecoderTest(name string) bool {
+	return strings.HasPrefix(name, "TestCheckpointDecoderDifferential") || serialCheckpointUnit(name)
+}
+
+func checkpointDecoderUnitTask(t task) bool {
+	if t.Package != workflowPackage || len(t.Tests) == 0 {
+		return false
+	}
+	for _, name := range t.Tests {
+		if !serialCheckpointUnit(name) {
+			return false
+		}
+	}
+	return true
+}
+
 func parseTests(output string) ([]string, error) {
 	names := []string{}
 	seen := map[string]bool{}
@@ -203,7 +229,7 @@ func partitionPhases(names []string, shards, workers int, durations map[string]f
 		loads[i][1] = make([]float64, workers)
 	}
 	phase := func(name string) int {
-		if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+		if workflowDecoderTest(name) {
 			return 1
 		}
 		return 0
@@ -432,6 +458,7 @@ func (r *runner) plan(ctx context.Context, o options) ([]task, error) {
 type result struct {
 	Action  string  `json:"action"`
 	Elapsed float64 `json:"elapsed"`
+	Mode    string  `json:"mode"`
 }
 type timingReport struct {
 	Package    string            `json:"package"`
@@ -448,7 +475,14 @@ func (r *runner) testArgs(t task, cache bool) []string {
 	} else if t.Package == prfixPackage {
 		timeout = "60m"
 	}
-	args := []string{"test", "-race", "-timeout", timeout, t.Package}
+	args := []string{"test"}
+	if checkpointDecoderUnitTask(t) {
+		// Make the reported mode explicit even when GOFLAGS supplies -race.
+		args = append(args, "-race=false")
+	} else {
+		args = append(args, "-race")
+	}
+	args = append(args, "-timeout", timeout, t.Package)
 	if r.testExec != "" {
 		args = append(args, "-exec", r.testExec)
 	}
@@ -478,6 +512,10 @@ func (r *runner) runTask(ctx context.Context, t task, cache bool, report string)
 
 func (r *runner) runTimedTask(ctx context.Context, t task, cache bool) timingReport {
 	args := append(r.testArgs(t, cache), "-json")
+	mode := "unit"
+	if slices.Contains(args, "-race") {
+		mode = "race"
+	}
 	reader, writer := io.Pipe()
 	status := make(chan int, 1)
 	go func() { code := r.execute(ctx, args, nil, writer); writer.Close(); status <- code }()
@@ -500,7 +538,7 @@ func (r *runner) runTimedTask(ctx context.Context, t task, cache bool) timingRep
 			if _, exists := results[event.Test]; exists {
 				malformed = true
 			}
-			results[event.Test] = result{event.Action, event.Elapsed}
+			results[event.Test] = result{Action: event.Action, Elapsed: event.Elapsed, Mode: mode}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -546,7 +584,7 @@ func (r *runner) writeReport(data timingReport, report string) int {
 // selected CI shard uses its runner's CPU capacity. Only the aggregate report
 // is published, with the original selection and every batch's actual results.
 func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bool, report string) int {
-	if jobs == 1 {
+	if len(selected.Tests) == 0 || (jobs == 1 && selected.Package != workflowPackage) {
 		return r.runTask(ctx, selected, cache, report)
 	}
 	durations, err := loadDurations(filepath.Join(r.root, "scripts", "race-test-durations.json"), selected.Package)
@@ -561,7 +599,7 @@ func (r *runner) runShard(ctx context.Context, selected task, jobs int, cache bo
 		for _, name := range selected.Tests {
 			// Recovery fixtures launch helpers and need a smaller process
 			// pool than the CPU-only decoder matrix. Keep the phases apart.
-			if strings.HasPrefix(name, "TestCheckpointDecoderDifferential") {
+			if workflowDecoderTest(name) {
 				parallel = append(parallel, name)
 			} else {
 				exclusive = append(exclusive, name)
@@ -641,7 +679,14 @@ func (r *runner) run(ctx context.Context, o options) int {
 		}
 		return r.runShard(ctx, tasks[0], o.jobs, o.cache, o.report)
 	}
-	return runTasks(ctx, tasks, o.jobs, func(t task) int { return r.runTask(ctx, t, o.cache, o.report) })
+	return runTasks(ctx, tasks, o.jobs, func(t task) int {
+		// The outer pool owns concurrency. Split each workflow shard into its
+		// race and serial-codec phases without multiplying that process budget.
+		if t.Package == workflowPackage {
+			return r.runShard(ctx, t, 1, o.cache, o.report)
+		}
+		return r.runTask(ctx, t, o.cache, o.report)
+	})
 }
 
 func runTasks(ctx context.Context, tasks []task, jobs int, run func(task) int) int {

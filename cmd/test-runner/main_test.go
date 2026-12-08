@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -524,82 +525,213 @@ func TestShardBatchesRunConcurrentlyAndRetainOneCompleteReport(t *testing.T) {
 }
 
 func TestWorkflowFixturesFinishBeforeParallelDecoderProcesses(t *testing.T) {
-	for _, failure := range []bool{false, true} {
-		t.Run(fmt.Sprintf("failure=%v", failure), func(t *testing.T) {
-			r := fixtureRunner(t)
-			var output bytes.Buffer
-			r.stdout = &lockedWriter{writer: &output}
-			selected := task{workflowPackage, []string{"TestFixture", "TestCheckpointDecoderDifferentialA", "TestCheckpointDecoderDifferentialB", "TestCheckpointDecoderDifferentialC", "TestCheckpointDecoderDifferentialD"}}
-			started := make(chan struct{}, 4)
-			release := make(chan struct{})
-			var mu sync.Mutex
-			exclusiveDone := false
-			r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
-				pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
-				if pattern.MatchString("TestFixture") {
-					for _, name := range selected.Tests[1:] {
-						if pattern.MatchString(name) {
-							t.Error("deadline-bound fixture shares a decoder batch")
+	for _, jobs := range []int{1, 4} {
+		for _, failure := range []bool{false, true} {
+			t.Run(fmt.Sprintf("jobs=%d/failure=%v", jobs, failure), func(t *testing.T) {
+				r := fixtureRunner(t)
+				var output bytes.Buffer
+				r.stdout = &lockedWriter{writer: &output}
+				selected := task{workflowPackage, []string{"TestFixture", "TestCheckpointDecoderDifferentialV1Repeated64Part0", "TestCheckpointDecoderDifferentialV1Repeated64Part1", "TestCheckpointDecoderDifferentialV1Repeated64Part2", "TestRunMarkerCarryCheckpoint10dd"}}
+				started := make(chan struct{}, 4)
+				release := make(chan struct{})
+				var mu sync.Mutex
+				exclusiveDone := false
+				r.execute = func(ctx context.Context, args, env []string, out io.Writer) int {
+					pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
+					if slices.Contains(args, "-race") != pattern.MatchString("TestFixture") {
+						t.Error("fixture race coverage or serial codec mode changed", args)
+					}
+					if pattern.MatchString("TestFixture") {
+						for _, name := range selected.Tests[1:] {
+							if pattern.MatchString(name) {
+								t.Error("deadline-bound fixture shares a decoder batch")
+							}
 						}
+						mu.Lock()
+						exclusiveDone = true
+						mu.Unlock()
+						action, code := "pass", 0
+						if failure {
+							action, code = "fail", 7
+						}
+						fmt.Fprintf(out, "{\"Action\":%q,\"Test\":\"TestFixture\",\"Elapsed\":1}\n", action)
+						return code
 					}
 					mu.Lock()
-					exclusiveDone = true
+					if !exclusiveDone {
+						t.Error("decoder process overlaps the exclusive fixture phase")
+					}
 					mu.Unlock()
-					action, code := "pass", 0
-					if failure {
-						action, code = "fail", 7
+					started <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return 1
 					}
-					fmt.Fprintf(out, "{\"Action\":%q,\"Test\":\"TestFixture\",\"Elapsed\":1}\n", action)
-					return code
+					for _, name := range selected.Tests[1:] {
+						if pattern.MatchString(name) {
+							fmt.Fprintf(out, "{\"Action\":\"pass\",\"Test\":%q,\"Elapsed\":1}\n", name)
+						}
+					}
+					return 0
 				}
-				mu.Lock()
-				if !exclusiveDone {
-					t.Error("decoder process overlaps the exclusive fixture phase")
-				}
-				mu.Unlock()
-				started <- struct{}{}
-				select {
-				case <-release:
-				case <-ctx.Done():
-					return 1
-				}
-				for _, name := range selected.Tests[1:] {
-					if pattern.MatchString(name) {
-						fmt.Fprintf(out, "{\"Action\":\"pass\",\"Test\":%q,\"Elapsed\":1}\n", name)
+				path := filepath.Join(t.TempDir(), "shard.json")
+				done := make(chan int, 1)
+				go func() { done <- r.runShard(t.Context(), selected, jobs, false, path) }()
+				for range jobs {
+					select {
+					case <-started:
+					case <-time.After(5 * time.Second):
+						close(release)
+						t.Fatal("decoder processes did not start concurrently after fixtures")
 					}
 				}
-				return 0
-			}
-			path := filepath.Join(t.TempDir(), "shard.json")
-			done := make(chan int, 1)
-			go func() { done <- r.runShard(t.Context(), selected, 4, false, path) }()
-			for range 4 {
-				select {
-				case <-started:
-				case <-time.After(5 * time.Second):
-					close(release)
-					t.Fatal("decoder processes did not start concurrently after fixtures")
+				close(release)
+				want := 0
+				if failure {
+					want = 7
 				}
-			}
-			close(release)
-			want := 0
-			if failure {
-				want = 7
-			}
-			if code := <-done; code != want {
-				t.Fatalf("status %d, want %d", code, want)
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var report timingReport
-			if err := json.Unmarshal(data, &report); err != nil {
-				t.Fatal(err)
-			}
-			if report.Returncode != want || len(report.Results) != len(selected.Tests) {
-				t.Fatalf("lost a phase's results or failure: %+v", report)
-			}
+				if code := <-done; code != want {
+					t.Fatalf("status %d, want %d", code, want)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var report timingReport
+				if err := json.Unmarshal(data, &report); err != nil {
+					t.Fatal(err)
+				}
+				if report.Returncode != want || len(report.Results) != len(selected.Tests) {
+					t.Fatalf("lost a phase's results or failure: %+v", report)
+				}
+				for _, name := range selected.Tests {
+					mode := "unit"
+					if name == "TestFixture" {
+						mode = "race"
+					}
+					if report.Results[name].Mode != mode {
+						t.Error("report lost actual instrumentation", name, report.Results[name])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestUnknownMixedAndWholePackageSelectionsRetainRace(t *testing.T) {
+	units := []string{"TestRunMarkerCarryCheckpoint10dd", "TestCheckpointDecoderDifferentialV1Small", "TestCheckpointDecoderDifferentialV2Small", "TestCheckpointDecoderDifferentialV2Repeated64", "TestCheckpointDecoderDifferentialV2Repeated64Output256KiB"}
+	for i := range 8 {
+		units = append(units, fmt.Sprintf("TestCheckpointDecoderDifferentialV1Repeated64Part%d", i), fmt.Sprintf("TestCheckpointDecoderDifferentialV1Repeated64Output256KiBPart%d", i))
+	}
+	r := fixtureRunner(t)
+	r.testExec = "fixture-wrapper argument"
+	for _, names := range [][]string{units, units[:1]} {
+		args := r.testArgs(task{workflowPackage, names}, false)
+		if slices.Contains(args, "-race") || !slices.Contains(args, "-race=false") || !slices.Contains(args, "-count=1") || !slices.Contains(args, r.testExec) || !slices.Contains(args, "120m") {
+			t.Fatal("serial unit batch lost fresh execution, wrapper or deadline", args)
+		}
+	}
+	for _, selected := range []task{
+		{workflowPackage, nil},
+		{workflowPackage, []string{"TestSnapshotDispatchOwnershipAndConcurrent"}},
+		{workflowPackage, []string{"TestCheckpointDecoderDifferentialV1Small", "TestFixture"}},
+		{workflowPackage, []string{"TestCheckpointDecoderDifferentialFuture"}},
+		{workflowPackage, []string{"TestRunMarkerCarryCheckpoint10ddExtra"}},
+		{workflowPackage, []string{"TestCheckpointDecoderDifferentialV1Repeated64Part8"}},
+		{workflowPackage, []string{"TestCheckpointDecoderDifferentialV1SmallExtra"}},
+		{prfixPackage, units[:1]},
+	} {
+		if args := r.testArgs(selected, false); !slices.Contains(args, "-race") {
+			t.Fatal("selection unexpectedly lost race coverage", selected, args)
+		}
+	}
+}
+
+func TestSuiteAndAllEntrypointsSplitCodecUnitsWithinGlobalBudget(t *testing.T) {
+	for _, entry := range [][]string{{"--suite", "core", "--workflow-shards", "2", "--clirunner-shards", "1"}, {"--package", workflowPackage, "--all", "--shards", "2"}} {
+		t.Run(strings.Join(entry, " "), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := fixtureRunner(t)
+				names := []string{"TestRunMarkerCarryCheckpoint10dd"}
+				for i := range 8 {
+					names = append(names, fmt.Sprintf("TestCheckpointDecoderDifferentialV1Repeated64Part%d", i))
+				}
+				var mu sync.Mutex
+				active, maximum, fixtures, unitBatches := 0, 0, 0, 0
+				seen := map[string]int{}
+				release := make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				r.execute = func(_ context.Context, args, env []string, out io.Writer) int {
+					if slices.Equal(args, []string{"list", "./..."}) {
+						fmt.Fprintln(out, "example/other\nexample/another")
+						return 0
+					}
+					if slices.Contains(args, "-list") {
+						fmt.Fprintln(out, "TestFixture\n"+strings.Join(names, "\n"))
+						return 0
+					}
+					mu.Lock()
+					active++
+					maximum = max(maximum, active)
+					mu.Unlock()
+					defer func() { mu.Lock(); active--; mu.Unlock() }()
+					if !slices.Contains(args, workflowPackage) {
+						if !slices.Contains(args, "-race") {
+							t.Error("supporting package lost race coverage", args)
+						}
+						return 0
+					}
+					pattern := regexp.MustCompile(args[slices.Index(args, "-run")+1])
+					if pattern.MatchString("TestFixture") {
+						if !slices.Contains(args, "-race") {
+							t.Error("fixture lost race coverage", args)
+						}
+						for _, name := range names {
+							if pattern.MatchString(name) {
+								t.Error("mixed fixture and unit batch", args)
+							}
+						}
+						mu.Lock()
+						fixtures++
+						mu.Unlock()
+						return 0
+					}
+					if slices.Contains(args, "-race") {
+						t.Error("serial unit phase kept race instrumentation", args)
+					}
+					mu.Lock()
+					unitBatches++
+					for _, name := range names {
+						if pattern.MatchString(name) {
+							seen[name]++
+						}
+					}
+					mu.Unlock()
+					<-release
+					return 7
+				}
+				o, err := parseOptions(append(slices.Clone(entry), "--jobs", "2"), io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan int, 1)
+				go func() { done <- r.run(t.Context(), o) }()
+				synctest.Wait()
+				if active != 2 || maximum != 2 || fixtures != 1 || unitBatches != 2 {
+					t.Fatalf("active=%d maximum=%d fixture batches=%d unit batches=%d", active, maximum, fixtures, unitBatches)
+				}
+				for _, name := range names {
+					if seen[name] != 1 {
+						t.Errorf("test %s ran %d times", name, seen[name])
+					}
+				}
+				unblock()
+				if code := <-done; code != 7 {
+					t.Fatal("unit failure lost", code)
+				}
+			})
 		})
 	}
 }
