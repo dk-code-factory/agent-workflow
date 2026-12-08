@@ -5,7 +5,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 )
+
+// These positive SCRIPTED fixtures include several durable workflow rounds.
+// Allocate their race-test budget once, before admission; resume and every
+// observation must retain this exact original end. Expiry injuries continue
+// to use the separate original 15-second fixture.
+func selectedContinuationPositiveEnd(t *testing.T, ctx context.Context) (context.Context, context.CancelFunc, *CallerDeadline) {
+	t.Helper()
+	tick, err := helperMonotonicNS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := CaptureCallerDeadline(tick + int64(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel, err := WithOriginalCallerDeadline(ctx, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bounded, cancel, end
+}
 
 type selectedContinuationCut struct {
 	*selectedContinuationBoundary
@@ -59,7 +81,7 @@ func TestSelectedNativeContinuationOriginalClosedResume(t *testing.T) {
 			})
 			cut := &selectedContinuationCut{selectedContinuationBoundary: e.Boundary.(*selectedContinuationBoundary)}
 			e.Boundary = cut
-			ctx, cancel, end := continuationOriginalEnd(t, t.Context())
+			ctx, cancel, end := selectedContinuationPositiveEnd(t, t.Context())
 			defer cancel()
 			req.callerDeadline = end
 			run, err := e.Run(ctx, req)
@@ -112,7 +134,7 @@ func TestSelectedNativeContinuationOriginalClosedResume(t *testing.T) {
 func TestSelectedNativeContinuationAcceptedExhaustedIsObservationOnly(t *testing.T) {
 	accepted := 0
 	var agent, root string
-	e, _, _, req := selectedContinuationFixture(t, "codex-app-server@0.173.0/local-skill-no-delegation-v1", func(ctx context.Context, s *taskStateService, ac ActionContext) error {
+	e, store, _, req := selectedContinuationFixture(t, "codex-app-server@0.173.0/local-skill-no-delegation-v1", func(ctx context.Context, s *taskStateService, ac ActionContext) error {
 		if ac.JobID == "accept" && accepted == 2 {
 			worker, err := s.executor.Workers.Get(ctx, root, agent)
 			if err != nil || worker.Remaining != 0 {
@@ -139,12 +161,16 @@ func TestSelectedNativeContinuationAcceptedExhaustedIsObservationOnly(t *testing
 		}
 		return nil
 	}, 4)
-	ctx, cancel, end := continuationOriginalEnd(t, t.Context())
+	ctx, cancel, end := selectedContinuationPositiveEnd(t, t.Context())
 	defer cancel()
 	req.callerDeadline = end
 	run, err := e.Run(ctx, req)
 	if err != nil || run == nil || run.Status != RunStatusSucceeded || accepted != 3 {
 		t.Fatal(run, err, accepted)
+	}
+	_, snapshot, err := store.Load(ctx, run.ID)
+	if err != nil || snapshot.CallerDeadline == nil || *snapshot.CallerDeadline != *end {
+		t.Fatal("exhausted selected end renewed", snapshot, err)
 	}
 	worker, err := e.Workers.Get(ctx, run.ID, agent)
 	if err != nil || worker.Remaining != 0 || worker.Status != "closed" {

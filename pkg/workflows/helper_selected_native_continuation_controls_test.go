@@ -68,7 +68,8 @@ func TestSelectedNativeContinuationLaterRequiredChildUsage(t *testing.T) {
 		_, err := selectedContinuationRPC(ctx, s, ac)
 		return err
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	// Initial SCRIPTED race-fixture budget only; never renewed after admission.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	run, err := e.Run(ctx, req)
 	if err != nil || run == nil || run.Status != RunStatusSucceeded || !checked {
