@@ -178,15 +178,30 @@ jobs:
   workflow-validation:
     name: Workflow validation
     runs-on: ubuntu-24.04
+    env:
+      ACTIONLINT_VERSION: v1.7.12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore pinned workflow validator
+        id: actionlint
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/actionlint-bin
+          key: actionlint-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ACTIONLINT_VERSION }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.actionlint.outputs.cache-hit != 'true'
         with:
           go-version-file: go.mod
           cache: false
-      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=
+      - name: Build pinned workflow validator on cache miss
+        if: steps.actionlint.outputs.cache-hit != 'true'
+        env:
+          GOBIN: ${{ runner.temp }}/actionlint-bin
+        run: go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
+      - name: Validate all workflows
+        run: '"$RUNNER_TEMP/actionlint-bin/actionlint" -shellcheck='
   workflow-ui:
     name: Workflow UI Chromium
     runs-on: ubuntu-24.04
