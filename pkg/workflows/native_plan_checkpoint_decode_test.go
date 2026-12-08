@@ -68,11 +68,21 @@ func appendCheckpointField(raw []byte, field string) []byte {
 
 func compareCheckpointDecoders(t *testing.T, c checkpointDecoderCase, inspect bool) {
 	t.Helper()
+	compareCheckpointDecoderResults(t, c, inspect)
+	comparePublicSnapshotDecoders(t, c.snapshot)
+}
+
+func compareCheckpointDecoderResults(t *testing.T, c checkpointDecoderCase, inspect bool) {
+	t.Helper()
 	oldRun, oldSnap, oldErr := originalCheckpointDecode295(c.record, c.snapshot, c.generation, c.owner, inspect)
 	run, snap, err := decodeNativePlanCheckpoint(c.record, c.snapshot, c.generation, c.owner, inspect)
 	if !reflect.DeepEqual(oldErr, err) || !reflect.DeepEqual(oldRun, run) || !reflect.DeepEqual(oldSnap, snap) {
 		t.Fatalf("checkpoint behavior changed: old error %#v; new error %#v; run equal %v; snapshot equal %v", oldErr, err, reflect.DeepEqual(oldRun, run), reflect.DeepEqual(oldSnap, snap))
 	}
+}
+
+func comparePublicSnapshotDecoders(t *testing.T, raw []byte) {
+	t.Helper()
 	// Public Snapshot decoding must also preserve partial values on failures and
 	// merge/reset behavior on reused receivers, independently of checkpoint use.
 	for _, seed := range []Snapshot{{}, {Version: 91, Metadata: map[string]any{"retained": "value"}}} {
@@ -81,8 +91,8 @@ func compareCheckpointDecoders(t *testing.T, c checkpointDecoderCase, inspect bo
 		if seed.Metadata != nil {
 			current.Metadata = map[string]any{"retained": "value"}
 		}
-		oldErr = decodeJSONWithNumbers(c.snapshot, &old)
-		err = decodeJSONWithNumbers(c.snapshot, &current)
+		oldErr := decodeJSONWithNumbers(raw, &old)
+		err := decodeJSONWithNumbers(raw, &current)
 		if !reflect.DeepEqual(oldErr, err) || !reflect.DeepEqual(Snapshot(old), current) {
 			t.Fatalf("public snapshot behavior changed: old error %#v; new error %#v", oldErr, err)
 		}
@@ -174,6 +184,15 @@ func TestCheckpointDecoderDifferentialV2Repeated64Output256KiB(t *testing.T) {
 func testCheckpointDecoderDifferential(t *testing.T, version int, shape string, part, parts int) {
 	t.Helper()
 	c := checkpointDecoderFixture(t, version, shape)
+	// Outputs belong to the run record. Prove this shape has exactly the same
+	// snapshot as repeated64 before leaving its public-only checks to that shape.
+	publicSnapshot := shape != "repeated64_output256KiB"
+	if !publicSnapshot {
+		plain := checkpointDecoderFixture(t, version, "repeated64")
+		if !bytes.Equal(c.snapshot, plain.snapshot) {
+			t.Fatal("large-output fixture changed the public snapshot input")
+		}
+	}
 	t.Run(c.name, func(t *testing.T) {
 		for index, variant := range []string{"valid", "snapshot-unknown", "snapshot-duplicate", "snapshot-escaped-duplicate", "snapshot-case-alias", "snapshot-trailing-space", "snapshot-leading-space", "snapshot-second-value", "snapshot-malformed", "snapshot-null", "snapshot-array", "snapshot-version-string", "snapshot-version-null", "snapshot-version-1-last", "snapshot-version-2-last", "snapshot-null-definitions", "snapshot-unknown-nested", "snapshot-nested-duplicate", "snapshot-deep-128", "snapshot-deep-129", "record-unknown", "record-duplicate", "record-case-alias", "record-owner-null", "record-owner-missing", "record-malformed", "record-second-value", "record-unsupported-version", "generation", "owner", "origin", "disabled", "record-and-snapshot-malformed", "record-strict-and-snapshot-malformed"} {
 			if index%parts != part {
@@ -260,7 +279,13 @@ func testCheckpointDecoderDifferential(t *testing.T, version int, shape string, 
 					v.record = appendCheckpointField(v.record, `"unrecognized":true`)
 					v.snapshot = []byte(`{"version":`)
 				}
-				compareCheckpointDecoders(t, v, inspect)
+				compareCheckpointDecoderResults(t, v, inspect)
+				// Record, generation, owner and inspection changes are still checked
+				// above. The public decoder sees only snapshot bytes: the valid
+				// variant covers unchanged input, with both fresh receiver seeds.
+				if publicSnapshot && (variant == "valid" || !bytes.Equal(v.snapshot, c.snapshot)) {
+					comparePublicSnapshotDecoders(t, v.snapshot)
+				}
 				if variant == "snapshot-unknown" || variant == "snapshot-case-alias" || variant == "snapshot-trailing-space" || variant == "record-unknown" || variant == "record-duplicate" || variant == "generation" || variant == "owner" || variant == "disabled" {
 					_, _, err := decodeNativePlanCheckpoint(v.record, v.snapshot, v.generation, v.owner, inspect)
 					bound := strings.HasPrefix(c.name, "v2_")
