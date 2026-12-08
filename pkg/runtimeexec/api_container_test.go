@@ -143,6 +143,7 @@ type apiJournal struct {
 	mu          sync.Mutex
 	records     []Record
 	failCreated bool
+	update      func(context.Context, Record) error
 }
 
 func (j *apiJournal) AdmitInvocation(_ context.Context, r Record) error {
@@ -151,10 +152,15 @@ func (j *apiJournal) AdmitInvocation(_ context.Context, r Record) error {
 	j.records = append(j.records, r)
 	return nil
 }
-func (j *apiJournal) UpdateInvocation(_ context.Context, r Record) error {
+func (j *apiJournal) UpdateInvocation(ctx context.Context, r Record) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.records = append(j.records, r)
+	if j.update != nil {
+		if err := j.update(ctx, r); err != nil {
+			return err
+		}
+	}
 	if j.failCreated && r.State == "created" {
 		return errors.New("lost journal commit")
 	}
@@ -165,9 +171,32 @@ func TestAPILaunchJournalsIntentAndIDBeforeWorkloadAndCleansFailures(t *testing.
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("host guardian platform")
 	}
-	for _, failure := range []string{"", "create-response", "created-commit"} {
+	for _, failure := range []string{"", "create-response", "created-commit", "missing-root", "intent-commit", "canceled-intent", "cleanup-commit"} {
 		t.Run(failure, func(t *testing.T) {
 			journal := &apiJournal{failCreated: failure == "created-commit"}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			intentErr, cleanupErr := errors.New("lost intent commit"), errors.New("lost cleanup commit")
+			journal.update = func(ctx context.Context, record Record) error {
+				if record.State == "intent" {
+					switch failure {
+					case "intent-commit":
+						return intentErr
+					case "canceled-intent":
+						cancel()
+						return ctx.Err()
+					}
+				}
+				if record.State == "cleaned" {
+					if err := ctx.Err(); err != nil {
+						t.Errorf("cleanup inherited canceled context: %v", err)
+					}
+					if failure == "cleanup-commit" {
+						return cleanupErr
+					}
+				}
+				return nil
+			}
 			var mu sync.Mutex
 			var object *containerapi.Object
 			var started bool
@@ -237,8 +266,11 @@ func TestAPILaunchJournalsIntentAndIDBeforeWorkloadAndCleansFailures(t *testing.
 			if err = os.MkdirAll(filepath.Join(state, "home"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			ctx := WithBinding(t.Context(), Binding{Journal: journal, Dir: state, RunID: "run", Generation: 1, Owner: "owner", LogicalID: "step"})
+			ctx = WithBinding(ctx, Binding{Journal: journal, Dir: state, RunID: "run", Generation: 1, Owner: "owner", LogicalID: "step"})
 			o := LaunchOptions{Policy: Policy{Mode: "container", Image: "fixture"}, Selection: containerapi.Selection{Transport: containerapi.DockerSDK, Endpoint: "unix://" + socket, Identity: "fixture-daemon"}, Image: containerapi.Image{ID: "sha256:" + strings.Repeat("a", 64), OS: "linux", Architecture: "amd64"}, Guardian: fixtureGuardian(t, "amd64"), Workspace: dir, State: state, Root: dir, Command: []string{"echo", "ready"}}
+			if failure == "missing-root" || failure == "cleanup-commit" {
+				o.Root = filepath.Join(dir, "missing")
+			}
 			session, err := LaunchContainer(ctx, o)
 			if failure == "" {
 				if err != nil {
@@ -252,6 +284,20 @@ func TestAPILaunchJournalsIntentAndIDBeforeWorkloadAndCleansFailures(t *testing.
 				}
 			} else if err == nil {
 				t.Fatal("failure accepted")
+			}
+			switch failure {
+			case "intent-commit":
+				if !errors.Is(err, intentErr) {
+					t.Fatal("lost intent failure", err)
+				}
+			case "canceled-intent":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal("lost cancellation", err)
+				}
+			case "missing-root", "cleanup-commit":
+				if !errors.Is(err, os.ErrNotExist) || failure == "cleanup-commit" && !errors.Is(err, cleanupErr) {
+					t.Fatal("lost preparation or cleanup failure", err)
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
