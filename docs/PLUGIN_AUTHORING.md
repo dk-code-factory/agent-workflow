@@ -1465,3 +1465,42 @@ the same original worker by the existing reopen path. The provider session,
 original message, turn allowance, remaining turns and caller end are preserved. The helper's independent idle-session read and the eventual
 native dispatch checks still run afterward. This lifecycle has deterministic
 interpreter coverage; it does not qualify live providers or a packaged workflow.
+
+Authenticated selected continuation observation
+----------------------------------------------
+
+`get_current_selected_native_continuation_v1` accepts exactly
+`{"operation":"get_current_selected_native_continuation_v1"}`. The ordinary
+operation above continues to refuse selected workers. This separate operation
+uses the same captured parent repeat and original worker. It accepts the actual
+`check_prepare` helper, or the corresponding captured `native_accept` helper
+whose declared results bind the current native step. Callers cannot select a
+worker, message, source, round or observation mode.
+
+The response has `version: 1`, `kind: helper-selected-native-continuation-v1`
+and `execution_authority: none`. Its `continuation` member retains the ordinary
+continuation schema and complete ordered message history. Before preparation,
+the history ends before the current turn and the worker must be idle with at
+least one remaining turn. At acceptance, the history includes the completed
+current turn; a safe idle or closed worker with zero remaining turns can be
+observed. This grants no further turn or reopening authority.
+
+The additional `skill`, `evidence`, `children`, `native_policy` and `uncertainty`
+members authenticate the original selected session. Every committed dispatch
+must retain the same selected skill, binding, occurrence, resources, arguments,
+tools and child contract. `evidence.basis` is `original-selected-session`: its
+ledger is the current cumulative ledger of that original session, while its
+message identity remains the original first message. Later valid observations
+may extend the ledger. Original child permits and terminal proofs remain bound
+to their original invocation; continuation does not create another child
+allowance or invent another consumption event. Each parent turn must still
+settle its own required usage accounting. Missing counters stay unknown.
+
+Both fresh family/source/policy proofs and the final ownership/admission/frame
+fence also cover the selected occurrence and child rows. Active, uncertain,
+incomplete, foreign or changed evidence is refused under the same journal and
+response bounds. Returned evidence is detached from internal state. During
+resumed execution, the existing source-derived preparation can reopen a safe
+closed selected session only with this complete selected proof, historical
+messages and the same original caller end. All existing pending-mailbox,
+invocation, tool, ownership and remaining-turn guards still apply.

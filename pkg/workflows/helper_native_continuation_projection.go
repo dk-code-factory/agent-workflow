@@ -12,8 +12,9 @@ func (s *taskStateService) projectNativeContinuation(ctx context.Context, view *
 	return s.projectNativeContinuationStatus(ctx, view, selection, frame, "idle")
 }
 
-// The lifecycle preparation may validate a closed original session. Public reads
-// always use projectNativeContinuation above and still require an idle worker.
+// Lifecycle preparation may validate a closed original session. Ordinary public
+// reads use projectNativeContinuation and require idle; the fixed selected
+// accepted observation may also describe a safely closed original worker.
 func (s *taskStateService) projectNativeContinuationStatus(ctx context.Context, view *helperNativeContinuationView, selection *nativeContinuationSelection, frame nativeContinuationFrame, status string) (*HelperNativeContinuationEvidence, error) {
 	stage := "helper"
 	fail := func() (*HelperNativeContinuationEvidence, error) {
@@ -41,7 +42,11 @@ func (s *taskStateService) projectNativeContinuationStatus(ctx context.Context, 
 		return nil, err
 	}
 	hs := snap.Definitions[run.WorkflowRef].Jobs[selection.helper.JobID].Steps[0]
-	expectedInput, err := renderMap(hs.Input, expressionContext{Inputs: selection.inputs})
+	helperContext := expressionContext{Inputs: selection.inputs}
+	if selection.selected {
+		helperContext.Needs = run.Jobs
+	}
+	expectedInput, err := renderMap(hs.Input, helperContext)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +57,7 @@ func (s *taskStateService) projectNativeContinuationStatus(ctx context.Context, 
 	var worker Worker
 	stage = "worker"
 	row = frame["worker"][0]
-	if decodeJSONWithNumbers(row.Raw, &worker) != nil || row.Key != worker.ID || row.Meta != continuationMeta(worker.RunID, worker.ParentID, worker.Role, worker.Status) || worker.ID != selection.inputs["agent"] || worker.RunID != view.current.RootRunID || worker.Role != s.executor.nativeRole() || worker.Status != status || worker.Error != "" || worker.TaskTurns < 1 || worker.Remaining < 1 || worker.Remaining > worker.TaskTurns || worker.Definition == nil || worker.Definition.Bytes == "" || worker.SessionID == "" || worker.Skill != nil || worker.SkillEvidence != nil || worker.SkillTurnUncertain || worker.SkillActiveMessageID != "" || len(worker.SkillChildPermits) != 0 || worker.FailureAcknowledgement != nil || worker.FailureClass != "" {
+	if decodeJSONWithNumbers(row.Raw, &worker) != nil || row.Key != worker.ID || row.Meta != continuationMeta(worker.RunID, worker.ParentID, worker.Role, worker.Status) || worker.ID != selection.inputs["agent"] || worker.RunID != view.current.RootRunID || worker.Role != s.executor.nativeRole() || (!selection.selected && worker.Status != status || selection.selected && (worker.Status != status && !(selection.accepted && worker.Status == "closed"))) || worker.Error != "" || worker.TaskTurns < 1 || (worker.Remaining < 1 && !(selection.selected && selection.accepted && worker.Remaining == 0)) || worker.Remaining > worker.TaskTurns || worker.Definition == nil || worker.Definition.Bytes == "" || worker.SessionID == "" || (!selection.selected && (worker.Skill != nil || worker.SkillEvidence != nil)) || selection.selected && (worker.Skill == nil || worker.SkillEvidence == nil) || worker.SkillTurnUncertain || worker.SkillActiveMessageID != "" || (!selection.selected && len(worker.SkillChildPermits) != 0) || worker.FailureAcknowledgement != nil || worker.FailureClass != "" {
 		return fail()
 	}
 	if len(frame["messages"]) != len(selection.history) {
@@ -68,10 +73,10 @@ func (s *taskStateService) projectNativeContinuationStatus(ctx context.Context, 
 	if model == "" {
 		model = worker.Definition.Model
 	}
-	if model != worker.Definition.Model {
+	if !selection.selected && model != worker.Definition.Model || selection.selected && (worker.Skill == nil || model != worker.Skill.Model) {
 		return fail()
 	}
-	if original.Reference != worker.ID || original.Input.Skill != nil || original.Input.Definition == nil || NativeTaskDefinitionIdentity(original.Input.Definition) != NativeTaskDefinitionIdentity(worker.Definition) || NativeTaskDefinitionIdentity(original.Input.Definition) != NativeTaskDefinitionIdentity(selection.definition) || original.Input.Workspace != worker.TaskWorkspace || !helperNativeLiteral(model, 512, false) || original.Input.Turns != worker.TaskTurns || original.Input.Output == nil || original.Input.Output.RepairAttempts != 0 {
+	if original.Reference != worker.ID || (!selection.selected && original.Input.Skill != nil || selection.selected && actionHash(original.Input.Skill) != actionHash(worker.Skill)) || original.Input.Definition == nil || NativeTaskDefinitionIdentity(original.Input.Definition) != NativeTaskDefinitionIdentity(worker.Definition) || NativeTaskDefinitionIdentity(original.Input.Definition) != NativeTaskDefinitionIdentity(selection.definition) || original.Input.Workspace != worker.TaskWorkspace || !helperNativeLiteral(model, 512, false) || original.Input.Turns != worker.TaskTurns || original.Input.Output == nil || original.Input.Output.RepairAttempts != 0 {
 		return fail()
 	}
 	if err = validateNativeTaskEffort(worker.Definition); err != nil {
@@ -122,7 +127,7 @@ func (s *taskStateService) projectNativeContinuationStatus(ctx context.Context, 
 			return nil, err
 		}
 		var message WorkerMessage
-		if decodeJSONWithNumbers(row.Raw, &message) != nil || row.Key != message.ID || row.Meta != continuationMeta(message.WorkerID, message.RequestID, message.Sequence, message.Status) || message.Sequence != index+1 || message.Generation < 1 || message.Status != RunStatusSucceeded || message.Result.Status != RunStatusSucceeded || message.WorkerID != worker.ID || message.Result.SessionID != worker.SessionID || message.RepairOnly || message.UnsafeFailureClass != "" || message.FailureClass != "" || message.FailureAcknowledgement != nil || message.Error != "" || message.Model != model || message.RequestID != selected.AgentTask.Operation || selected.AgentTask.Reference != worker.ID || selected.AgentTask.Input.Skill != nil || NativeTaskDefinitionIdentity(selected.AgentTask.Input.Definition) != out.DefinitionIdentity || selected.AgentTask.Input.Workspace != worker.TaskWorkspace || selected.AgentTask.Input.Model != original.Input.Model || selected.AgentTask.Input.Turns != worker.TaskTurns || actionHash(selected.AgentTask.Input.Output) != actionHash(contract) {
+		if decodeJSONWithNumbers(row.Raw, &message) != nil || row.Key != message.ID || row.Meta != continuationMeta(message.WorkerID, message.RequestID, message.Sequence, message.Status) || message.Sequence != index+1 || message.Generation < 1 || message.Status != RunStatusSucceeded || message.Result.Status != RunStatusSucceeded || message.WorkerID != worker.ID || message.Result.SessionID != worker.SessionID || message.RepairOnly || message.UnsafeFailureClass != "" || message.FailureClass != "" || message.FailureAcknowledgement != nil || message.Error != "" || message.Model != model || message.RequestID != selected.AgentTask.Operation || selected.AgentTask.Reference != worker.ID || (!selection.selected && selected.AgentTask.Input.Skill != nil || selection.selected && actionHash(selected.AgentTask.Input.Skill) != actionHash(worker.Skill)) || NativeTaskDefinitionIdentity(selected.AgentTask.Input.Definition) != out.DefinitionIdentity || selected.AgentTask.Input.Workspace != worker.TaskWorkspace || selected.AgentTask.Input.Model != original.Input.Model || selected.AgentTask.Input.Turns != worker.TaskTurns || actionHash(selected.AgentTask.Input.Output) != actionHash(contract) {
 			return fail()
 		}
 		if !helperNativeLiteral(message.ID, 256, false) || !helperNativeLiteral(message.TaskAttemptID, 256, false) || !helperNativeLiteral(message.Result.SessionID, 256, false) || len(message.RequestID) != 64 || !hexID(message.RequestID) {

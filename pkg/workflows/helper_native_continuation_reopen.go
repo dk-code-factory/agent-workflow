@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-// Only the captured check_prepare consumer of an ordinary native continuation
+// Only the captured check_prepare consumer of an original native continuation
 // can prepare a closed original session. This is not a public observation or a
 // blanket resume of workers: it runs after this helper's durable admission and
 // before either the real physical boundary or its configured test boundary.
@@ -68,9 +68,35 @@ func (e *Executor) prepareClosedNativeContinuation(ctx context.Context, step Ste
 	if err != nil {
 		return err
 	}
-	evidence, err := s.projectNativeContinuationStatus(ctx, entry, selection, frame, "closed")
-	if err != nil {
-		return err
+	var evidence *HelperNativeContinuationEvidence
+	var observed Worker
+	if len(frame["worker"]) == 1 && decodeJSONWithNumbers(frame["worker"][0].Raw, &observed) == nil && observed.Skill != nil {
+		selectedEntry, engineRaw, readErr := s.selectedNativeDependencyView(ctx, invocation)
+		if readErr != nil {
+			return readErr
+		}
+		if *entry.current != *selectedEntry.current || entry.capture.Identity() != selectedEntry.capture.Identity() {
+			return fmt.Errorf("selected continuation owner or source changed")
+		}
+		entry = selectedEntry
+		selection, err = selectNativeContinuationKind(ctx, entry, true)
+		if err != nil {
+			return err
+		}
+		frame, err = s.selectedNativeContinuationFrame(ctx, entry, selection)
+		if err != nil {
+			return err
+		}
+		selected, projectErr := s.projectSelectedNativeContinuation(ctx, entry, selection, frame, engineRaw, "closed")
+		if projectErr != nil {
+			return projectErr
+		}
+		evidence = selected.Continuation
+	} else {
+		evidence, err = s.projectNativeContinuationStatus(ctx, entry, selection, frame, "closed")
+		if err != nil {
+			return err
+		}
 	}
 	var helper ActionAttempt
 	if decodeJSONWithNumbers(frame["helper"][0].Raw, &helper) != nil || helper.State != "admitted" || helper.Attempt.Status != RunStatusRunning || helper.Context != ac || helper.Context.Generation != entry.current.RuntimeOwner.Generation || evidence.Latest.Generation >= entry.current.RuntimeOwner.Generation {
@@ -98,6 +124,15 @@ func (e *Executor) prepareClosedNativeContinuation(ctx context.Context, step Ste
 
 // This final fence is used only inside the original worker reopen transaction.
 func (s *taskStateService) checkClosedNativeContinuation(ctx context.Context, tx *sql.Tx, entry, final *helperNativeContinuationView, selection *nativeContinuationSelection, frame nativeContinuationFrame, originalEnd *CallerDeadline) error {
+	if selection.selected {
+		if err := s.checkSelectedNativeContinuation(ctx, tx, entry, final, selection, frame); err != nil {
+			return err
+		}
+		if current := originalCallerDeadline(ctx); current == nil || *current != *originalEnd {
+			return fmt.Errorf("selected continuation caller deadline changed")
+		}
+		return ctx.Err()
+	}
 	if err := entry.family.checkRows(ctx, tx); err != nil {
 		return err
 	}
