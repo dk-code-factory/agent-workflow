@@ -987,7 +987,7 @@ workspace clones. It preserves caller files and refuses active/uncertain groups.
 Cleanup is refused while a controller owns the workspace.
 
 ```sh
-make test       # deterministic race tests, no model calls or credentials
+make test       # deterministic unit and race tests, no model calls or credentials
 make check      # vet and workflow validation
 make build
 agent-workflow bridge setup --directory bridge/claude
@@ -1008,6 +1008,12 @@ vet, workflow validation, release-tooling tests, binary builds, bridge
 syntax, and the pinned-SDK fake gateway. Chromium runs flow synchronization,
 types, unit tests, package and packed-consumer builds, and the complete browser
 project. `Required` rejects failed, cancelled, or skipped prerequisites.
+
+The twenty-one serial checkpoint compatibility tests run as ordinary unit
+tests within workflow shards. They retain every shape, mutation and assertion.
+Concurrent decoder/cache tests and complete engine scenarios retain race
+instrumentation. New test names default to race instrumentation. Timing reports
+identify each test's actual `unit` or `race` mode.
 
 Local `make test`, `make test-core` and `make test-support` use two isolated
 CLI runner processes by default. Set `CLIRUNNER_TEST_SHARDS=1` to use one;
