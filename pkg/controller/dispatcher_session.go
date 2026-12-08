@@ -386,6 +386,11 @@ func (s *Server) dispatcherSessionAPI(w http.ResponseWriter, r *http.Request) bo
 			}
 			defer cancel()
 			readContext = bounded
+			if operation == "/dispatcher/wait-workflow-status" {
+				if err = bindWorkflowWaitWriteDeadline(w, readContext); err != nil {
+					break
+				}
+			}
 		}
 		if operation == "/dispatcher/workflow-status" || operation == "/dispatcher/wait-workflow-status" || operation == "/dispatcher/read-workflow-result" {
 			expected, e := s.dispatcherWorkflowReadExpected(readContext, session)
