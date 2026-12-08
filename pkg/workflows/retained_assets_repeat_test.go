@@ -150,9 +150,11 @@ func TestAssetBundleRepeatCancellationDuringFreshVerification(t *testing.T) {
 	}
 	// Description checks at entry, source entry, and each source. Cancellation
 	// then becomes visible only when the existing physical tree is rechecked.
-	ctx := &assetRepeatCancelContext{Context: t.Context(), cancelAt: len(inputs) + 3}
-	if got, err := s.CaptureAssetBundle(ctx, b.OriginID, inputs); got != nil || !errors.Is(err, context.Canceled) {
-		t.Fatalf("accepted canceled fresh verification: %v, %v (%d)", got, err, ctx.calls)
+	for _, checkpoint := range []int{len(inputs) + 3, len(inputs) + 5} {
+		ctx := &assetRepeatCancelContext{Context: t.Context(), cancelAt: checkpoint}
+		if got, err := s.CaptureAssetBundle(ctx, b.OriginID, inputs); got != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("accepted canceled fresh verification: %v, %v (%d)", got, err, ctx.calls)
+		}
 	}
 	if err := s.VerifyAssetBundle(b); err != nil {
 		t.Fatalf("cancellation changed existing owned materialization: %v", err)
