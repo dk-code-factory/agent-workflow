@@ -55,6 +55,16 @@ func (r *podmanRuntime) output(ctx context.Context, args ...string) ([]byte, err
 	return out.Bytes(), nil
 }
 func (r *podmanRuntime) Identity(ctx context.Context) (string, error) {
+	if identity, used, err := r.probeIdentity(ctx); used || err != nil {
+		return identity, err
+	}
+	return r.infoIdentity(ctx)
+}
+
+// infoIdentity remains the original fallback for unsupported probe paths. The
+// identity contract consumes only hostname and opened-store graphRoot; full
+// info also obtains unrelated diagnostic/package inventory.
+func (r *podmanRuntime) infoIdentity(ctx context.Context) (string, error) {
 	b, err := r.output(ctx, "info", "--format", "{{json .}}")
 	if err != nil {
 		return "", err

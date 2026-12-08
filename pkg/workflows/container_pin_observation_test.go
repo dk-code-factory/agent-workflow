@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -173,7 +174,23 @@ else:raise SystemExit(125)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	all := pinObservationSix()
+	commands := [][]string{{"info", "--format", "{{json .}}"}, {"image", "inspect", "fixture:exact"}}
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		// This scripted CLI does not implement the private probe protocol. Its
+		// owned, joined refusal must fall back to the original fresh Info read.
+		commands = append([][]string{{"unshare", "--", "/proc/self/fd/0", "__podman_identity_probe_v1"}}, commands...)
+	}
+	var expected [][]string
 	for n := 1; n <= 2; n++ {
+		for repeat := 0; repeat < 2; repeat++ {
+			for _, command := range commands {
+				argv := append([]string(nil), command...)
+				if n == 2 && argv[0] == "image" {
+					argv[2] = "sha256:" + strings.Repeat("a", 64)
+				}
+				expected = append(expected, argv)
+			}
+		}
 		if err = e.pinContainers(ctx, all); err != nil {
 			t.Fatal(err)
 		}
@@ -182,10 +199,10 @@ else:raise SystemExit(125)
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		if len(lines) != 4*n {
-			t.Fatalf("scripted real CLI probes: %d, want%d", len(lines), 4*n)
+		if len(lines) != len(expected) {
+			t.Fatalf("scripted real CLI probes: %d, want%d", len(lines), len(expected))
 		}
-		for _, line := range lines {
+		for index, line := range lines {
 			var row struct {
 				Argv          []string `json:"argv"`
 				Configuration string   `json:"configuration"`
@@ -193,8 +210,24 @@ else:raise SystemExit(125)
 			if err = json.Unmarshal([]byte(line), &row); err != nil {
 				t.Fatal(err)
 			}
-			if row.Configuration != root || len(row.Argv) == 0 || (row.Argv[0] != "info" && row.Argv[0] != "image") {
+			if row.Configuration != root || !reflect.DeepEqual(row.Argv, expected[index]) {
 				t.Fatalf("unexpected process/effect/environment: %s", line)
+			}
+		}
+		for _, job := range all["workflows/main.yml"].Jobs {
+			p := job.Container.Implementation
+			if p == nil || p.Selection.Transport != "podman-cli-v1" || p.Selection.Executable != filepath.Join(root, "podman") {
+				t.Fatalf("retained scripted runtime selection differs: %+v", p)
+			}
+			var identity struct {
+				Host  struct{ Hostname string }
+				Store struct{ GraphRoot string }
+			}
+			if err = json.Unmarshal([]byte(p.Selection.Identity), &identity); err != nil || identity.Host.Hostname != "SCRIPTED-pin-only" || identity.Store.GraphRoot != root {
+				t.Fatalf("retained identity did not come from fresh Info: %q %v", p.Selection.Identity, err)
+			}
+			if !reflect.DeepEqual(p.Image, containerapi.Image{ID: "sha256:" + strings.Repeat("a", 64), OS: "linux", Architecture: "amd64", Cmd: []string{"true"}}) {
+				t.Fatalf("retained scripted image differs: %+v", p.Image)
 			}
 		}
 	}
