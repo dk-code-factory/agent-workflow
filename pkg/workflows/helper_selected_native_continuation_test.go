@@ -167,7 +167,10 @@ func TestSelectedNativeContinuationOriginalRepeatAndAccepted(t *testing.T) {
 				}
 				return nil
 			})
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			// Three continuation rounds reprove retained history on each read.
+			// Give this positive path room for race-instrumented fixture I/O;
+			// deadline-refusal scenarios keep their own short caller budgets.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			run, err := e.Run(ctx, req)
 			if err != nil || run == nil || run.Status != RunStatusSucceeded || len(observations) != 6 {
