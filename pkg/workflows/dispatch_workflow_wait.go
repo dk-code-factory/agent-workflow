@@ -95,9 +95,12 @@ func (store *SQLiteStore) waitDispatcherWorkflowStatus(ctx context.Context, id s
 			}
 		}
 	}
-	// Only a marker bracketing the SAME completed full proof can become the
-	// wait baseline. A write during verification invalidates that observation;
-	// sampling its later marker must not conceal an unverified advancement.
+	// Family advancement during verification invalidates that observation.
+	// Database-wide counters only wake the waiter: invocation bookkeeping and
+	// other roots must not starve a completed full proof. Keep the BEFORE marker
+	// as the baseline so any concurrent write (including a same-length row or
+	// admission change) still causes a fresh proof on the next tick. Sampling
+	// the later counters would conceal that unverified advancement.
 	observe := func() (*DispatchWorkflowStatus, workflowWaitMarker, error) {
 		for {
 			before, err := store.workflowWaitMarker(ctx, id)
@@ -112,8 +115,8 @@ func (store *SQLiteStore) waitDispatcherWorkflowStatus(ctx context.Context, id s
 			if err != nil {
 				return nil, workflowWaitMarker{}, err
 			}
-			if before == after {
-				return value, after, ctx.Err()
+			if before.family == after.family {
+				return value, before, ctx.Err()
 			}
 		}
 	}
