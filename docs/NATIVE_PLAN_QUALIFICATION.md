@@ -83,35 +83,132 @@ turn that merge, later main, or unmodified consumer main into a full-run pass.
 The public result and its limitations are recorded in
 [PR #455](https://github.com/dk-code-factory/agent-workflow/pull/455).
 
-## Merged-source qualification
+## Merged-engine qualification attempt
 
-The next qualification target is merged engine
-`4a743e8143761ed683509c52527d52a9b6c97221` and a committed consumer fixture.
-No full-run result for those inputs is recorded here yet. The consumer
-compatibility changes, their exact source revision and the independent gate
-results must be recorded before this target can be described as qualified.
+The frozen full-run inputs are engine
+`4a743e8143761ed683509c52527d52a9b6c97221`, source fingerprint
+`d41a780d51a51d3b1ff39b0685db5a8c8288e59fabce3abd032278608adcf037`,
+and consumer `c90add7112482ef44373f4237b240a6ed285b00b`, tree
+`5ca1b01132ebc7cee23428f0748e3552079f9cc9`, from
+[cf-workflows PR #370](https://github.com/dk-code-factory/cf-workflows/pull/370).
+The consumer command archives those selected Git objects and applies a committed,
+SHA-checked compatibility projection to 14 files. This identifies a derived
+fixture; it does not qualify unmodified consumer main or the unavailable
+historical consumer `152df53aba955aef359ea58440c77c894a70f580`.
 
-| Criterion | #455 evidence | Requirement for the merged-source target |
+| Frozen-input identity | SHA-256 |
+| --- | --- |
+| Raw consumer inventory | `dafc0400c0d71b101a316aba2c8e905996129cb8c4b075cfd12abdfc105dd65c` |
+| Derived consumer inventory | `3c0b57526d25160ec69cca091939d66ad5d2800be5c495bf40e399ec4c3eb0b7` |
+| Qualification manifest | `364a08f30c528f74276966f68212e37af554bc1374fefe1aeee0e406fa14b1a1` |
+| Compatibility patch | `b4b73ac7f1d25f91e76b2c3d63e61c20e2b748528611427c22374138709fe1dc` |
+
+The ordinary package command and independent source-enabled unittest retain
+separate state and original roots. The original acceptance assertions require
+11 native sessions, 57 helper executions, completion/readiness, original-root
+lookup and reentry, completed-root controller restart, isolation, package/source
+preservation, forbidden-effect controls and bounded cleanup. All four roots
+passed those assertions with application completion and readiness. All eight
+owned-controller cleanup records contain no errors or survivors.
+
+| Attempt | Host | Original root | Acceptance result | Proof JSON SHA-256 | Controller elapsed seconds |
+| --- | --- | --- | --- | --- | --- |
+| Ordinary package | Codex | `731feee2a44029c0755b0a03e38faf22` | Passed | `fced1c68c2b511d5d37fb5f876550a25641dc1525245d5e99fc4a7d4b9cde6b8` | 3019.689199264 |
+| Ordinary package | Claude | `9180ab05747c04f08608ecc9929e993a` | Passed | `6b8872902e4e3aec73ce6f02b7ead6853b866cb761e408826fc0a4c199c92b0f` | 2983.085124887 |
+| Independent repeat | Codex | `185b91871393d680169ea3841b15ab7d` | Passed | `82b87239c4be25cb1b95a6dc4d830d6651adbefd05becd2de74b68aac3b5da15` | 3014.421360568 |
+| Independent repeat | Claude | `b89fc6559aa15f448b2cbb4c01cf239e` | Passed | `8881dbc7810c2c3cbf6b5c1cedeb6cd493a8717610a56388fcedae7ceec97efa` | 2973.928553393 |
+
+Controller elapsed time is the difference between the persisted original root's
+`started_at` and `finished_at`. It is distinct from the harness's monotonic
+observation interval, its unchanged 3,600-second assertion and the elapsed time
+of the entire two-host command. The unchanged per-root 3,600-second monotonic
+assertions passed; the proof JSON does not expose their exact measured intervals.
+The ordinary command and its outer runner both returned zero, with a passed
+report after 6,292.578394800017 seconds. The repeat unittest returned zero and
+reported `OK` after 6,282.202 seconds; its outer runner returned one after
+6,282.327475256985 seconds and retained a failed report.
+
+The frozen repeat wrapper has a collector defect: it wraps a separately loaded
+builder module rather than the `tests.test_package.build_check.main` function
+used by the original unittest. The original source-enabled acceptance unittest
+still executes unchanged. Its actual test result and generated artifacts must
+be recorded separately from the outer wrapper's missing-summary failure.
+The retained launcher log records the missing-summary diagnostic. The failed
+report remains failed; it is not relabeled as a successful collector run. Two repeat build outputs were retained while execution
+was in progress. A terminal audit verified their 610 retained files and both
+build manifests against the observed inventories. Their source and package
+digests match the successful ordinary command:
+
+| Build identity | SHA-256 |
+| --- | --- |
+| Source digest | `080800c38590b40649cb0e6ad81f311c55f3106c532aa347ee80b65855ef2d70` |
+| Package digest | `b85711ad49356fd1105c48757e82443a18268ae7f24cf00535ac3f38360b2393` |
+
+The in-progress observation remains labeled as such. The terminal verification
+establishes the retained artifacts' identities; it does not create the missing
+successful runner summary.
+
+## Collector correction and source reconciliation
+
+Consumer `d9739c65aa83372a5921f1556cfdd9995198dbaa` corrects collector binding
+and lifecycle behavior, adds deterministic regression controls and documents the
+prelaunch evidence boundary. Relative to the frozen full-run consumer, exactly
+five tooling, catalog, test and documentation files change: the qualification
+runner, its manifest, its test, the integration catalog and the qualification
+document. All other 1,320 files retain their bytes and modes. All 14 projection inputs and outputs, the
+compatibility patch and engine identity remain equal. This accounts for the
+delta; it does not turn the corrected runner into a newly completed full run.
+
+Its Git tree is `9c1086b3c0675b3e7c4fe9618500b269791ac9a4`.
+
+| Corrected consumer identity | SHA-256 |
+| --- | --- |
+| Raw consumer inventory | `7282caa588b7fe23eed050576db259fbe1762dd2d7fd67ae6eea39e2bf5584e1` |
+| Derived consumer inventory | `2264363a72adfe015d4d75988e7a28aac9de87651e1408daf42bc6190b739897` |
+| Qualification manifest | `b4c33055eab3d44a602946501b6db0827566abe5e5bebb3f8f7427b6888395a1` |
+
+The corrections passed 38 focused tests, including ten qualification controls
+for collector binding, lifecycle failures and executable/mode corruption. The
+final descendant changes only outcome/reproduction documentation relative to
+`3f03cc0a1a144b24160478ec1acec5d2cca4a4d0`. The engine, all 14 projection
+targets, original unittest and existing runtime/gate assertions remain unchanged
+from the frozen attempts; the collector corrections have separate focused
+validation.
+
+The committed instructions reproduce both gates from the preserved corrected
+collector revision, using fresh evidence directories and source state:
+
+https://github.com/dk-code-factory/cf-workflows/blob/d9739c65aa83372a5921f1556cfdd9995198dbaa/docs/native-plan-qualification.md#run-and-retain-evidence
+
+The runner and compatibility manifest are committed with that source:
+
+https://github.com/dk-code-factory/cf-workflows/blob/d9739c65aa83372a5921f1556cfdd9995198dbaa/scripts/native_plan_qualification.py
+
+https://github.com/dk-code-factory/cf-workflows/blob/d9739c65aa83372a5921f1556cfdd9995198dbaa/tests/fixtures/native_plan_qualification/manifest.json
+
+No fresh complete full-run pass is claimed for the corrected consumer revision.
+The unavailable original consumer/harness and unproved historical
+input/assertion equivalence remain explicit gaps after this qualification.
+
+## Acceptance reconciliation
+
+| Criterion | Merged-engine evidence | Boundary |
 | --- | --- | --- |
-| Committed consumer source | Base plus identified overlay | Commit the audited fixture/compatibility changes and record the exact consumer revision. |
-| Complete two-host package gate | Both hosts passed | Record fresh package/build hashes, original roots, terminal results and elapsed times. |
-| Genuine independent repeat | Both hosts passed | Run the complete source-enabled package test with fresh state and retain its own results. |
-| Root identity, restart, lookup and isolation | Passed on the recorded inputs | Retain every original assertion and all 11-native/57-helper counts in both gates. |
-| Bounded controller cleanup | All eight passed | Record all owned controller cleanup results, with no errors or survivors. |
-| Original historical equivalence | Historical harness unavailable | Account for recovered source/graph differences and preserve every unresolved assertion/input gap. |
+| Committed consumer fixture | Exact committed runner, manifest and SHA-checked projection | Derived fixture; global product pins and historical witnesses retain their own identities. |
+| Complete two-host package gate | Ordinary command passed; both original roots passed 11/57 and recovery assertions | Result belongs to frozen `c90add7` with the selected engine. |
+| Genuine independent repeat | Original source-enabled unittest passed in fresh state; both roots passed; retained builds match ordinary identities | Original outer collector failed; corrected collector has no complete new run. |
+| Bound and root identity | All four unchanged 3,600-second assertions, reentry, lookup, restart and isolation checks passed | Controller timestamp durations are separately identified above. |
+| Controller cleanup | Four records per gate, eight total; no errors or survivors | Failed collector attempt remains retained alongside its successful test. |
+| Original historical equivalence | Recovered source changes are accounted for below | Consumer `152df53` and its full harness remain unavailable; no equality claim. |
 
 Audit changes to the complete closure, not only `workflows/main.yml`. The later
 76-row capture and the #455 consumer differ in executable sources: the main
 workflow adds an explicit assignment protocol and repository-drafting output;
 task input propagation, helper input/revalidation contracts and native resource
-dependencies also change. Helper implementation changes need their own
-applicability accounting. Matching task counts alone does not prove equality of
-those source inputs or of the unavailable historical harness.
-
-Before closing #310 or #480, reconcile each original acceptance requirement
-against committed source and retained raw results, including package/build
-identities, all four original roots, invocation counts, elapsed times and all
-controller cleanups. Preserve failed attempts and their actual identities.
-Document any unresolved historical-provenance or semantic-equivalence gap
-alongside the result. Broader consumer release readiness remains tracked in
+dependencies also change. The current closure includes selected-skill recovery
+helpers and the bounded runtime JSON validator. Matching task counts alone
+does not prove equality of those source inputs or of the unavailable historical
+harness. The current deterministic result does not resolve that historical gap
+or justify closing #310 or #480 on an exact-history-equivalence claim. Broader
+consumer release readiness remains tracked in
 [cf-workflows #10](https://github.com/dk-code-factory/cf-workflows/issues/10).
