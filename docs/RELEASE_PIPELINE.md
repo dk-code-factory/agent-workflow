@@ -121,8 +121,9 @@ filesystem; initial compilation and compiler caches use the runner's disk.
 Native filesystem checks and release gates retain their existing storage.
 The race action logs wall time, CPU time and peak memory for further tuning.
 Compiler-cache paths are retained in the job environment so nested composite
-post-actions can save them after successful checks. Workflow shard 4 writes the
-AMD64 PR/main compiler cache; shard 0 writes the separate ARM64 cache.
+post-actions can save them after successful checks. Workflow shard 2 writes the
+AMD64 PR/main compiler cache with both race and unit outputs; shard 0 writes the
+separate ARM64 cache.
 Release shards retain their existing writer.
 Build caches restore only their own workload prefix, so race jobs do not inherit
 unrelated native binaries. AMD64 race caches use a fresh namespace to discard
