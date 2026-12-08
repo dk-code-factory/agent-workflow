@@ -198,7 +198,7 @@ func (e *nativeContinuationReadEngine) VerifyNativePlan(ctx context.Context, c *
 }
 
 func TestHelperNativeContinuationFinalFrameRefusesConcurrentWrites(t *testing.T) {
-	for _, kind := range []string{"worker", "message", "usage", "helper", "owner", "source", "current-policy", "installed-policy", "cancel"} {
+	runCase := func(kind string) {
 		t.Run(kind, func(t *testing.T) {
 			var verifier *nativeContinuationReadEngine
 			checked := false
@@ -318,4 +318,16 @@ func TestHelperNativeContinuationFinalFrameRefusesConcurrentWrites(t *testing.T)
 			}
 		})
 	}
+	// Each case owns its store and executor. Join two complete subtests here
+	// so the top-level timing includes their execution and fixture cleanup.
+	limit := make(chan struct{}, 2)
+	var cases sync.WaitGroup
+	for _, kind := range []string{"worker", "message", "usage", "helper", "owner", "source", "current-policy", "installed-policy", "cancel"} {
+		limit <- struct{}{}
+		cases.Go(func() {
+			defer func() { <-limit }()
+			runCase(kind)
+		})
+	}
+	cases.Wait()
 }
