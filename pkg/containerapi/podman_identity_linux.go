@@ -213,7 +213,7 @@ func (r *podmanRuntime) freshLocalProbeIdentity(ctx context.Context) (identity s
 	if err = verify(); err != nil {
 		return "", true, err
 	}
-	if write(podmanidentity.Hello{1, "hello", nonce, probeEnd}) != nil {
+	if write(podmanidentity.Hello{Version: 1, Kind: "hello", Nonce: nonce, End: probeEnd}) != nil {
 		return "", false, nil
 	}
 	var ready podmanidentity.Ready
@@ -223,7 +223,7 @@ func (r *podmanRuntime) freshLocalProbeIdentity(ctx context.Context) (identity s
 	if err = verify(); err != nil {
 		return "", true, err
 	}
-	if write(podmanidentity.Ack{1, "read", nonce}) != nil {
+	if write(podmanidentity.Ack{Version: 1, Kind: "read", Nonce: nonce}) != nil {
 		return "", false, nil
 	}
 	var value podmanidentity.Result
@@ -236,7 +236,7 @@ func (r *podmanRuntime) freshLocalProbeIdentity(ctx context.Context) (identity s
 	if err = ctx.Err(); err != nil {
 		return "", true, err
 	}
-	if write(podmanidentity.Ack{1, "finish", nonce}) != nil {
+	if write(podmanidentity.Ack{Version: 1, Kind: "finish", Nonce: nonce}) != nil {
 		return "", false, nil
 	}
 	if err = control.CloseWrite(); err != nil {
