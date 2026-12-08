@@ -1,5 +1,5 @@
 name: Go race shard
-description: Run one required race shard and retain best-effort timing telemetry.
+description: Run one required shard with race fixtures and serial codec units, retaining timing telemetry.
 inputs:
   suite:
     description: Package suffix (prfix, workflows, or clirunner) and cache workload.
@@ -49,7 +49,7 @@ runs:
     - name: Check complete Go dependency locks before tests
       shell: bash
       run: make go-locks-check
-    - name: Run selected race tests
+    - name: Run selected tests
       shell: bash
       env:
         PACKAGE: ./pkg/${{ inputs.suite }}
@@ -61,8 +61,8 @@ runs:
         jobs="$(nproc)"
         # PR-fix already admits two isolated recovery fixtures per Go process.
         if [ "$PACKAGE" = ./pkg/prfix ]; then jobs="$(( (jobs + 1) / 2 ))"; fi
-        # The runner caps workflow fixture processes at half this CPU budget
-        # (at most two), then runs a separate CPU-only decoder phase.
+        # Workflow fixtures use one race-instrumented batch, followed by a
+        # separate serial-codec unit phase with up to this many processes.
         args=(--package "$PACKAGE" --shard "$SHARD" --shards "$SHARDS" --jobs "$jobs" --report "$RUNNER_TEMP/race-timings.json")
         if [ -n "$DEDICATED_TEST" ]; then args+=(--dedicated-test "$DEDICATED_TEST"); fi
         if [ "$MEMORY_FIXTURES" = true ]; then

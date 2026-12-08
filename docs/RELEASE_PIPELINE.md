@@ -98,25 +98,32 @@ Within a selected CI shard, `--jobs` distributes those tests into weighted
 batches that run in separate Go test processes. The shared race action uses
 `nproc` workers, with half that many Go processes for PR-fix because each process
 already admits two isolated recovery fixtures. Workflow fixtures execute
-guardian/helper children and have short recovery deadlines, so their process
-pool uses half the CPU budget, capped at two processes. Their CPU-only checkpoint
-differential tests run in a separate
-concurrent phase after the fixtures finish. Both phases execute even if one
+guardian/helper children and have short recovery deadlines, so one fixture batch
+runs at a time. Their serial checkpoint differential tests run as ordinary unit
+tests in a separate concurrent phase after the fixtures finish. Only the
+twenty-one explicitly named private-input matrix tests omit race instrumentation; concurrent
+decoder and cache tests, full engine scenarios, unknown test names and mixed
+batches retain it. Both phases execute even if one
 fails, and their results form one complete shard report. PR-fix and CLI runner
 tests use concurrent weighted batches throughout. Each process keeps its own
 environment and fixtures; failures from any batch fail the shard.
 `--jobs 1` retains sequential execution. The large legacy
 checkpoint decoder matrix has independent top-level parts so one test cannot
-hold an entire batch. Twenty top-level tests retain all 204 shape and mutation
-cases, allowing individual shards to use more CPUs in their decoder phase.
+hold an entire batch. Its twenty top-level tests retain all 204 shape and mutation
+cases. `TestRunMarkerCarryCheckpoint10dd` retains its 114 marker cases. Each test
+is serial; separate processes run independent unit batches concurrently.
+Each timing result records its actual `unit` or `race` mode. The existing
+`race-timings.json` artifact and inventory filename also contain these unit
+measurements; their names do not imply that every test uses the race detector.
 PR/main race jobs place disposable fixtures in a private 3 GiB tmpfs that is
 unmounted on exit. A Go `--exec` wrapper redirects only test execution to that
 filesystem; initial compilation and compiler caches use the runner's disk.
 Native filesystem checks and release gates retain their existing storage.
 The race action logs wall time, CPU time and peak memory for further tuning.
 Compiler-cache paths are retained in the job environment so nested composite
-post-actions can save them after successful checks. Workflow shard 4 writes the
-AMD64 PR/main compiler cache; shard 0 writes the separate ARM64 cache.
+post-actions can save them after successful checks. Workflow shard 2 writes the
+AMD64 PR/main compiler cache with both race and unit outputs; shard 0 writes the
+separate ARM64 cache.
 Release shards retain their existing writer.
 Build caches restore only their own workload prefix, so race jobs do not inherit
 unrelated native binaries. AMD64 race caches use a fresh namespace to discard
@@ -146,6 +153,9 @@ accepts a successful main-push CI run ID and applies the same validation.
 
 Local `make test-core` uses `go run ./cmd/test-runner --suite core` to schedule
 supporting Go packages and four workflow race shards in one bounded worker pool.
+Workflow shards retain separate race and serial-codec phases even with one
+worker. Each shard uses one process at a time inside this outer pool, preserving
+the global `TEST_JOBS` limit across both modes and all packages.
 Set `TEST_JOBS=1 WORKFLOW_TEST_SHARDS=1` to limit concurrency on a constrained host.
 For small temporary-filesystem quotas, set `TMPDIR` to a short private directory
 with sufficient space for concurrent fixtures. Unix socket fixtures also need

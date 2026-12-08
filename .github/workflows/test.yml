@@ -97,7 +97,8 @@ jobs:
           shard: ${{ matrix.shard }}
           shards: 8
           dedicated-test: TestPortablePRFixAuthoredDefaults
-          cache-writer-shard: '4'
+          # This selection compiles both race fixtures and serial codec units.
+          cache-writer-shard: '2'
           artifact-prefix: ci-race
           memory-fixtures: 'true'
   clirunner-race:
