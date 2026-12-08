@@ -69,6 +69,25 @@ class DispatcherInstalledGateTests(unittest.TestCase):
             with self.subTest(child=child), self.assertRaises(gate.FixtureError):
                 gate.verify_events(encode(reduced), expected)
 
+    def test_workflow_wait_regressions_cannot_be_omitted_or_skipped(self):
+        waits = (
+            'TestWorkflowWaitStockNilBoundaryTerminalNotStarvedByLocalInvocationTelemetry',
+            'TestWorkflowWaitCustomBoundaryTerminalNotStarvedByLocalInvocationTelemetry',
+            'TestWorkflowWaitRunnerWrapperTerminalNotStarvedByLocalInvocationTelemetry',
+            'TestDispatcherWorkflowWaitHTTPWriteDeadlinePreservesOriginalCaller',
+        )
+        for name in waits:
+            with self.subTest(name=name):
+                self.assertIn(name, gate.REQUIRED)
+                with self.assertRaises(gate.FixtureError):
+                    gate.discover_tests(listing(tuple(item for item in gate.REQUIRED if item != name)))
+                events = passing_events()
+                for item in events:
+                    if item.get('Test') == name and item['Action'] == 'pass':
+                        item['Action'] = 'skip'
+                with self.assertRaises(gate.FixtureError):
+                    gate.verify_events(encode(events), gate.REQUIRED)
+
     def test_successful_wrapper_with_missing_or_skipped_tests_fails(self):
         parent = gate.REQUIRED[0]
         streams = [passing_events(gate.REQUIRED[1:]),
